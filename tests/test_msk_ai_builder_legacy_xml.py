@@ -46,6 +46,22 @@ class LegacyXMLTests(unittest.TestCase):
                 self.extract(fixture().replace(old,new))
         with self.assertRaises(EvidenceError):
             self.extract(b"<!DOCTYPE xbrl>"+fixture())
+    def test_identity_in_separate_context_requires_exact_same_entity(self):
+        entity=b'<xbrli:entity><xbrli:identifier scheme="urn:fixture:issuer">issuer-123</xbrli:identifier></xbrli:entity>'
+        original=fixture().replace(b'<xbrli:context id="OneD">',b'<xbrli:context id="OneD">'+entity)
+        other=b'<xbrli:context id="Identity">'+entity+b'<xbrli:period><xbrli:instant>2024-12-31</xbrli:instant></xbrli:period></xbrli:context>'
+        moved=original.replace(b'<xbrli:unit id="INR">',other+b'<xbrli:unit id="INR">').replace(
+            b'<fin:ISIN contextRef="OneD">',b'<fin:ISIN contextRef="Identity">')
+        self.assertEqual(self.extract(moved),(Decimal(1235),Decimal(-23)))
+        with self.assertRaisesRegex(EvidenceError,"ISIN_CONTEXT_UNVERIFIED"):
+            self.extract(moved.replace(other,other.replace(b"issuer-123",b"other-456")))
+        with self.assertRaisesRegex(EvidenceError,"ISIN_CONTEXT_UNVERIFIED"):
+            self.extract(moved.replace(other,b""))
+        with self.assertRaisesRegex(EvidenceError,"ISIN_NOT_REPORTED"):
+            self.extract(fixture().replace(b'<fin:ISIN contextRef="OneD">INE000000001</fin:ISIN>',b""))
+        with self.assertRaisesRegex(EvidenceError,"IDENTITY"):
+            self.extract(moved.replace(b"</fin:ISIN>",b"</fin:ISIN><fin:ISIN contextRef='OneD'>INE999999999</fin:ISIN>"))
+    
     def test_numeric_reconciliation_and_no_publication(self):
         evidence=SimpleNamespace(symbol=MEMBER.symbol,scope="consolidated",retrieved_at=NOW,
                   quarterly=[SimpleNamespace(end=DAY,revenue_cr=1235,profit_cr=-23),

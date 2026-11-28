@@ -93,8 +93,41 @@ def extract_quarter(body, member, *, period_end, scope, disseminated_at, now):
             raise EvidenceError("LEGACY_XML_FIELD_"+name.upper())
         return nodes[0]
     def value(name):return fact(name).text.strip()
-    if value("Symbol")!=member.symbol or value("ISIN")!=member.isin:
+    if value("Symbol")!=member.symbol:
         raise EvidenceError("LEGACY_XML_IDENTITY")
+    # Older taxonomies can place security identity in a separate context.
+    # Only accept an exact ISIN fact attached to the SAME XBRL entity,
+    # never infer it from the symbol, URL or numerical reconciliation.
+    isin_nodes=root.findall(q("ISIN"))
+    if not isin_nodes:
+        raise EvidenceError("LEGACY_XML_ISIN_NOT_REPORTED")
+    if any(list(n) or (n.text or "").strip()!=member.isin for n in isin_nodes):
+        raise EvidenceError("LEGACY_XML_IDENTITY")
+    if len({n.get("contextRef") for n in isin_nodes})!=len(isin_nodes):
+        raise EvidenceError("LEGACY_XML_ISIN_AMBIGUOUS")
+    def entity_key(context):
+        entities=context.findall(x("entity"))
+        if len(entities)!=1:
+            return None
+        identifiers=entities[0].findall(x("identifier"))
+        if len(identifiers)!=1:
+            return None
+        identifier=identifiers[0]
+        scheme=identifier.get("scheme")
+        key=(identifier.text or "").strip()
+        if not scheme or not key or list(identifier):
+            return None
+        if any(el.tag.split("}")[-1] in ("segment","scenario","explicitMember","typedMember") for el in context.iter()):
+            return None
+        return scheme,key
+    if not any(n.get("contextRef")=="OneD" for n in isin_nodes):
+        expected_entity=entity_key(ctx)
+        if expected_entity is None:
+            raise EvidenceError("LEGACY_XML_ISIN_CONTEXT_UNVERIFIED")
+        for node in isin_nodes:
+            linked=[c for c in root.findall(x("context")) if c.get("id")==node.get("contextRef")]
+            if len(linked)!=1 or entity_key(linked[0])!=expected_entity:
+                raise EvidenceError("LEGACY_XML_ISIN_CONTEXT_UNVERIFIED")
     if value("NatureOfReportStandaloneConsolidated").lower()!=scope:
         raise EvidenceError("LEGACY_XML_SCOPE")
     if (value("DateOfStartOfReportingPeriod")!=start.isoformat()
