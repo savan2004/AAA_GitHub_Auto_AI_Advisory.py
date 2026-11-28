@@ -1,0 +1,37 @@
+name: MSK Doctor synthetic PDF visual QA
+on:
+  pull_request:
+    paths:
+      - 'scripts/msk_doctor_private_pdf_qa.py'
+      - '.github/workflows/msk-doctor-private-pdf-qa.yml'
+      - 'portfolio_doctor_visual.py'
+      - 'portfolio_doctor_allocation.py'
+permissions:
+  contents: read
+jobs:
+  synthetic-pdf:
+    if: github.event.pull_request.number == 286
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      MSK_RESEARCH_ONLY: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      MSK_QA_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install existing offline report dependencies
+        run: python -m pip install reportlab==4.2.5 'pypdf>=5,<7' pandas==2.2.2 numpy==1.26.4 requests==2.32.3 openpyxl
+      - name: Render synthetic reports and verify required contents
+        run: python scripts/msk_doctor_private_pdf_qa.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: msk-doctor-synthetic-visual-qa
+          path: doctor-pdf-qa/
+          retention-days: 3
+          if-no-files-found: error
