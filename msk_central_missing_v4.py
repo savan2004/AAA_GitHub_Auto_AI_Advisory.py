@@ -41,6 +41,8 @@ def build_recovery_bank(report, session):
             add(symbol,isin,"daily_ohlcv","latest_bar_not_crosschecked",session.isoformat())
         if row.get("technical_calculated") is not True:
             add(symbol,isin,"technical_inputs","technical_calculation_withheld",session.isoformat())
+            if row.get("technical_status") == "insufficient_bars_for_sma200":
+                add(symbol,isin,"technical_inputs","insufficient_bars_for_sma200",session.isoformat())
         # This pilot does not independently verify every financial field.
         # Even a partial official comparison must not close the recovery item.
         if row.get("financial_status") != "fresh_secondary_candidate":

@@ -66,6 +66,49 @@ def recover_independent_history(symbol, session, recovery, *, usable, alternate=
         return None
 
 
+def recover_rejected_latest(symbol, session, history, recovery, *, dependencies=None):
+    """Replace a rejected final observation only through official overlap.
+
+    Keep the historical prefix; require its exact preceding exchange session,
+    the existing strict OHLCV/previous-close and corporate-action checks,
+    and a verified final bar. Never increase the number of observed sessions.
+    """
+    if dependencies is None:
+        from portfolio_doctor_live import previous_doctor_session
+        from msk_chart_release import validated_daily_history
+        from smart_chart_eod_recovery import stitch_final_day
+        from portfolio_doctor_bhavcopy import official_daily_bar_matches
+        dependencies = (previous_doctor_session, validated_daily_history,
+                        stitch_final_day, official_daily_bar_matches)
+    previous_session, validate, stitch, matches = dependencies
+    try:
+        if history is None or len(history) < 2 or history.index[-1].date() != session:
+            return None
+        ticker = symbol + ".NS"
+        latest = recovery.archives.get(session, {}).get(ticker)
+        if not latest or matches(history.iloc[-1], latest):
+            return None
+        previous = previous_session(session)
+        prefix = validate(history.iloc[:-1], str(previous))
+        if prefix is None or len(prefix) != len(history) - 1:
+            return None
+        if previous not in recovery.archives:
+            recovery.archives[previous] = recovery.fetch(previous, recovery.symbols)
+        prior = recovery.archives[previous].get(ticker)
+        if not prior:
+            return None
+        # The rejected final observation is not an incomplete-candle anchor.
+        prefix.attrs.pop("target_observed_fields", None)
+        candidate = stitch(prefix, previous, session, prior, latest)
+        if (candidate is not None and len(candidate) == len(history)
+                and candidate.index[-1].date() == session
+                and matches(candidate.iloc[-1], latest)):
+            return candidate
+    except Exception:
+        pass
+    return None
+
+
 def run(session, *, fetch_roster=None, fetch_archive=None, fetch_histories=None,
         fetch_statements=None, symbols=PILOT):
     symbols = tuple(symbols)
@@ -120,9 +163,17 @@ def run(session, *, fetch_roster=None, fetch_archive=None, fetch_histories=None,
             data = validated_daily_history(original, str(session), diagnostics=diagnostics)
             entry["initial_history_rejections"] = diagnostics
             entry["history_recovery"] = "not_needed"
-            def usable(frame):
-                return (frame is not None and len(frame) >= 200 and
+            def matched(frame):
+                return (frame is not None and len(frame) > 0 and
+                        frame.index[-1].date() == session and
                         official_daily_bar_matches(frame.iloc[-1], official.get(sym+".NS")))
+            def usable(frame):
+                return matched(frame) and len(frame) >= 200
+            if data is not None and not matched(data):
+                corrected = recover_rejected_latest(sym, session, data, recovery)
+                if matched(corrected):
+                    data = corrected
+                    entry["history_recovery"] = "official_rejected_final_bar_reconciled"
             if not usable(data) and original is not None:
                 repaired = recovery(sym+".NS", original)
                 if usable(repaired):
@@ -139,11 +190,13 @@ def run(session, *, fetch_roster=None, fetch_archive=None, fetch_histories=None,
                     # path for no_verified_trailing_anchor. It independently
                     # checks the current AND prior official archive. Do not
                     # make this call for histories already satisfying the gate.
-                    independent = recover_independent_history(sym, session, recovery, usable=usable)
-                    if independent is not None:
+                    independent = recover_independent_history(sym, session, recovery, usable=matched)
+                    # A short, independently matched history still proves the
+                    # final price bar; it never proves SMA200 or full technicals.
+                    if independent is not None and (not matched(data) or len(independent) > len(data)):
                         data = independent
                         entry["history_recovery"] = "independent_history_official_overlap"
-                    else:
+                    elif entry["history_recovery"] == "not_needed":
                         entry["history_recovery"] = "withheld"
             if data is not None:
                 entry["history_bars"] = len(data)

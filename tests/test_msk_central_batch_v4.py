@@ -43,3 +43,36 @@ class IndependentRecoveryTests(unittest.TestCase):
                     usable=lambda frame:False,alternate=source))
         self.assertIsNone(recover_independent_history("TECHM",day,recovery,
                     usable=lambda frame:False,alternate=Mock(side_effect=ValueError("source unavailable"))))
+
+
+class RejectedFinalBarRecoveryTests(unittest.TestCase):
+    def test_requires_strict_prior_overlap_and_preserves_length(self):
+        from scripts.msk_central_10_pilot import recover_rejected_latest
+        from unittest.mock import MagicMock, Mock
+        from datetime import date
+        from types import SimpleNamespace
+        day, prior = date(2026,11,27), date(2026,11,26)
+        latest, previous = {"Close": 101}, {"Close": 100}
+        recovery = SimpleNamespace(archives={day: {"TECHM.NS": latest}},
+            symbols=("TECHM.NS",), fetch=Mock(return_value={"TECHM.NS": previous}))
+        history, prefix, candidate = MagicMock(), MagicMock(), MagicMock()
+        history.__len__.return_value = 200
+        prefix.__len__.return_value = 199
+        candidate.__len__.return_value = 200
+        history.index[-1].date.return_value = day
+        candidate.index[-1].date.return_value = day
+        validate, stitch = Mock(return_value=prefix), Mock(return_value=candidate)
+        matches = Mock(side_effect=lambda row, official: row is candidate.iloc[-1])
+        deps = (lambda stamp: prior, validate, stitch, matches)
+        self.assertIs(recover_rejected_latest("TECHM",day,history,recovery,dependencies=deps),candidate)
+        recovery.fetch.assert_called_once_with(prior,recovery.symbols)
+        stitch.assert_called_once_with(prefix,prior,day,previous,latest)
+        stitch.return_value = None
+        self.assertIsNone(recover_rejected_latest("TECHM",day,history,recovery,dependencies=deps))
+        stitch.return_value = candidate
+        candidate.__len__.return_value = 199
+        self.assertIsNone(recover_rejected_latest("TECHM",day,history,recovery,dependencies=deps))
+        recovery.archives[prior] = {}
+        stitch.reset_mock()
+        self.assertIsNone(recover_rejected_latest("TECHM",day,history,recovery,dependencies=deps))
+        stitch.assert_not_called()
