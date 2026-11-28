@@ -59,6 +59,19 @@ def summarize(rows, *, completed):
     return counts, "pilot_observed" if complete else "pilot_incomplete"
 
 
+def daily_shadow_coverage(rows, *, completed):
+    """Only corroborated latest raw OHLCV; never a full-data or release gate."""
+    minimum = (98 * TARGET + 99) // 100
+    matched = sum(row.get("batch_status") == "observed" and
+                  row.get("latest_raw_ohlcv_match") is True for row in rows.values())
+    eligible = (len(rows) == TARGET and type(completed) is int and
+                matched <= completed <= TARGET and matched >= minimum)
+    return {"target": TARGET, "minimum": minimum, "matched": matched,
+            "missing": max(0, TARGET - matched), "stage_eligible": eligible,
+            "full_daily_match": eligible and matched == TARGET,
+            "production_ready": False}
+
+
 def run(session, *, checkpoint=None):
     from scripts.msk_central_500_evidence import ROSTERS, fetch, _roster_details
     from scripts.msk_central_10_pilot import run as run_batch
@@ -151,6 +164,7 @@ def run(session, *, checkpoint=None):
                                         bars=row.get("history_bars",0)))
         row["recovery_reasons"] = list(classify(row))
     report["counts"],report["status"] = summarize(report["stocks"],completed=report["completed"])
+    report["daily_shadow_coverage"] = daily_shadow_coverage(report["stocks"], completed=report["completed"])
     if checkpoint: checkpoint(report)
     return report
 
