@@ -42,7 +42,18 @@ def summarize(rows, *, completed):
         for row in rows.values())
     counts["partial_official_quarter_matches"] = sum(row.get("official_quarter_comparison")=="partial_match"
                                                      for row in rows.values())
+    counts["conflicting_official_quarter_evidence"] = sum(
+        row.get("official_quarter_comparison") == "mismatch" for row in rows.values())
+    counts["sma200_not_yet_eligible"] = sum(
+        row.get("technical_calculated") is not True and
+        row.get("technical_status") == "insufficient_bars_for_sma200" and
+        row.get("listing_status") == "current_master_identity_matched" and
+        row.get("sma200_applicability") == "not_yet_eligible" for row in rows.values())
+    counts["corporate_action_review_pending"] = sum(
+        row.get("corporate_action_suspected") is True for row in rows.values())
     complete = (completed==TARGET and len(rows)==TARGET and
+                counts["conflicting_official_quarter_evidence"] == 0 and
+                counts["corporate_action_review_pending"] == 0 and
                 all(counts[k]==TARGET for k in ("history_shape_valid","latest_raw_ohlcv_match",
                                               "technical_calculated","fresh_financial_candidates")))
     return counts, "pilot_observed" if complete else "pilot_incomplete"
