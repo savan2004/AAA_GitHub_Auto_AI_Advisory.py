@@ -26,7 +26,11 @@
     "msf_bank_rate_percent": 5.75,
     "cpi_change_sep_to_oct_pp": 0.55,
     "food_inflation_change_sep_to_oct_pp": 1.2,
-    "cpi_above_rbi_upper_tolerance_pp": 0.09
+    "cpi_above_rbi_upper_tolerance_pp": 0.09,
+    "rbi_inflation_target_percent": 4,
+    "rbi_tolerance_band_pp": 2,
+    "rbi_upper_tolerance_percent": 6,
+    "target_valid_through": "2031-03-31"
   },
   "sources": [
     {
@@ -63,6 +67,16 @@
       "published": "November 2026",
       "url": "https://www.mospi.gov.in/uploads/documents/releaseCalender/1793948871564-ARC%202026-27%20updated%20till%20October%202026.pdf",
       "status": "official calendar opened; original source bytes not hashed"
+    },
+    {
+      "id": "S06",
+      "title": "RBI speech — Inflation Targeting in India: Past, Present and Future",
+      "published": "5 May 2026",
+      "url": "https://www.rbi.org.in/SCRIPTS/BS_SpeechesView.aspx?Id=1557",
+      "fields": [
+        "4% CPI target with ±2 percentage-point tolerance band renewed through March 2031"
+      ],
+      "status": "official web page opened; original source bytes not hashed"
     }
   ],
   "notes": [
@@ -70,6 +84,7 @@
     "September IIP quick estimate and subject to revision.",
     "October IIP not located as published by cutoff; value withheld.",
     "Calendar and September IIP release note conflict on October IIP date; release note says 30 Nov.",
-    "Web content checked, source bytes not SHA-verified."
+    "Web content checked, source bytes not SHA-verified.",
+    "RBI target 4% with ±2 percentage-point tolerance through March 2031 verified from official speech."
   ]
 }
