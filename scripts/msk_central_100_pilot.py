@@ -32,6 +32,9 @@ def summarize(rows, *, completed):
     counts["partial_technical_reference_matches"] = sum(
         row.get("technical_calculated") is not True and
         "reference_match" in row.get("indicator_checks",{}).values() for row in rows.values())
+    counts["post_event_technical_matches"] = sum(
+        "reference_match" in row.get("post_event_technical",{}).get("checks",{}).values()
+        for row in rows.values())
     counts["fresh_financial_candidates"] = sum(row.get("financial_status")=="fresh_secondary_candidate"
                                                 for row in rows.values())
     counts["reviewed_primary_quarter_recovered"] = sum(

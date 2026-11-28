@@ -245,6 +245,26 @@ def run(session, *, fetch_roster=None, fetch_archive=None, fetch_histories=None,
                     entry["technical_status"] = "corporate_action_review"
                     from msk_central_corporate_feed_v4 import collect
                     entry["corporate_action_discovery"] = collect(sym,roster[sym],session)
+                    if entry["latest_raw_ohlcv_match"]:
+                        from msk_central_post_event_v4 import reviewed_event, post_event_slice
+                        from msk_central_technical_v4 import assess
+                        proof = reviewed_event(sym,roster[sym],session)
+                        if proof:
+                            entry["reviewed_corporate_event"] = proof
+                            effective = date.fromisoformat(proof["effective"])
+                            ticker = sym+".NS"
+                            if effective not in recovery.archives:
+                                recovery.archives[effective] = recovery.fetch(effective,recovery.symbols)
+                            event_bar = recovery.archives[effective].get(ticker)
+                            tail = post_event_slice(data,effective=effective,session=session,
+                                matches_latest=lambda bar:official_daily_bar_matches(bar,official.get(ticker)),
+                                matches_event=lambda bar:official_daily_bar_matches(bar,event_bar))
+                            if tail is not None:
+                                entry["post_event_technical"] = {
+                                    "basis":"raw_post_demerger_only",
+                                    "bars":len(tail),"start":effective.isoformat(),
+                                    "checks":assess(tail.High,tail.Low,tail.Close,technical_values(tail)),
+                                    "full_history_adjustment_verified":False}
                 elif entry["latest_raw_ohlcv_match"]:
                     from msk_central_technical_v4 import assess
                     checks = assess(data.High,data.Low,data.Close,technical_values(data))

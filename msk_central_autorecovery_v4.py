@@ -122,6 +122,10 @@ def merge_retry(original, candidate):
         out.update(corporate_action_suspected=True, technical_calculated=False,
                    technical_status="corporate_action_review")
         out.pop("indicator_checks",None)
+        # Preserve a verified event-specific result; never promote it as full history.
+        for key in ("corporate_action_discovery","reviewed_corporate_event","post_event_technical"):
+            if key in candidate:
+                out[key] = candidate[key]
     elif (original.get("corporate_action_suspected") is not True
           and candidate.get("latest_raw_ohlcv_match") is True
           and candidate.get("history_shape_valid") is True
