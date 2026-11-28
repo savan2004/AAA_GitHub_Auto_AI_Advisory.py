@@ -10,6 +10,7 @@ import hashlib
 import json
 
 from msk_central_missing_v4 import build_recovery_bank, write_recovery_bank
+from msk_central_autorecovery_v4 import retry_candidates, merge_retry, classify
 
 TARGET = 100
 BATCH = 10
@@ -103,6 +104,24 @@ def run(session, *, checkpoint=None):
         print("MSK_100_BATCH "+json.dumps({"batch":i,"completed":report["completed"],
                "counts":report["counts"],"status":report["status"]},sort_keys=True),flush=True)
         if checkpoint: checkpoint(report)
+    # One bounded retry of only unresolved stocks. Do not drop the denominator,
+    # alter listing history, or promote a conflicting financial observation.
+    retry = retry_candidates(report["stocks"])
+    report["automatic_retry_symbols"] = list(retry)
+    if retry:
+        try:
+            part = run_batch(session,symbols=retry,fetch_roster=cached_roster,
+                             fetch_archive=shared_archive)
+            for sym in retry:
+                row = part.get("stocks", {}).get(sym)
+                if row is not None:
+                    report["stocks"][sym] = merge_retry(report["stocks"][sym],row)
+        except Exception as exc:
+            report["automatic_retry_error"] = type(exc).__name__
+    for row in report["stocks"].values():
+        row["recovery_reasons"] = list(classify(row))
+    report["counts"],report["status"] = summarize(report["stocks"],completed=report["completed"])
+    if checkpoint: checkpoint(report)
     return report
 
 

@@ -35,6 +35,10 @@ def build_recovery_bank(report, session):
         isin = row.get("isin")
         if not isinstance(isin,str) or not re.fullmatch(r"IN[A-Z0-9]{9}[0-9]",isin):
             raise ValueError("invalid stock ISIN")
+        if row.get("corporate_action_suspected") is True:
+            add(symbol,isin,"corporate_action","verify_exchange_event_and_price_basis",session.isoformat())
+        if row.get("technical_status") == "insufficient_bars_for_sma200":
+            add(symbol,isin,"corporate_action","verify_listing_date_and_security_identity",session.isoformat())
         if row.get("history_shape_valid") is not True:
             add(symbol,isin,"historical_ohlcv","history_missing_or_invalid",session.isoformat())
         if row.get("latest_raw_ohlcv_match") is not True:

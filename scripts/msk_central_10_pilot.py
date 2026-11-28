@@ -203,7 +203,13 @@ def run(session, *, fetch_roster=None, fetch_archive=None, fetch_histories=None,
                 entry["history_shape_valid"] = True
                 entry["latest_raw_ohlcv_match"] = official_daily_bar_matches(
                     data.iloc[-1], official.get(sym+".NS"))
-                if entry["latest_raw_ohlcv_match"] and len(data)>=200:
+                # Large raw price discontinuities are leads, not evidence of
+                # a split or demerger. Withhold technicals until reviewed.
+                changes = data.Close.pct_change().dropna()
+                entry["corporate_action_suspected"] = bool((changes.abs() >= .40).any())
+                if entry["corporate_action_suspected"]:
+                    entry["technical_status"] = "corporate_action_review"
+                elif entry["latest_raw_ohlcv_match"] and len(data)>=200:
                     entry["technical_calculated"] = bool(technical_values(data))
                     entry["technical_status"] = ("calculated" if entry["technical_calculated"]
                                                   else "indicator_validation_failed")

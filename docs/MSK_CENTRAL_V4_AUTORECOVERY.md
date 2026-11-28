@@ -1,0 +1,7 @@
+# Bounded autonomous recovery — shadow only
+
+Every Nifty 100 run automatically retries at most ten unresolved symbols once, retaining the original denominator, official shared archive and good evidence. It classifies stale filings, mismatched daily bars, short history and possible corporate actions. A short series is not proof of an IPO. A raw 40% gap is a suspicion, not an adjustment factor or event confirmation. Smaller actions can exist; the detector is not a full corporate action feed.
+
+Corporate event contracts accept only exact security identity, dated official source and independently verified original document bytes. AI can suggest allowlisted source URLs; it cannot set prices, dates or ratios. Same-ISIN name/symbol changes can be routed for verified alias refresh. Splits/bonuses require official ratio and adjusted-history rebuilding; mergers/demergers/new ISINs require separate series and no silent splicing. No production cache invalidation, raw-to-adjusted transformation or alias mutation is wired in this shadow PR. Trusted live exchange-event lookup, original-document parser/verifier, durable cross-run retry ledger and free AI connection are still required before unattended production activation. The existing optional AI financial discovery is reused by research_data when configured, and is not enabled in CI. No paid services or additional schedules introduced.
+
+No unsupported technical metric becomes available; no 250/500-stage promotion on incomplete evidence. Tests distinguish synthetic contracts from actual exchange evidence.
