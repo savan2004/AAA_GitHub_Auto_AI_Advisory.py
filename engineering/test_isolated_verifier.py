@@ -4,7 +4,7 @@ import subprocess
 from collections import namedtuple
 from tempfile import TemporaryDirectory
 import unittest
-from isolated_verifier import unpack, replace_files, file_hash, PodmanRunner, fingerprint, make_verifier
+from isolated_verifier import unpack, replace_files, file_hash, PodmanRunner, fingerprint, make_verifier, REPRODUCED_EXIT
 
 
 class VerifierTests(unittest.TestCase):
@@ -71,7 +71,7 @@ class VerifierTests(unittest.TestCase):
                 def run(self,source,checks,argv):
                     self.calls.append((source.name,argv))
                     if (checks/"regression.py").read_text()!="trusted": raise AssertionError("wrong checks")
-                    return 1 if (source/"a.py").read_text()=="old" else 0
+                    return REPRODUCED_EXIT if (source/"a.py").read_text()=="old" else 0
             runner=FakeRunner(); Result=namedtuple("Result","base candidate evidence before after suite")
             verify=make_verifier("msk",repo,scope,trusted,("/python","/checks/regression.py"),("/python","/checks/suite.py"),runner,Result)
             candidate=fingerprint({"base":base,"project":"msk","proposal":proposal})
