@@ -102,6 +102,33 @@ class TenStocksAcceptance(unittest.TestCase):
                 with self.assertRaises(doctor.PortfolioDoctorError):
                     doctor.run_isolated_memory("p.csv", payload, preferences=profile)
 
+    def test_fractional_share_paisa_totals_reconcile(self):
+        from decimal import Decimal as D
+        from portfolio_doctor_report import _report_records
+        symbols = [f"SAMPLE{i:02}" for i in range(10)]
+        rows = [stock_record(s, candles(i)) for i, s in enumerate(symbols)]
+        rows[-1].update(exchange="BSE", qty=0.125)
+        normalized = _report_records(rows)
+        self.assertEqual(normalized[-1]["invested"], D("11.88"))
+        self.assertEqual(normalized[-1]["value"], D("41.86"))
+        self.assertEqual(normalized[-1]["pnl"], D("29.98"))
+        invested = sum(r["invested"] for r in normalized)
+        value = sum(r["value"] for r in normalized)
+        profit = sum(r["pnl"] for r in normalized)
+        self.assertEqual((invested, value, profit),
+                         (D("866.88"), D("1975.96"), D("1109.08")))
+        self.assertEqual(value - invested, profit)
+        for row in normalized:
+            self.assertEqual(row["value"] - row["invested"], row["pnl"])
+        page_text = texts(build_pdf_bytes(rows))
+        self.assertIn("Invested: Rs 866.88", page_text[0])
+        self.assertIn("Last-close value: Rs 1,975.96", page_text[0])
+        self.assertIn("Unrealised P/L: Rs +1,109.08", page_text[0])
+        self.assertIn("P/L Rs +29.98", page_text[2])
+        from portfolio_doctor_report import PdfRejected
+        with self.assertRaises(PdfRejected):
+            _report_records([dict(rows[0], qty=0.000001)])
+
     def test_model_arithmetic_includes_paise_and_keeps_exchanges_distinct(self):
         from datetime import date
         from decimal import Decimal as D

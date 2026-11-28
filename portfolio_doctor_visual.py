@@ -777,7 +777,7 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         if review["cash"] is not None:
             line(f'Modeled cash {money(review["cash"])} ({100 * review["cash"] / total:.2f}%). '
                  f'Positions plus cash: {money(total)}.', 9, True)
-        line('Current weights cover submitted equity holdings only. Percentages are rounded.', 8)
+        line('Current weights cover submitted holdings. Holding amounts rounded to paise (half up).', 8)
         if peers.get("roster_observed"):
             line('Nifty 500 roster retrieved ' + peers["roster_observed"] + ' | ' + peers["roster_url"], 7)
         line('Broad grouping: NSE Indices Industry Classification Structure, July 2023. '
