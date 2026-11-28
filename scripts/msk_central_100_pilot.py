@@ -34,6 +34,9 @@ def summarize(rows, *, completed):
         "reference_match" in row.get("indicator_checks",{}).values() for row in rows.values())
     counts["fresh_financial_candidates"] = sum(row.get("financial_status")=="fresh_secondary_candidate"
                                                 for row in rows.values())
+    counts["reviewed_primary_quarter_recovered"] = sum(
+        row.get("primary_quarter_recovery",{}).get("status")=="reviewed_primary_quarter_matched"
+        for row in rows.values())
     counts["partial_official_quarter_matches"] = sum(row.get("official_quarter_comparison")=="partial_match"
                                                      for row in rows.values())
     complete = (completed==TARGET and len(rows)==TARGET and

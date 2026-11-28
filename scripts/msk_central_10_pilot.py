@@ -266,6 +266,9 @@ def run(session, *, fetch_roster=None, fetch_archive=None, fetch_histories=None,
                 entry["official_quarter_comparison"] = comparison.get("status","unknown")
         except Exception as exc:
             entry["financial_error"] = type(exc).__name__
+        if entry["financial_status"] != "fresh_secondary_candidate":
+            from msk_central_primary_quarter_v4 import recover
+            entry["primary_quarter_recovery"] = recover(sym,roster[sym],session)
         rows[sym] = entry
         print("MSK_BATCH_STOCK "+json.dumps({"symbol":sym,**entry},sort_keys=True),flush=True)
     counts = {k:sum(r[k] is True for r in rows.values())

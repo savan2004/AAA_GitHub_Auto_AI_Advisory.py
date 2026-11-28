@@ -143,5 +143,7 @@ def merge_retry(original, candidate):
           and candidate.get("financial_status") == "fresh_secondary_candidate"):
         out["financial_status"] = candidate["financial_status"]
         out["official_quarter_comparison"] = candidate.get("official_quarter_comparison","not_registered")
+    if candidate.get("primary_quarter_recovery",{}).get("status")=="reviewed_primary_quarter_matched":
+        out["primary_quarter_recovery"] = candidate["primary_quarter_recovery"]
     out["automatic_retry_attempted"] = True
     return out
