@@ -29,6 +29,9 @@ def plan_batches(symbols, roster):
 def summarize(rows, *, completed):
     counts = {k:sum(row.get(k) is True for row in rows.values()) for k in
               ("history_shape_valid","latest_raw_ohlcv_match","technical_calculated")}
+    counts["partial_technical_reference_matches"] = sum(
+        row.get("technical_calculated") is not True and
+        "reference_match" in row.get("indicator_checks",{}).values() for row in rows.values())
     counts["fresh_financial_candidates"] = sum(row.get("financial_status")=="fresh_secondary_candidate"
                                                 for row in rows.values())
     counts["partial_official_quarter_matches"] = sum(row.get("official_quarter_comparison")=="partial_match"

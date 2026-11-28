@@ -15,21 +15,32 @@ PILOT = ("RELIANCE","TCS","INFY","HDFCBANK","ICICIBANK","SBIN",
 
 
 def technical_values(frame):
+    """Compute separate indicator groups; one missing field does not hide others."""
     from msk_chart_release import wilder_rsi
     from msk_indicator_math import ema, macd, directional_series
     close = frame.Close
-    line, signal, _ = macd(close)
-    atr, adx, _, _ = directional_series(frame.High, frame.Low, close)
-    values = {"rsi14": float(wilder_rsi(close)[-1]), "macd": float(line.iloc[-1]),
-              "macd_signal": float(signal.iloc[-1]), "ema20": float(ema(close,20).iloc[-1]),
-              "sma50": float(close.rolling(50).mean().iloc[-1]),
-              "sma200": float(close.rolling(200).mean().iloc[-1]),
-              "atr14": float(atr.iloc[-1]), "adx14": float(adx.iloc[-1])}
-    if not all(math.isfinite(v) for v in values.values()):
-        return {}
-    if not (0 <= values["rsi14"] <= 100 and 0 <= values["adx14"] <= 100
-            and values["atr14"] >= 0 and min(values["ema20"],values["sma50"],values["sma200"]) > 0):
-        return {}
+    values = {}
+    def add(name, fn):
+        try:
+            values[name] = float(fn())
+        except Exception:
+            pass
+    add("rsi14",lambda:wilder_rsi(close)[-1])
+    add("ema20",lambda:ema(close,20).iloc[-1])
+    add("sma50",lambda:close.rolling(50).mean().iloc[-1])
+    add("sma200",lambda:close.rolling(200).mean().iloc[-1])
+    try:
+        line, signal, _ = macd(close)
+        add("macd",lambda:line.iloc[-1])
+        add("macd_signal",lambda:signal.iloc[-1])
+    except Exception:
+        pass
+    try:
+        atr, adx, _, _ = directional_series(frame.High, frame.Low, close)
+        add("atr14",lambda:atr.iloc[-1])
+        add("adx14",lambda:adx.iloc[-1])
+    except Exception:
+        pass
     return values
 
 
@@ -232,12 +243,15 @@ def run(session, *, fetch_roster=None, fetch_archive=None, fetch_histories=None,
                 entry["corporate_action_suspected"] = bool((changes.abs() >= .40).any())
                 if entry["corporate_action_suspected"]:
                     entry["technical_status"] = "corporate_action_review"
-                elif entry["latest_raw_ohlcv_match"] and len(data)>=200:
-                    entry["technical_calculated"] = bool(technical_values(data))
-                    entry["technical_status"] = ("calculated" if entry["technical_calculated"]
-                                                  else "indicator_validation_failed")
                 elif entry["latest_raw_ohlcv_match"]:
-                    entry["technical_status"] = "insufficient_bars_for_sma200"
+                    from msk_central_technical_v4 import assess
+                    checks = assess(data.High,data.Low,data.Close,technical_values(data))
+                    entry["indicator_checks"] = checks
+                    entry["technical_calculated"] = (len(data)>=200 and
+                        all(v=="reference_match" for v in checks.values()))
+                    entry["technical_status"] = ("calculated" if entry["technical_calculated"]
+                        else "insufficient_bars_for_sma200" if len(data)<200
+                        else "indicator_validation_failed")
                 else:
                     entry["technical_status"] = "unverified_latest_bar"
         except Exception as exc:

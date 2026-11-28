@@ -121,6 +121,7 @@ def merge_retry(original, candidate):
     if candidate.get("corporate_action_suspected") is True:
         out.update(corporate_action_suspected=True, technical_calculated=False,
                    technical_status="corporate_action_review")
+        out.pop("indicator_checks",None)
     elif (original.get("corporate_action_suspected") is not True
           and candidate.get("latest_raw_ohlcv_match") is True
           and candidate.get("history_shape_valid") is True
@@ -129,7 +130,8 @@ def merge_retry(original, candidate):
                    and candidate.get("technical_calculated") is True))):
         for key in ("history_bars", "history_shape_valid", "latest_raw_ohlcv_match",
                     "technical_calculated", "technical_status", "history_recovery",
-                    "initial_history_rejections", "corporate_action_suspected"):
+                    "initial_history_rejections", "corporate_action_suspected",
+                    "indicator_checks"):
             if key in candidate:
                 out[key] = candidate[key]
         if out.get("technical_calculated") is True:
