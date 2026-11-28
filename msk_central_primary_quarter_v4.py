@@ -17,7 +17,7 @@ REVIEWED = {
         "period_end":date(2026,9,30), "published":date(2026,11,25),
         "scope":"standalone", "assurance":"unaudited quarter; annual balancing figures",
         "sources":(
-            "https://nsearchives.nseindia.in/corporate/ENRIN_25112026201025_BoardMeetingOutcome25112026signed.pdf",
+            "https://nsearchives.nseindia.com/corporate/ENRIN3_25112026203057_BoardMeetingOutcome25112026signed.pdf",
             "https://www.siemens-energy-india.com/pdf/Board_Meeting_Outcome_25.11.2026.pdf",
         ),
         "issuer":"Siemens Energy India Limited",
@@ -36,10 +36,21 @@ def extract_reviewed_table(text, record):
     """Require the reviewed full row vectors, issuer, period and unit."""
     t=_normalize(text)
     headers=(record["issuer"],"Statement of Audited Financial Results",
-             "30 September 2026","30 June 2026","30 September 2025",
-             "Rs. in million","Quarter ended","Year ended","Unaudited")
+             "30 September 2026","Rs. in million","Quarter ended","Year ended","Unaudited")
     if any(_normalize(h) not in t for h in headers):
         raise ValueError("table identity, date or units missing")
+    # The original PDF is a five-column table with a row for day/month
+    # and a separate row for years. Layout extraction need not concatenate
+    # the date within each column. Require exact order of both rows.
+    header=t.split("revenue from operations",1)[0]
+    split_columns = re.search(
+        r"30 september\s+30 june\s+30 september\s+30 september\s+30 september"
+        r"\s+(?:sr\. no\.\s+particulars\s+)?2026\s+2026\s+2025\s+2026\s+2025\b",header)
+    joined_columns = re.search(
+        r"30 september 2026\s+30 june 2026\s+30 september 2025"
+        r"\s+30 september 2026\s+30 september 2025\b",header)
+    if not (split_columns or joined_columns):
+        raise ValueError("reviewed period column order mismatch")
     for label, vector in record["rows"]:
         pattern=re.escape(_normalize(label))+r"\s+"+r"\s+".join(re.escape(x) for x in vector)+r"(?![\d.])"
         if len(re.findall(pattern,t))!=1:
@@ -69,16 +80,26 @@ def recover(symbol,isin,session,*,fetch=None,extract=None):
     extract=extract or pdf_text
     receipts=[]; values=[]
     for url in record["sources"]:
+        stage="download"
         try:
             raw=fetch(url,8_000_000)
+            stage="document_shape"
             if not isinstance(raw,bytes) or not raw.startswith(b"%PDF-") or len(raw)>8_000_000:
                 raise ValueError("invalid PDF bytes")
-            matched=extract_reviewed_table(extract(raw),record)
+            stage="extract"
+            text=extract(raw)
+            stage="table_validation"
+            matched=extract_reviewed_table(text,record)
             values.append(matched)
             receipts.append({"url":url,"sha256":hashlib.sha256(raw).hexdigest(),"page":5,
                              "retrieved_at":datetime.now(timezone.utc).isoformat()})
         except Exception as exc:
             return {"status":"withheld_source_or_table","error":type(exc).__name__,
+                    "stage":stage,"failed_url":url,
+                    "detail":str(exc) if type(exc) is ValueError and str(exc) in (
+                        "invalid PDF bytes","not PDF","unexpected document length",
+                        "table identity, date or units missing","reviewed period column order mismatch",
+                        "reviewed table row mismatch") else None,
                     "receipts":receipts}
     if len(values)!=2 or values[0]!=values[1]:
         return {"status":"withheld_conflict","receipts":receipts}

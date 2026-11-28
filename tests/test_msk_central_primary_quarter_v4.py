@@ -8,8 +8,9 @@ class PrimaryQuarterTests(unittest.TestCase):
         self.day=date(2026,11,27)
         self.record=REVIEWED[self.key]
         self.text=("Siemens Energy India Limited Statement of Audited Financial Results "
-            "Quarter ended 30 September 2026 30 June 2026 30 September 2025 "
-            "Year ended 30 September 2026 Unaudited Rs. in million "
+            "for the quarter and year ended 30 September 2026 Rs. in million "
+            "Quarter ended Year ended 30 September 30 June 30 September "
+            "30 September 30 September 2026 2026 2025 2026 2025 Unaudited "
             "Revenue from operations 34,526 24,856 26,457 102,432 78,267 "
             "Profit for the period / year (7-8) 6,525 4,409 3,596 17,809 11,001 "
             "Basic and diluted EPS 18.33 12.38 10.10 50.01 30.89")
@@ -24,6 +25,7 @@ class PrimaryQuarterTests(unittest.TestCase):
         for changed in (self.text.replace("34,526","34,525"),
                         self.text.replace("Rs. in million","Rs. in lakh"),
                         self.text.replace("18.33","50.01"),
+                        self.text.replace("2026 2026 2025 2026 2025","2025 2026 2026 2026 2025"),
                         self.text.replace("Siemens Energy India Limited","Other")):
             r=recover(*self.key,self.day,fetch=lambda *a:b"%PDF-fixture",extract=lambda raw:changed)
             self.assertEqual(r["status"],"withheld_source_or_table")
@@ -40,3 +42,10 @@ class PrimaryQuarterTests(unittest.TestCase):
                   extract=lambda raw:self.text)
         self.assertNotIn("metrics",r)
         self.assertEqual(len(r["receipts"]),1)
+
+    def test_download_and_table_errors_have_separate_diagnostics(self):
+        r=recover(*self.key,self.day,fetch=lambda *a:b"html")
+        self.assertEqual(r["stage"],"document_shape")
+        r=recover(*self.key,self.day,fetch=lambda *a:b"%PDF-fixture",extract=lambda raw:"wrong table")
+        self.assertEqual(r["stage"],"table_validation")
+        self.assertIn("nsearchives.nseindia.com",r["failed_url"])
