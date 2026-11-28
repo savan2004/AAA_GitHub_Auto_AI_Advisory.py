@@ -76,3 +76,40 @@ class RejectedFinalBarRecoveryTests(unittest.TestCase):
         stitch.reset_mock()
         self.assertIsNone(recover_rejected_latest("TECHM",day,history,recovery,dependencies=deps))
         stitch.assert_not_called()
+
+
+class TestEvidence(unittest.TestCase):
+    def setUp(self):
+        self.good = dict(history_shape_valid=True, latest_raw_ohlcv_match=True,
+                         technical_calculated=True, financial_status="fresh_secondary_candidate")
+        self.rows = {f"S{i}": dict(self.good) for i in range(100)}
+    def test_complete(self):
+        self.assertEqual(summarize(self.rows, completed=100)[1], "pilot_observed")
+    def test_financial_conflict_blocks(self):
+        self.rows['S0']['official_quarter_comparison'] = 'mismatch'
+        counts,status = summarize(self.rows, completed=100)
+        self.assertEqual(counts['conflicting_official_quarter_evidence'],1)
+        self.assertEqual(status,'pilot_incomplete')
+    def test_corporate_conflict_blocks(self):
+        self.rows['S0']['corporate_action_suspected']=True
+        counts,status = summarize(self.rows,completed=100)
+        self.assertEqual(counts['corporate_action_review_pending'],1)
+        self.assertEqual(status,'pilot_incomplete')
+    def test_recent_listing_separate_never_promoted(self):
+        self.rows['S0'].update(technical_calculated=False,technical_status='insufficient_bars_for_sma200',listing_status='current_master_identity_matched',sma200_applicability='not_yet_eligible')
+        counts,status=summarize(self.rows,completed=100)
+        self.assertEqual(counts['sma200_not_yet_eligible'],1)
+        self.assertEqual(counts['technical_calculated'],99)
+        self.assertEqual(status,'pilot_incomplete')
+        self.rows['S0']['listing_status']='unverified'
+        self.assertEqual(summarize(self.rows,completed=100)[0]['sma200_not_yet_eligible'],0)
+    def test_partial_primary_does_not_promote(self):
+        self.rows['S0'].update(financial_status='stale_or_undated',primary_quarter_recovery={'status':'reviewed_primary_quarter_matched'})
+        counts,status=summarize(self.rows,completed=100)
+        self.assertEqual(counts['reviewed_primary_quarter_recovered'],1)
+        self.assertEqual(counts['fresh_financial_candidates'],99)
+        self.assertEqual(status,'pilot_incomplete')
+    def test_missing_never_promotes(self):
+        self.assertEqual(summarize(self.rows,completed=99)[1],'pilot_incomplete')
+        self.rows.pop('S0')
+        self.assertEqual(summarize(self.rows,completed=100)[1],'pilot_incomplete')
