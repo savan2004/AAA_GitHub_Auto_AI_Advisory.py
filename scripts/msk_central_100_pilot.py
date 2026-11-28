@@ -44,6 +44,7 @@ def run(session, *, checkpoint=None):
     from scripts.msk_central_10_pilot import run as run_batch
     from smart_chart_universe import load_nifty100_universe
     from smart_chart_eod_recovery import final_archive_rows
+    from msk_central_security_master_v4 import load_master, listing_evidence
 
     report = {"target":TARGET,"session":str(session),"stocks":{},
               "status":"withheld_roster","completed":0,
@@ -106,6 +107,12 @@ def run(session, *, checkpoint=None):
         if checkpoint: checkpoint(report)
     # One bounded retry of only unresolved stocks. Do not drop the denominator,
     # alter listing history, or promote a conflicting financial observation.
+    master, master_receipt = load_master()
+    report["security_master_receipt"] = master_receipt
+    for sym, row in report["stocks"].items():
+        if row.get("technical_status") == "insufficient_bars_for_sma200":
+            row.update(listing_evidence(sym,row["isin"],session,master,master_receipt,
+                                        bars=row.get("history_bars",0)))
     retry = retry_candidates(report["stocks"])
     report["automatic_retry_symbols"] = list(retry)
     if retry:
@@ -118,7 +125,10 @@ def run(session, *, checkpoint=None):
                     report["stocks"][sym] = merge_retry(report["stocks"][sym],row)
         except Exception as exc:
             report["automatic_retry_error"] = type(exc).__name__
-    for row in report["stocks"].values():
+    for sym, row in report["stocks"].items():
+        if row.get("technical_status") == "insufficient_bars_for_sma200":
+            row.update(listing_evidence(sym,row["isin"],session,master,master_receipt,
+                                        bars=row.get("history_bars",0)))
         row["recovery_reasons"] = list(classify(row))
     report["counts"],report["status"] = summarize(report["stocks"],completed=report["completed"])
     if checkpoint: checkpoint(report)

@@ -52,3 +52,12 @@ class RecoveryTests(unittest.TestCase):
         out=merge_retry(original,dict(original,corporate_action_suspected=True))
         self.assertFalse(out["technical_calculated"])
         self.assertTrue(out["corporate_action_suspected"])
+
+
+    def test_listed_but_short_history_retries_unlike_recent_listing(self):
+        row=dict(isin=ISIN,history_shape_valid=True,latest_raw_ohlcv_match=True,
+                 technical_calculated=False,technical_status="insufficient_bars_for_sma200",
+                 financial_status="fresh_secondary_candidate",
+                 listing_status="current_master_identity_matched")
+        self.assertEqual(retry_candidates({"TECHM":row}),("TECHM",))
+        self.assertEqual(retry_candidates({"VAML":dict(row,sma200_applicability="not_yet_eligible")}),())

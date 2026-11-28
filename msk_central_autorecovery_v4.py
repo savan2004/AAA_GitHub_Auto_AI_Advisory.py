@@ -91,6 +91,8 @@ def classify(row):
         reasons.append("latest_bar_mismatch_or_missing")
     if row.get("technical_status") == "insufficient_bars_for_sma200":
         reasons.append("listing_or_short_history_review")
+        if row.get("listing_status") == "current_master_identity_matched" and row.get("sma200_applicability") != "not_yet_eligible":
+            reasons.append("technical_recovery")
     elif row.get("technical_calculated") is not True:
         reasons.append("technical_recovery")
     if row.get("financial_status") != "fresh_secondary_candidate":
@@ -130,6 +132,8 @@ def merge_retry(original, candidate):
                     "initial_history_rejections", "corporate_action_suspected"):
             if key in candidate:
                 out[key] = candidate[key]
+        if out.get("technical_calculated") is True:
+            out.pop("sma200_applicability",None)
     if candidate.get("official_quarter_comparison") == "mismatch":
         out["official_quarter_comparison"] = "mismatch"
     elif (original.get("official_quarter_comparison") != "mismatch"

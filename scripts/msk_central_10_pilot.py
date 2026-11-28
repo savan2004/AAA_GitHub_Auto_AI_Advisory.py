@@ -66,6 +66,24 @@ def recover_independent_history(symbol, session, recovery, *, usable, alternate=
         return None
 
 
+def recover_longer_independent_history(symbol, session, recovery, *, usable):
+    """Request a full year from the existing alternate adapter, shadow only.
+
+    Its default 260 calendar days can yield only ~176 sessions. Preserve its
+    identity/shape checks and the same two-session official overlap contract.
+    """
+    from overnight_index_sources import fetch_tej_history, _verified_full_history_alternate
+    from datetime import timedelta
+    import requests
+    class ExtendedWindow:
+        def get(self, url, *, params, **kwargs):
+            return requests.get(url, params={**params,
+                "from":(session-timedelta(days=365)).isoformat()}, **kwargs)
+    return recover_independent_history(symbol,session,recovery,usable=usable,
+        alternate=lambda s,d,r:_verified_full_history_alternate(s,d,r,providers=(
+            ("TejHQ full-year / NSE bhavcopy",lambda:fetch_tej_history(s,d,http=ExtendedWindow())),)))
+
+
 def recover_rejected_latest(symbol, session, history, recovery, *, dependencies=None):
     """Replace a rejected final observation only through official overlap.
 
@@ -198,6 +216,11 @@ def run(session, *, fetch_roster=None, fetch_archive=None, fetch_histories=None,
                         entry["history_recovery"] = "independent_history_official_overlap"
                     elif entry["history_recovery"] == "not_needed":
                         entry["history_recovery"] = "withheld"
+            if not usable(data) and (data is None or len(data) < 200):
+                longer = recover_longer_independent_history(sym,session,recovery,usable=usable)
+                if longer is not None:
+                    data = longer
+                    entry["history_recovery"] = "full_year_independent_official_overlap"
             if data is not None:
                 entry["history_bars"] = len(data)
                 entry["history_shape_valid"] = True
