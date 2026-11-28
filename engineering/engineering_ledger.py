@@ -1,4 +1,5 @@
 """Private engineering ledger; no production database, network or default path."""
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
@@ -29,8 +30,14 @@ class EngineeringLedger:
                 evidence TEXT NOT NULL, recipe TEXT NOT NULL,
                 PRIMARY KEY(project, code, revision, evidence));
             """)
+    @contextmanager
     def _connect(self):
-        return sqlite3.connect(self.path, timeout=5)
+        db = sqlite3.connect(self.path, timeout=5)
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
     def reserve(self, incident, *, now=None):
         """Atomic reservation; failures consume budget, never automatically reset."""
         if not is_sha(incident,DIGEST):
@@ -61,6 +68,7 @@ class EngineeringLedger:
                 or not isinstance(record.recipe,str) or not 0<len(record.recipe.strip())<=1000):
             raise ValueError("unverified or out-of-scope solution")
         with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             previous = db.execute("SELECT recipe FROM solution WHERE project=? AND code=? AND revision=? AND evidence=?",
                 (record.project,record.code,record.commit,record.evidence)).fetchone()
             if previous and previous[0]!=record.recipe:
