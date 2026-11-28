@@ -362,10 +362,14 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         text_fit(label, x + 10, y - 16, width - 20, 7.6, True, MUTED)
         text_fit(metric, x + 10, y - 44, width - 20, 13, True, color)
     y -= 91
-    line('PORTFOLIO SUMMARY', 11, True, 20, NAVY)
-    line('Invested: {}   Last-close value: {}'.format(money(invested), money(value)), 9)
-    line('Unrealised P/L: Rs {:+,.2f} ({:+.2f}%)'.format(pnl, 100 * pnl / invested), 10, True, 18,
+    # Readable dashboard from #299, with full-precision totals (no ellipsis)
+    # and stable labels for the existing independent financial QA.
+    line('YOUR MONEY AT A GLANCE | PORTFOLIO SUMMARY', 10, True, 16, NAVY)
+    line('Invested: {}'.format(money(invested)), 9, True, 15)
+    line('Last-close value: {}'.format(money(value)), 9, True, 15)
+    line('Unrealised P/L: Rs {:+,.2f} ({:+.2f}%)'.format(pnl, 100 * pnl / invested), 9, True, 15,
          GREEN if pnl >= 0 else RED)
+    line('This is a paper gain/loss, not money received from selling.', 8, leading=12, color=MUTED)
     if companies:
         subhead('VALUE-WEIGHTED PORTFOLIO FUNDAMENTALS (SECONDARY)')
         pe_ratio, roe_ratio = ratios.get('pe'), ratios.get('roe')
@@ -377,15 +381,21 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         line('Value coverage: P/E {} | ROE {}. Arithmetic weighting.'.format(
             pe_coverage, roe_coverage), 8)
         line('Screener.in secondary; issuer financials NOT reconciled.', 8, color=MUTED)
-    subhead('EXECUTIVE DIAGNOSIS (PRICE-BASED)')
+    if len(top) > 5:
+        line('WHAT NEEDS YOUR ATTENTION | EXECUTIVE DIAGNOSIS (PRICE-BASED)', 8, True, 12, NAVY)
+    else:
+        subhead('WHAT NEEDS YOUR ATTENTION | EXECUTIVE DIAGNOSIS (PRICE-BASED)')
     biggest = top[0]
     line('{} positions | Largest: {} at {:.1f}% of value.'.format(
         len(holdings), biggest['symbol'], biggest['weight']), 9)
     if biggest['weight'] > 40:
         line('Concentration warning: a single holding exceeds the illustrative 40% threshold.', 9,
              color=RED)
-    subhead('CURRENT HOLDING ALLOCATION')
-    bar_step = 22 if len(top) > 5 else 37
+    if len(top) > 5:
+        line('CURRENT HOLDING ALLOCATION', 8, True, 12, NAVY)
+    else:
+        subhead('CURRENT HOLDING ALLOCATION')
+    bar_step = 20 if len(top) > 5 else 37
     for row in top:
         pct = float(row['weight'])
         text_fit(row['symbol'], left, y - 1, 86, 9, True, INK)
@@ -397,7 +407,10 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         text_fit('{:.1f}%'.format(pct), bar_x + bar_w + 12, y - 1, 64, 9, True,
                  RED if pct > 40 else NAVY)
         y -= bar_step
-    subhead('WHAT IS DRIVING RESULTS')
+    if len(top) > 5:
+        line('WHAT IS DRIVING RESULTS', 8, True, 12, NAVY)
+    else:
+        subhead('WHAT IS DRIVING RESULTS')
     line('Top 2 holdings: {:.1f}% of value | Effective stock count: {:.2f} (from {} holdings).'.format(
         insights['top_two_pct'], insights['effective_positions'], len(holdings)), 8.5)
     if insights['top_gain'] or insights['top_loss']:
@@ -411,11 +424,11 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
     for part in range(holding_pages):
         new_page('{:02d} / HOLDING-WISE VERIFIED RESULTS{}'.format(
             2 + part, ' (CONTINUED)' if part else ''),
-            'Every holding contributes to the portfolio summary; technicals use completed daily prices.')
+            'Your stocks, one by one. Technicals use verified completed daily closing prices.')
         for row in holdings[part * 5:(part + 1) * 5]:
             card_top = y
             pdf.setFillColor(PANEL)
-            pdf.roundRect(left - 2, card_top - 103, right - left + 4, 110, 7, stroke=0, fill=1)
+            pdf.roundRect(left - 2, card_top - 110, right - left + 4, 114, 7, stroke=0, fill=1)
             # Print the exact share count; no scientific notation or
             # rounded compact quantity. BSE must be visibly distinguished.
             holding_symbol = ('BSE:' if row.get('exchange') == 'BSE' else '') + row['symbol']
@@ -423,9 +436,9 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
                 holding_symbol, row['qty'], money(row['buy']))
             line(label, 10, True, 17, NAVY)
             line('Last close Rs {:,.2f} ({}) | Value {}'.format(
-                row['close'], row['date'], money(row['value'])), 9, leading=16)
+                row['close'], row['date'], money(row['value'])), 9, leading=14)
             line('P/L Rs {:+,.2f} ({:+.2f}%) | Portfolio weight {:.1f}%'.format(
-                row['pnl'], row['pnl_pct'], row['weight']), 9, leading=15,
+                row['pnl'], row['pnl_pct'], row['weight']), 9, leading=14,
                 color=GREEN if row['pnl'] >= 0 else RED)
             ema50 = row.get('ema50')
             ema200 = (by_company.get(row['symbol']) or {}).get('ema200')
@@ -447,11 +460,12 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
             diagnostic = insights['by_symbol'][row['symbol']]
             priority = diagnostic['priority']
             label_color = RED if priority == 'HIGH FLAGS' else (BLUE if priority == 'WATCH FLAGS' else GREEN)
-            text_fit(_flag_reason(row, diagnostic), left + 3, card_top - 96,
+            # Position the flag below the full numeric/technical/source lines.
+            text_fit(_flag_reason(row, diagnostic), left + 3, card_top - 103,
                      right - left - 139, 7.8, True, label_color)
             pdf.setFillColor(label_color)
-            pdf.roundRect(right - 120, card_top - 100, 111, 16, 4, stroke=0, fill=1)
-            text_fit(priority, right - 115, card_top - 96, 100, 7, True, WHITE)
+            pdf.roundRect(right - 120, card_top - 107, 111, 16, 4, stroke=0, fill=1)
+            text_fit(priority, right - 115, card_top - 103, 100, 7, True, WHITE)
             y = min(card_top - 118, y - 7)
 
     # PAGE 3: sample coverage, vetted signals and non-vetted comparisons separately.
