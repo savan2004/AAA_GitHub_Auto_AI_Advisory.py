@@ -113,3 +113,19 @@ class TestEvidence(unittest.TestCase):
         self.assertEqual(summarize(self.rows,completed=99)[1],'pilot_incomplete')
         self.rows.pop('S0')
         self.assertEqual(summarize(self.rows,completed=100)[1],'pilot_incomplete')
+
+class DailyCoverageTests(unittest.TestCase):
+    def test_coverage_boundary_and_full_match(self):
+        from scripts.msk_central_100_pilot import daily_shadow_coverage
+        for n in (0, 97, 98, 99, 100):
+            rows = {str(i): {"batch_status":"observed","latest_raw_ohlcv_match":i<n} for i in range(100)}
+            result = daily_shadow_coverage(rows, completed=100)
+            self.assertEqual(result["stage_eligible"], n>=98)
+            self.assertEqual(result["full_daily_match"], n==100)
+            self.assertFalse(result["production_ready"])
+    def test_missing_roster_or_unobserved_evidence(self):
+        from scripts.msk_central_100_pilot import daily_shadow_coverage
+        rows = {str(i): {"batch_status":"not_attempted","latest_raw_ohlcv_match":True} for i in range(100)}
+        self.assertFalse(daily_shadow_coverage(rows, completed=0)["stage_eligible"])
+        rows.pop("0")
+        self.assertFalse(daily_shadow_coverage(rows, completed=99)["stage_eligible"])
