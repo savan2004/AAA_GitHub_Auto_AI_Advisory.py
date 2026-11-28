@@ -416,8 +416,11 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
             card_top = y
             pdf.setFillColor(PANEL)
             pdf.roundRect(left - 2, card_top - 103, right - left + 4, 110, 7, stroke=0, fill=1)
-            label = '{} | Qty {:g} | Average purchase {}'.format(
-                row['symbol'], row['qty'], money(row['buy']))
+            # Print the exact share count; no scientific notation or
+            # rounded compact quantity. BSE must be visibly distinguished.
+            holding_symbol = ('BSE:' if row.get('exchange') == 'BSE' else '') + row['symbol']
+            label = '{} | Qty {:f} | Average purchase {}'.format(
+                holding_symbol, row['qty'], money(row['buy']))
             line(label, 10, True, 17, NAVY)
             line('Last close Rs {:,.2f} ({}) | Value {}'.format(
                 row['close'], row['date'], money(row['value'])), 9, leading=16)

@@ -74,6 +74,7 @@ class TenStocksAcceptance(unittest.TestCase):
         frames = {s: candles(i) for i, s in enumerate(symbols)}
         rows = [stock_record(s, frames[s]) for s in symbols]
         rows[-1]["exchange"] = "BSE"
+        rows[-1]["qty"] = 0.125
         peers = dict(roster_verified=True, roster_observed="2026-11-23",
                      roster_url="official roster fixture", doctor_preferences=("medium", 36),
                      held_industries={s: "Capital Goods" for s in symbols[:-1]})
@@ -92,7 +93,8 @@ class TenStocksAcceptance(unittest.TestCase):
         self.assertIn(f"(Rs {normalized[-1]['value']:,.2f})", pages[-1])
         self.assertIn("Unavailable: no approved research", pages[-1])
         self.assertNotIn("ILLUSTRATIVE REBALANCING", "".join(pages))
-        data = ("\n".join([s+",1,95" for s in symbols[:-1]]+["BSE:"+symbols[-1]+",1,95"])).encode()
+        self.assertIn("BSE:SAMPLE09 | Qty 0.125 | Average purchase", pages[2])
+        data = ("\n".join([s+",1,95" for s in symbols[:-1]]+["BSE:"+symbols[-1]+",0.125,95"])).encode()
         child = SimpleNamespace(returncode=0, stdout=report, stderr=b"")
         with patch.object(doctor.subprocess, "run", return_value=child):
             self.assertEqual(doctor.run_isolated_memory("p.csv", data, preferences=("medium",36)), report)
@@ -197,6 +199,14 @@ class TenStocksAcceptance(unittest.TestCase):
             with self.assertRaises(doctor.PortfolioDoctorError) as exc:
                 doctor.run_isolated_memory("holdings.csv", wrong)
             self.assertEqual(exc.exception.code, "PDF_FAILED")
+            # Reject a substring alias, changed shares and changed exchange
+            # even when the child returns a structurally valid PDF.
+            for mismatch in (payload.replace(b"SAMPLE09", b"AMPLE09"),
+                             payload.replace(b"SAMPLE09,1,", b"SAMPLE09,2,"),
+                             payload.replace(b"SAMPLE09", b"BSE:SAMPLE09")):
+                with self.assertRaises(doctor.PortfolioDoctorError) as exc:
+                    doctor.run_isolated_memory("holdings.csv", mismatch)
+                self.assertEqual(exc.exception.code, "PDF_FAILED")
             five = b"\n".join(payload.splitlines()[:6])
             with self.assertRaises(doctor.PortfolioDoctorError) as exc:
                 doctor.run_isolated_memory("holdings.csv", five)

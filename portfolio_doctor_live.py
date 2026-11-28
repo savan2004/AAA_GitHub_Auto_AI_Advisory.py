@@ -515,10 +515,24 @@ def run_isolated_memory(filename, payload, timeout=150, *, audit=False, preferen
                     or any("Page {} of {}".format(i + 1, full_count) not in t
                            for i, t in enumerate(titles))):
                 raise PortfolioDoctorError("PDF_FAILED")
+            # Bind the visible holding cards to the exact submitted request.
+            # Substring matching can accept a different stock or quantity.
+            from decimal import Decimal
+            import re
+            card_pattern = re.compile(
+                r"(?:(NSE|BSE):)?([A-Z0-9&-]{2,20}) \| Qty ([0-9]+(?:\.[0-9]+)?) \| Average purchase .+")
+            for page_index in range(2):
+                found = []
+                for line in titles[1 + page_index].splitlines():
+                    match = card_pattern.fullmatch(line.strip())
+                    if match:
+                        exchange, symbol, quantity = match.groups()
+                        found.append((exchange or "NSE", symbol, Decimal(quantity)))
+                expected = [(row.get("exchange", "NSE"), row["symbol"], Decimal(str(row["qty"])))
+                            for row in submitted[page_index * 5:(page_index + 1) * 5]]
+                if found != expected:
+                    raise PortfolioDoctorError("PDF_FAILED")
             symbols = [row["symbol"] for row in submitted]
-            if any(symbol + " | Qty" not in titles[1 + i // 5]
-                   for i, symbol in enumerate(symbols)):
-                raise PortfolioDoctorError("PDF_FAILED")
             first_dossier = 5
             if count > 5 and "06 / HISTORICAL RISK" in titles[5]:
                 first_dossier = 6
