@@ -243,6 +243,8 @@ def run(session, *, fetch_roster=None, fetch_archive=None, fetch_histories=None,
                 entry["corporate_action_suspected"] = bool((changes.abs() >= .40).any())
                 if entry["corporate_action_suspected"]:
                     entry["technical_status"] = "corporate_action_review"
+                    from msk_central_corporate_feed_v4 import collect
+                    entry["corporate_action_discovery"] = collect(sym,roster[sym],session)
                 elif entry["latest_raw_ohlcv_match"]:
                     from msk_central_technical_v4 import assess
                     checks = assess(data.High,data.Low,data.Close,technical_values(data))

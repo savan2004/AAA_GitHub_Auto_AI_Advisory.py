@@ -37,6 +37,9 @@ def build_recovery_bank(report, session):
             raise ValueError("invalid stock ISIN")
         if row.get("corporate_action_suspected") is True:
             add(symbol,isin,"corporate_action","verify_exchange_event_and_price_basis",session.isoformat())
+            discovery = row.get("corporate_action_discovery") or {}
+            if discovery.get("status") == "official_source_leads":
+                add(symbol,isin,"corporate_action","independently_verify_discovered_exchange_actions",session.isoformat())
         if row.get("technical_status") == "insufficient_bars_for_sma200":
             add(symbol,isin,"corporate_action","verify_listing_date_and_security_identity",session.isoformat())
         if row.get("history_shape_valid") is not True:
