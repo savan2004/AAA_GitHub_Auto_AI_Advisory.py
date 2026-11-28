@@ -1,0 +1,75 @@
+{
+  "issue": "2026-11",
+  "page": 4,
+  "title": "Global & Indian Economy",
+  "research_cutoff_ist": "2026-11-28 17:57",
+  "status": "DRAFT_WITHHOLD_FROM_ASSEMBLY",
+  "approved_handoff": false,
+  "source_bytes_verified": false,
+  "independent_reviewer_receipt": false,
+  "owner_approval": false,
+  "figures": {
+    "october_cpi_combined_percent": 6.09,
+    "october_cfpi_combined_percent": 8.94,
+    "september_cpi_combined_percent_final": 5.54,
+    "september_cfpi_combined_percent_final": 7.74,
+    "september_iip_growth_percent_quick_estimate": 6.7,
+    "september_manufacturing_groups_positive": 17,
+    "september_manufacturing_groups_total": 23,
+    "september_capital_goods_growth_percent": 10.4,
+    "september_intermediate_goods_growth_percent": 12.2,
+    "september_consumer_nondurables_growth_percent": 1.4,
+    "q1_fy27_real_gdp_growth_percent": 7.8,
+    "q1_fy27_nominal_gdp_growth_percent": 10.3,
+    "repo_rate_percent": 5.5,
+    "sdf_rate_percent": 5.25,
+    "msf_bank_rate_percent": 5.75,
+    "cpi_change_sep_to_oct_pp": 0.55,
+    "food_inflation_change_sep_to_oct_pp": 1.2,
+    "cpi_above_rbi_upper_tolerance_pp": 0.09
+  },
+  "sources": [
+    {
+      "id": "S01",
+      "title": "MoSPI CPI press release — October 2026",
+      "published": "12 Nov 2026",
+      "url": "https://www.mospi.gov.in/uploads/release_calendar/1794480152014_Press_Release_of_CPI_for_October_2026_.pdf",
+      "status": "official web page opened; original source bytes not hashed"
+    },
+    {
+      "id": "S02",
+      "title": "MoSPI IIP press release — September 2026",
+      "published": "28 Oct 2026",
+      "url": "https://mospi.gov.in/uploads/latestReleases/latest_release_1793182514284_e9b71fc1-c565-480f-81c2-91618ea42c2f_IIP_Press_Release_September_2026.pdf",
+      "status": "official web page opened; original source bytes not hashed"
+    },
+    {
+      "id": "S03",
+      "title": "PIB / MoSPI Q1 FY2026-27 GDP press note",
+      "published": "31 Aug 2026",
+      "url": "https://www.pib.gov.in/PressReleasePage.aspx?PRID=2304949&reg=48&lang=1",
+      "status": "official web page opened; original source bytes not hashed"
+    },
+    {
+      "id": "S04",
+      "title": "RBI Monetary & Credit Information Review — October 2026",
+      "published": "31 Oct 2026",
+      "url": "https://rbi.org.in/scripts/PublicationsView.aspx?Id=24097",
+      "status": "official web page opened; original source bytes not hashed"
+    },
+    {
+      "id": "S05",
+      "title": "MoSPI Advance Release Calendar 2026-27, updated through October",
+      "published": "November 2026",
+      "url": "https://www.mospi.gov.in/uploads/documents/releaseCalender/1793948871564-ARC%202026-27%20updated%20till%20October%202026.pdf",
+      "status": "official calendar opened; original source bytes not hashed"
+    }
+  ],
+  "notes": [
+    "October CPI/CFPI provisional; September final.",
+    "September IIP quick estimate and subject to revision.",
+    "October IIP not located as published by cutoff; value withheld.",
+    "Calendar and September IIP release note conflict on October IIP date; release note says 30 Nov.",
+    "Web content checked, source bytes not SHA-verified."
+  ]
+}
