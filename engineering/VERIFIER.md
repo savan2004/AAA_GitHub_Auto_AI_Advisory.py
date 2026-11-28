@@ -5,7 +5,7 @@ It takes an exact local Git commit, approved replacement scope, separate reviewe
 and a locally installed rootless Podman runner with a preloaded immutable image.
 It archives the commit twice, checks replacement hashes, and runs the trusted regression
 against the baseline and candidate, followed by the full suite. A successful baseline
-reproduction requires exit 1; a successful candidate requires exit 0. Infrastructure exits
+reproduction requires the defect-specific exit 42; a successful candidate requires exit 0. Generic exit 1 does not qualify. Infrastructure exits
 do not qualify. Test code and expected failure classification require independent review.
 It returns an evidence fingerprint, not a signed external attestation or proof against
 malicious code. Do not mount secrets or private logs. Use a dedicated, secrets-free host,
@@ -18,8 +18,4 @@ isolated. The caller must configure trusted test entrypoints and the project-loc
 Do not enable the live model or sandbox until free entitlement and the actual sandbox
 isolation have been independently verified.
 
-Local evidence: seven tests passed against these exact source/test blobs, including real
-Git archive and source-hash checks with a simulated runner. No Podman runtime is installed
-in the test workspace; actual container execution, trusted project-specific tests, and
-end-to-end live repair acceptance remain pending. No production deployment, Telegram,
-Neon or cron changes. Existing drafts remain drafts.
+Local acceptance: 11/11 verifier tests passed against identical Git blob hashes in the test workspace, including four new acceptance cases. A trusted synthetic arithmetic defect was reproduced (42), repaired (0), and passed the trusted suite (0) in real local subprocesses on disposable Git snapshots. Generic failure exits are rejected; Git export-ignore and export-subst are rejected by full tree/blob comparison before execution. These subprocesses are test fixtures, not a security sandbox. Podman and Docker are unavailable here; real rootless container isolation, live model proposals, project-specific tests and end-to-end production acceptance remain pending. No production changes or paid API calls. Both PRs remain drafts.
