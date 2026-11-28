@@ -113,33 +113,29 @@ jobs:
   neon-staging-python-acceptance:
     # Never send the credential to pull requests from forks or other PRs.
     # This PR-specific staging test is not a production deploy.
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 243 && github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 243 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feature/msk-paper-signal-journal-20261122' }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
       contents: read
-    env:
-      MSK_JOURNAL_NEON_STAGING_DSN: ${{ secrets.MSK_JOURNAL_NEON_STAGING_DSN }}
-      MSK_JOURNAL_NEON_STAGING_ONLY: YES_STAGING_ONLY
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Check staging-only GitHub secret is configured
+      - name: Install journal PostgreSQL driver
+        run: python -m pip install 'psycopg[binary]==3.2.9'
+      - name: Verify actual Python writer, fresh-process reader and idempotency on pinned Neon staging
+        env:
+          MSK_JOURNAL_NEON_STAGING_DSN: ${{ secrets.MSK_JOURNAL_NEON_STAGING_DSN }}
+          MSK_JOURNAL_NEON_STAGING_ONLY: YES_STAGING_ONLY
         shell: bash
         run: |
           set -euo pipefail
           if [ -z "${MSK_JOURNAL_NEON_STAGING_DSN:-}" ]; then
-            echo "::error::Missing repository Actions secret MSK_JOURNAL_NEON_STAGING_DSN. Add ONLY the isolated staging branch DSN (sslmode=require), never a default/production DSN."
+            echo "::error::Isolated staging credential unavailable. Do not use a production DSN."
             exit 1
           fi
-      - name: Install journal PostgreSQL driver
-        run: python -m pip install 'psycopg[binary]==3.2.9'
-      - name: Verify actual Python writer, fresh-process reader and idempotency on pinned Neon staging
-        shell: bash
-        run: |
-          set -euo pipefail
           export MSK_JOURNAL_NEON_PROBE_ID="$(date -u +%Y%m%d%H%M%S)"
           # The Python probe validates the approved host, database and sslmode
           # BEFORE opening any connection. It suppresses DSN/error details.

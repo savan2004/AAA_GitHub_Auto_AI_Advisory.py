@@ -111,7 +111,8 @@ class JournalTests(unittest.TestCase):
     def test_open_cannot_change_initial_trade_levels(self):
         self.journal.append(event())
         with self.assertRaisesRegex(JournalError, "levels differ"):
-            self.journal.append(event("PAPER_OPEN", stop="95"))
+            self.journal.append(event("PAPER_OPEN", stop="95",
+                                      event_at=WHEN + timedelta(minutes=1)))
 
     def test_actual_paper_fill_may_differ_from_reference_price(self):
         self.journal.append(event())
@@ -123,7 +124,7 @@ class JournalTests(unittest.TestCase):
 
     def test_close_must_keep_actual_fill_and_consistent_outcome(self):
         self.journal.append(event())
-        self.journal.append(event("PAPER_OPEN", entry="101"))
+        self.journal.append(event("PAPER_OPEN", entry="101", event_at=WHEN + timedelta(minutes=1)))
         with self.assertRaisesRegex(JournalError, "levels differ"):
             self.journal.append(event("PAPER_CLOSE", entry="100",
                                       event_at=WHEN + timedelta(days=1)))
@@ -136,6 +137,16 @@ class JournalTests(unittest.TestCase):
         self.journal.append(event())
         with self.assertRaisesRegex(JournalError, "precedes prior event"):
             self.journal.append(event("PAPER_OPEN", event_at=BAR))
+
+    def test_equal_timestamp_rejected_for_open_and_close(self):
+        self.journal.append(event())
+        with self.assertRaisesRegex(JournalError, "not strictly later"):
+            self.journal.append(event("PAPER_OPEN", event_at=WHEN))
+        opened_at = WHEN + timedelta(minutes=1)
+        self.journal.append(event("PAPER_OPEN", event_at=opened_at))
+        with self.assertRaisesRegex(JournalError, "not strictly later"):
+            self.journal.append(event("PAPER_CLOSE", event_at=opened_at))
+        self.assertEqual(len(self.rows), 2)
 
     def test_no_unverified_signal_can_claim_paper_result(self):
         with self.assertRaises(ValueError):

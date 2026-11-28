@@ -302,8 +302,8 @@ class PostgresSignalJournal:
                     prior_time = _timestamp(prior_time)
                 else:
                     prior_time = str(prior_time)
-                if clean["event_at"] < prior_time:
-                    raise JournalError("Paper event timestamp precedes prior event")
+                if clean["event_at"] <= prior_time:
+                    raise JournalError("Paper event timestamp precedes prior event or is not strictly later")
                 earlier = prior[1]
                 if isinstance(earlier, str):
                     earlier = json.loads(earlier)
