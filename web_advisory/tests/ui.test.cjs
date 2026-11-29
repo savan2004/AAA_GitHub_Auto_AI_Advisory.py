@@ -377,7 +377,8 @@ test("technical button displays historic support resistance EMA ADX and pattern 
  assert.match(body,/FICTIONAL DEMO/);
  w.MSKWeb.features.choose("BEL",false);
  d.querySelector('[data-tab="technical"]').click();
- assert.match(d.getElementById("detailBody").textContent,/No validated price history/);
+ assert.match(d.getElementById("detailBody").textContent,/No validated price history|no historical OHLCV/i);
+ assert.match(d.getElementById("detailBody").textContent,/Import dated OHLCV CSV/);
  assert.doesNotMatch(d.getElementById("detailBody").textContent,/Historical support.*₹/);
  w.close();
 });
