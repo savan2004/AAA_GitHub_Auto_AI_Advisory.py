@@ -1,0 +1,59 @@
+{
+  "issue": "2026-11",
+  "page": 5,
+  "title": "Nifty 50 Technical Outlook",
+  "research_cutoff_ist": "2026-11-29",
+  "status": "DATA_WITHHELD_PRIMARY_SOURCE_BYTES_UNAVAILABLE",
+  "approved_handoff": false,
+  "source_authenticity_verified": false,
+  "independent_reviewer_receipt": false,
+  "owner_approval": false,
+  "candidate_session_date": "2026-11-27",
+  "candidate_session_date_note": "Weekday candidate; trading-session status not independently verified.",
+  "primary_sources": [
+    {
+      "id": "P05-S01",
+      "title": "NSE daily indices archive CSV (candidate 27-Nov-2026)",
+      "url": "https://archives.nseindia.com/content/indices/ind_close_all_27112026.csv",
+      "retrieval": "web open rejected text/csv; separate scrape blocked by anti-bot",
+      "original_bytes_obtained": false,
+      "sha256": null,
+      "data_used": false
+    },
+    {
+      "id": "P05-S02",
+      "title": "NSE Historical Index Data",
+      "url": "https://www.nseindia.com/reports-indices-historical-index-data",
+      "retrieval": "page opened; dynamic selection returned no data",
+      "original_bytes_obtained": false,
+      "sha256": null,
+      "data_used": false
+    },
+    {
+      "id": "P05-S03",
+      "title": "Nifty Indices Historical Data",
+      "url": "https://www.niftyindices.com/reports/historical-data",
+      "retrieval": "page opened; no selected index/date table returned",
+      "original_bytes_obtained": false,
+      "sha256": null,
+      "data_used": false
+    }
+  ],
+  "withheld_fields": [
+    "close",
+    "open",
+    "high",
+    "low",
+    "weekly_return",
+    "monthly_return",
+    "moving_averages",
+    "rsi",
+    "macd",
+    "support_resistance",
+    "forecast"
+  ],
+  "chart_generated": false,
+  "pdf_generated": false,
+  "design3_visual_review": false,
+  "next_blocker": "Retrieve official primary-source bytes and independent review receipt."
+}
