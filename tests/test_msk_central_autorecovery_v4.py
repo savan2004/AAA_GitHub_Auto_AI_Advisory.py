@@ -61,3 +61,28 @@ class RecoveryTests(unittest.TestCase):
                  listing_status="current_master_identity_matched")
         self.assertEqual(retry_candidates({"TECHM":row}),("TECHM",))
         self.assertEqual(retry_candidates({"VAML":dict(row,sma200_applicability="not_yet_eligible")}),())
+
+class ReviewedFilingRetryTests(unittest.TestCase):
+    def setUp(self):
+        self.good = dict(history_shape_valid=True, latest_raw_ohlcv_match=True,
+                         technical_calculated=True, financial_status="fresh_secondary_candidate")
+        self.partial = dict(self.good, financial_status="stale_or_undated",
+                            primary_quarter_recovery={"status":"reviewed_primary_quarter_matched",
+                                                      "full_fundamentals_independently_verified":False})
+
+    def test_reviewed_partial_remains_pending_but_no_duplicate_retry(self):
+        self.assertIn("filing_recovery", classify(self.partial))
+        self.assertEqual(retry_candidates({"ENRIN":self.partial}), ())
+
+    def test_other_missing_evidence_still_retried(self):
+        for extra in ({"latest_raw_ohlcv_match":False},{"history_shape_valid":False},{"technical_calculated":False}):
+            self.assertEqual(retry_candidates({"ENRIN":dict(self.partial,**extra)}), ("ENRIN",))
+
+    def test_unverified_and_conflict_still_retry(self):
+        self.assertEqual(retry_candidates({"ENRIN":dict(self.partial,primary_quarter_recovery={})}), ("ENRIN",))
+        self.assertEqual(retry_candidates({"ENRIN":dict(self.partial,official_quarter_comparison="mismatch")}), ("ENRIN",))
+
+    def test_known_short_listing_and_corporate_not_retried(self):
+        short=dict(self.good,technical_calculated=False,technical_status="insufficient_bars_for_sma200",
+                   listing_status="current_master_identity_matched",sma200_applicability="not_yet_eligible")
+        self.assertEqual(retry_candidates({"VAML":short,"VEDL":dict(self.good,corporate_action_suspected=True)}), ())
