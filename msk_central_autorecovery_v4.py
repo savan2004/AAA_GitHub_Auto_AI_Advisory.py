@@ -102,16 +102,29 @@ def classify(row):
     return tuple(reasons)
 
 def retry_candidates(rows):
-    """Retry only actionable misses once per run, not known short histories.
+    """Retry actionable misses once, without re-fetching reviewed partial filings.
 
-    A short history still requires listing verification; do not label it as
-    newly listed merely because the provider returned too few bars.
+    The primary filing is not full financial evidence. Keep filing_recovery in
+    classify() and the recovery bank; skip only the redundant same-run retry.
     """
-    return tuple(s for s, row in sorted(rows.items())
-                 if any(r in classify(row) for r in (
-                     "history_missing_or_invalid", "latest_bar_mismatch_or_missing",
-                     "technical_recovery", "filing_recovery"))
-                 and "corporate_action_review" not in classify(row))[:MAX_RETRY_STOCKS]
+    selected = []
+    for symbol, row in sorted(rows.items()):
+        reasons = set(classify(row))
+        if "corporate_action_review" in reasons:
+            continue
+        primary = row.get("primary_quarter_recovery")
+        reviewed = (isinstance(primary, dict)
+                    and primary.get("status") == "reviewed_primary_quarter_matched"
+                    and primary.get("full_fundamentals_independently_verified") is False
+                    and row.get("official_quarter_comparison") != "mismatch")
+        actionable = reasons.intersection({"history_missing_or_invalid", "latest_bar_mismatch_or_missing",
+                                          "technical_recovery", "filing_recovery"})
+        if reviewed:
+            actionable.discard("filing_recovery")
+        if actionable:
+            selected.append(symbol)
+    return tuple(selected[:MAX_RETRY_STOCKS])
+
 
 def merge_retry(original, candidate):
     """Accept only same-identity improvements; preserve conflicts and good data."""
