@@ -80,15 +80,38 @@ class ShadowEvidenceStore:
             return "withheld_conflict" if conflict else "verified"
 
     def load(self, key, revision, *, as_of, verify):
-        identity = _identity(key, revision)
-        if type(as_of) is not date or key.period_end > as_of:
-            return Resolution("withheld_future_period")
+        return self.load_many((key,), revision, as_of=as_of, verify=verify)[key]
+
+    def load_many(self, keys, revision, *, as_of, verify):
+        """One read transaction for an exact bounded evidence bundle.
+
+        Copy only bounded receipts under the snapshot. Independent source
+        verification runs after closing the transaction; no network under lock.
+        A reader never mixes fields from different database snapshots.
+        """
+        from itertools import islice
+        keys = tuple(islice(keys, MAX_FIELDS_PER_BATCH + 1))
+        if not 1 <= len(keys) <= MAX_FIELDS_PER_BATCH or any(not isinstance(k, EvidenceKey) for k in keys) or len(set(keys)) != len(keys):
+            raise ValueError("unique bounded batch required")
+        identities = {k: _identity(k, revision) for k in keys}
+        raw, out = {}, {}
         with closing(self._connect()) as db:
             db.execute("BEGIN")
-            if db.execute("SELECT 1 FROM msk_v4_conflicts WHERE identity=?", (identity,)).fetchone():
-                return Resolution("withheld_conflict")
-            rows = db.execute("SELECT digest,payload FROM msk_v4_receipts WHERE identity=? LIMIT ?",
-                              (identity, MAX_RECEIPTS + 1)).fetchall()
+            for key, identity in identities.items():
+                if type(as_of) is not date or key.period_end > as_of:
+                    out[key] = Resolution("withheld_future_period")
+                    continue
+                if db.execute("SELECT 1 FROM msk_v4_conflicts WHERE identity=?", (identity,)).fetchone():
+                    out[key] = Resolution("withheld_conflict")
+                    continue
+                raw[key] = db.execute("SELECT digest,payload FROM msk_v4_receipts WHERE identity=? LIMIT ?",
+                                      (identity, MAX_RECEIPTS + 1)).fetchall()
+        for key, rows in raw.items():
+            out[key] = self._decode_rows(rows, key, as_of, verify)
+        return {key: out[key] for key in keys}
+
+    @staticmethod
+    def _decode_rows(rows, key, as_of, verify):
         if not rows:
             return Resolution("withheld_missing")
         receipts = []
