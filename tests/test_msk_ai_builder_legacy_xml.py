@@ -150,3 +150,40 @@ class LegacyXMLTests(unittest.TestCase):
                     fixture().replace(b"<fin:ISIN ",b"<fin:ISINOther ").replace(b"</fin:ISIN>",b"</fin:ISINOther>")):
             with self.assertRaises(EvidenceError):
                 check([row],doc)
+
+    def test_nbfc_diagnostics_only_no_financial_promotion(self):
+        from msk_ai_builder_legacy_xml import check_diagnostic_url,check_url
+        url="https://nsearchives.nseindia.in/corporate/xbrl/NBFC_INDAS_120125_1381159_13022025121224.xml"
+        self.assertEqual(check_diagnostic_url(url),url)
+        with self.assertRaises(EvidenceError):
+            check_url(url)
+        for bad in (url+"?x=1",url.replace("nsearchives.nseindia.in","example.com")):
+            with self.assertRaises(EvidenceError):
+                check_diagnostic_url(bad)
+        evidence=SimpleNamespace(symbol=MEMBER.symbol,scope="consolidated",retrieved_at=NOW,
+                  quarterly=[SimpleNamespace(end=DAY,revenue_cr=1235,profit_cr=-23),
+                             SimpleNamespace(end=date(2026,9,30),revenue_cr=1,profit_cr=1)])
+        discovery={"status":"LEGACY_REFERENCES_DISCOVERED_ONLY","symbol":MEMBER.symbol,"isin":MEMBER.isin,
+                   "period":DAY.isoformat(),"scope":"consolidated","publication_status":"WITHHELD",
+                   "references":[{"url":url,"disseminated_at":FILED.isoformat()}]}
+        seen=[]
+        with self.assertRaisesRegex(EvidenceError,"URL_OR_TAXONOMY"):
+            verify_legacy_quarter(MEMBER,evidence,period_end=DAY,discovery=discovery,
+                clock=lambda:NOW,audit=seen.append,diagnostic_download=lambda _:fixture())
+        self.assertEqual(len(seen),1)
+        self.assertEqual(seen[0]["publication_status"],"WITHHELD")
+
+    def test_numeric_mismatch_retains_exact_values(self):
+        evidence=SimpleNamespace(symbol=MEMBER.symbol,scope="consolidated",retrieved_at=NOW,
+                  quarterly=[SimpleNamespace(end=DAY,revenue_cr=999,profit_cr=-23),
+                             SimpleNamespace(end=date(2026,9,30),revenue_cr=1,profit_cr=1)])
+        discovery={"status":"LEGACY_REFERENCES_DISCOVERED_ONLY","symbol":MEMBER.symbol,"isin":MEMBER.isin,
+                   "period":DAY.isoformat(),"scope":"consolidated","publication_status":"WITHHELD",
+                   "references":[{"url":URL,"disseminated_at":FILED.isoformat()}]}
+        seen=[]
+        with self.assertRaisesRegex(EvidenceError,"VALUE_MISMATCH"):
+            verify_legacy_quarter(MEMBER,evidence,period_end=DAY,discovery=discovery,
+                download=lambda _:fixture(),clock=lambda:NOW,audit=seen.append)
+        self.assertEqual(seen[0]["issuer_revenue_cr"],"1235")
+        self.assertEqual(seen[0]["secondary_revenue_cr"],"999")
+        self.assertEqual(seen[0]["publication_status"],"WITHHELD")
