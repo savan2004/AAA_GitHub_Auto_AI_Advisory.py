@@ -5,9 +5,9 @@ import hashlib
 import json
 import os
 
-from scripts.msk_central_100_pilot import run
+from scripts.msk_central_100_pilot import run, daily_shadow_coverage
 from scripts.msk_central_250_pilot import load_membership as load_first250, discover_priority, free_ai_discover
-from scripts.msk_central_500_evidence import ROSTERS, fetch, _roster_details
+from scripts.msk_central_500_evidence import ROSTERS, fetch, _roster_details, probe
 from msk_central_missing_v4 import build_recovery_bank, write_recovery_bank
 
 
@@ -49,9 +49,31 @@ def recovery_bank(report, session):
     return bank
 
 
+def identity_audit(report, session, *, audit=probe):
+    """Require exact ISIN/series match in a separate official archive audit."""
+    evidence = audit(session)
+    metadata = report.get("nifty100_source", {})
+    stocks = report.get("stocks", {})
+    consistent = (isinstance(metadata, dict) and len(stocks) == 500
+                  and evidence.get("status") in ("verified", "withheld_partial")
+                  and evidence.get("roster_sha256") == metadata.get("sha256") == report.get("roster_sha256")
+                  and evidence.get("roster_count") == metadata.get("official_roster_count")
+                  and isinstance(evidence.get("missing"), list)
+                  and isinstance(evidence.get("rejected"), list))
+    excluded = set(evidence.get("missing", ())) | set(evidence.get("rejected", ())) if consistent else set(stocks)
+    rows = {s: dict(row, latest_raw_ohlcv_match=row.get("latest_raw_ohlcv_match") is True and s not in excluded)
+            for s,row in stocks.items()}
+    gate = daily_shadow_coverage(rows, completed=report.get("completed",0), target=500)
+    gate["exact_identity_audit_consistent"] = bool(consistent)
+    gate["unverified_symbols"] = sorted(s for s,r in rows.items()
+                                        if r.get("batch_status") != "observed" or not r["latest_raw_ohlcv_match"])
+    return gate, evidence
+
+
 def daily_stage_pass(report):
     return all(report.get(key, {}).get("stage_eligible") is True for key in
-               ("first_100_gate", "first_250_gate", "daily_shadow_coverage"))
+               ("first_100_gate", "first_250_gate", "daily_shadow_coverage",
+                "exact_identity_daily_coverage"))
 
 
 def main():
@@ -62,6 +84,11 @@ def main():
         write_recovery_bank("msk_500_pilot_report.json", report)
         write_recovery_bank("msk_500_missing_data.json", recovery_bank(report, args.session))
     report = run(args.session, target=500, membership_loader=load_membership, checkpoint=checkpoint)
+    report["exact_identity_daily_coverage"], report["official_archive_audit"] = identity_audit(report, args.session)
+    # Identity failures also enter the recovery bank and AI discovery lane.
+    for sym in report["exact_identity_daily_coverage"]["unverified_symbols"]:
+        if sym in report["stocks"]:
+            report["stocks"][sym]["latest_raw_ohlcv_match"] = False
     report["ai_daily_recovery"] = discover_priority(report, discover=free_ai_discover,
         free_confirmed=os.environ.get("MSK_AI_RECOVERY_FREE_CONFIRMED") == "1")
     checkpoint(report)
