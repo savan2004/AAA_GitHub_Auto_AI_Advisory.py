@@ -3,7 +3,8 @@
 Do not infer a relationship from an ISIN prefix, and never adjust financial
 amounts for a share split. Each reviewed transition cites an exchange notice.
 """
-from datetime import date
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from msk_ai_builder_primary import IndexMember
 from msk_ai_builder_evidence import EvidenceError
 from msk_ai_builder_quarter_check import check_historical_quarter
@@ -24,6 +25,84 @@ _TRANSITIONS = {
         ("https://www.msei.in/SX-Content/Circulars/2025/January/Circular-16557.pdf",
          "https://nsearchives.nseindia.com/corporate/Mathew_24062025171411_NSEBSEAnnualReport2025.pdf")),
 }
+
+
+# Stale metadata is not a valid historical security transition. For this exact
+# issuer and quarter, the signed exchange filing explicitly identifies the
+# current ISIN and supplies the discrete consolidated revenue and total PAT.
+# Reconcile the original XML numerically to that independent signed statement;
+# neither the stale identifier nor the PDF alone can authorize publication.
+_STALE_METADATA = {
+    ("DIXON","INE935N01020",date(2024,12,31),"consolidated"): {
+        "metadata_isin":"INE935N01012",
+        "filing_dates":("2025-01-20","2025-01-21"),
+        "signed_statement_url":"https://nsearchives.nseindia.com/corporate/Outcome20012025_20012025162452.pdf",
+        "integrated_statement_url":"https://nsearchives.nseindia.com/corporate/DIXON_21012025125119_IntegratedFilingFinance21012025.pdf",
+        "issuer_revenue_cr":"10453.68",
+        "issuer_profit_cr":"216.23",
+    },
+}
+
+
+def reviewed_stale_metadata(member, period_end, scope):
+    if type(period_end) is not date:
+        return None
+    record=_STALE_METADATA.get((member.symbol,member.isin,period_end,scope))
+    if record is None:
+        return None
+    return {**record,"filing_dates":list(record["filing_dates"]),"symbol":member.symbol,
+            "current_isin":member.isin,"period":period_end.isoformat(),"scope":scope,
+            "status":"REVIEWED_STALE_METADATA_ONLY","publication_status":"WITHHELD"}
+
+
+def _stale_reference_matches(discovery, record):
+    refs=discovery.get("references")
+    if not isinstance(refs,list) or len(refs)!=1 or not isinstance(refs[0],dict):
+        return False
+    try:
+        stamp=datetime.fromisoformat(refs[0]["disseminated_at"])
+        from msk_ai_builder_legacy_xml import check_diagnostic_url
+        check_diagnostic_url(refs[0]["url"])
+        return stamp.utcoffset() is not None and stamp.date().isoformat() in record["filing_dates"]
+    except (KeyError,TypeError,ValueError,EvidenceError):
+        return False
+
+
+def _discover_stale(member,evidence,period_end,discover,record):
+    old=IndexMember(member.symbol,record["metadata_isin"])
+    obs=discover(old,evidence,period_end=period_end)
+    if ((obs.get("symbol"),obs.get("isin"),obs.get("period"),obs.get("scope"),
+         obs.get("status"),obs.get("publication_status")) !=
+        (old.symbol,old.isin,period_end.isoformat(),evidence.scope,
+         "LEGACY_REFERENCES_DISCOVERED_ONLY","WITHHELD")
+        or not _stale_reference_matches(obs,record)):
+        raise EvidenceError("STALE_METADATA_REFERENCE_UNVERIFIED")
+    return {**obs,"reviewed_stale_metadata":record}
+
+
+def _verify_stale(member,evidence,period_end,discovery,verify,record):
+    if record != reviewed_stale_metadata(member,period_end,evidence.scope):
+        raise EvidenceError("STALE_METADATA_UNREVIEWED")
+    if not _stale_reference_matches(discovery,record):
+        raise EvidenceError("STALE_METADATA_REFERENCE_UNVERIFIED")
+    old=IndexMember(member.symbol,record["metadata_isin"])
+    raw={k:v for k,v in discovery.items() if k!="reviewed_stale_metadata"}
+    obs=verify(old,evidence,period_end=period_end,discovery=raw)
+    if ((obs.get("symbol"),obs.get("isin"),obs.get("period"),obs.get("scope"),
+         obs.get("status"),obs.get("publication_status")) !=
+        (old.symbol,old.isin,period_end.isoformat(),evidence.scope,
+         "HISTORICAL_QUARTER_MATCHED_ONLY","WITHHELD")
+        or obs.get("filing_url")!=raw["references"][0]["url"]):
+        raise EvidenceError("STALE_METADATA_OBSERVATION_IDENTITY")
+    try:
+        amounts_match=(Decimal(obs["issuer_revenue_cr"])==Decimal(record["issuer_revenue_cr"])
+                       and Decimal(obs["issuer_profit_cr"])==Decimal(record["issuer_profit_cr"]))
+    except (KeyError,InvalidOperation,ValueError,TypeError):
+        amounts_match=False
+    if not amounts_match:
+        raise EvidenceError("STALE_METADATA_SIGNED_STATEMENT_MISMATCH")
+    return {**obs,"isin":member.isin,"filing_isin":old.isin,
+            "reviewed_stale_metadata":record,"publication_status":"WITHHELD"}
 
 
 def reviewed_transition(member, period_end):
@@ -70,7 +149,12 @@ def historical_legacy_discovery(member,evidence,*,period_end,discover):
         return discover(member,evidence,period_end=period_end)
     except EvidenceError as exc:
         transition=reviewed_transition(member,period_end)
-        if str(exc)!="LEGACY_METADATA_IDENTITY" or transition is None:
+        if str(exc)!="LEGACY_METADATA_IDENTITY":
+            raise
+        stale=reviewed_stale_metadata(member,period_end,evidence.scope)
+        if stale is not None:
+            return _discover_stale(member,evidence,period_end,discover,stale)
+        if transition is None:
             raise
     old=IndexMember(member.symbol,transition["historical_isin"])
     observed=discover(old,evidence,period_end=period_end)
@@ -83,6 +167,8 @@ def historical_legacy_discovery(member,evidence,*,period_end,discover):
 
 
 def historical_legacy_verify(member,evidence,*,period_end,discovery,verify):
+    if "reviewed_stale_metadata" in discovery:
+        return _verify_stale(member,evidence,period_end,discovery,verify,discovery["reviewed_stale_metadata"])
     transition=discovery.get("historical_identity_transition")
     if transition is None:
         return verify(member,evidence,period_end=period_end,discovery=discovery)

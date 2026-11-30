@@ -62,3 +62,35 @@ class HistoricalIdentityTests(unittest.TestCase):
         with self.assertRaisesRegex(EvidenceError,"UNREVIEWED"):
             historical_legacy_verify(MEMBER,EVIDENCE,period_end=LEGACY,
                 discovery=dict(d,historical_identity_transition={}),verify=verify)
+
+    def test_stale_dixon_metadata_requires_exact_signed_quarter_values(self):
+        from msk_ai_builder_historical_identity import reviewed_stale_metadata
+        member=IndexMember("DIXON","INE935N01020")
+        old="INE935N01012"
+        url="https://nsearchives.nseindia.com/corporate/xbrl/INDAS_123_456_21012025121212.xml"
+        ref={"url":url,"disseminated_at":"2025-01-21T12:12:12+05:30"}
+        def discover(m,e,*,period_end):
+            if m==member: raise EvidenceError("LEGACY_METADATA_IDENTITY")
+            self.assertEqual(m.isin,old)
+            return dict(observed(m,period_end,"LEGACY_REFERENCES_DISCOVERED_ONLY"),references=[ref])
+        def verify(m,e,*,period_end,discovery):
+            self.assertEqual(m.isin,old)
+            return dict(observed(m,period_end),filing_url=url,
+                        issuer_revenue_cr="10453.68",issuer_profit_cr="216.23")
+        d=historical_legacy_discovery(member,EVIDENCE,period_end=LEGACY,discover=discover)
+        self.assertIsNone(reviewed_transition(member,LEGACY))
+        result=historical_legacy_verify(member,EVIDENCE,period_end=LEGACY,discovery=d,verify=verify)
+        self.assertEqual(result["isin"],member.isin)
+        self.assertEqual(result["filing_isin"],old)
+        self.assertEqual(result["publication_status"],"WITHHELD")
+        self.assertIsNone(reviewed_stale_metadata(member,PERIOD,"consolidated"))
+        self.assertIsNone(reviewed_stale_metadata(member,LEGACY,"standalone"))
+        with self.assertRaisesRegex(EvidenceError,"SIGNED_STATEMENT_MISMATCH"):
+            historical_legacy_verify(member,EVIDENCE,period_end=LEGACY,discovery=d,
+                verify=lambda *a,**k:dict(verify(*a,**k),issuer_profit_cr="216.24"))
+        with self.assertRaisesRegex(EvidenceError,"REFERENCE_UNVERIFIED"):
+            historical_legacy_verify(member,EVIDENCE,period_end=LEGACY,
+                discovery=dict(d,references=[dict(ref,disseminated_at="2025-02-01T12:12:12+05:30")]),verify=verify)
+        with self.assertRaisesRegex(EvidenceError,"UNREVIEWED"):
+            historical_legacy_verify(member,EVIDENCE,period_end=LEGACY,
+                discovery=dict(d,reviewed_stale_metadata={}),verify=verify)
