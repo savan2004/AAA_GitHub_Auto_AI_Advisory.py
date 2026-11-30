@@ -20,6 +20,23 @@ def nse_csv(n):
 
 
 class OfficialIndexMembershipTests(unittest.TestCase):
+    def setUp(self):
+        fallback=patch('scripts.msk_central_500_evidence.fetch',side_effect=OSError('offline fixture'))
+        fallback.start()
+        self.addCleanup(fallback.stop)
+
+    def test_central_transport_recovery_exact_official_identity(self):
+        with patch.object(ic.requests,'get',side_effect=ic.requests.HTTPError('403')), patch(
+                'scripts.msk_central_500_evidence.fetch',return_value=nse_csv(100)) as fallback:
+            symbols,industries=ic._official_csv(ic._NIFTY100_OFFICIAL_MIRROR,'conservative',exact_count=100)
+            self.assertEqual(len(symbols),100)
+            self.assertEqual(industries['TEST001'],'Sector1')
+            fallback.assert_called_once_with(ic._NIFTY100_OFFICIAL_MIRROR,2_000_000)
+        with patch.object(ic.requests,'get',side_effect=ic.requests.HTTPError('403')), patch(
+                'scripts.msk_central_500_evidence.fetch',return_value=nse_csv(99)):
+            with self.assertRaises(ValueError):
+                ic._official_csv(ic._NIFTY100_OFFICIAL_MIRROR,'conservative',exact_count=100)
+
     def test_nse_csv_accepts_correct_counts_and_preserves_industry(self):
         for profile, count in (("conservative", 100), ("moderate", 100), ("aggressive", 100)):
             symbols, industries = ic.parse_constituents(nse_csv(count), profile)
