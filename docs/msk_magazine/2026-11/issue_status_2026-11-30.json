@@ -167,7 +167,7 @@
     "page05_local_source_manifest_sha256": "df54401f54439fe33ebfd13e5f035e06b3601032886741d21e0c5a11241669c1",
     "page05_nse_indexed_result_ref": "turn502788search0",
     "page05_repo_research_markdown_blob_sha": "6c24fa5f1fc7cb5b58a9b2a46cb2f0561a793681",
-    "page05_repo_source_manifest_blob_sha": "f9bcd2f59fb9cc17a26e3c7341b19d34c836a103"
+    "page05_repo_source_manifest_blob_sha": "7e0181ce99d85a38ced27c4180647cab8d8044c2"
   },
   "gates": {
     "approved_handoff": false,
