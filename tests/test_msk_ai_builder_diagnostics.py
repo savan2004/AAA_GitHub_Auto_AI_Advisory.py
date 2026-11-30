@@ -113,7 +113,7 @@ class ResearchFailureDiagnostics(unittest.TestCase):
         self.assertEqual(report["recovery_queue"]["pending_count"],7)
         self.assertEqual(sum(q["retry_attempted"] for q in report["recovery_queue"]["items"]),2)
         self.assertEqual(history_recovery_route("LEGACY_METADATA_IDENTITY"),"SECURITY_IDENTITY_REVIEW")
-        self.assertEqual(history_recovery_route("FILING_METADATA_HTTP_429"),"OFFICIAL_SOURCE_DISCOVERY")
+        self.assertEqual(history_recovery_route("FILING_METADATA_HTTP_429"),"SOURCE_ACCESS_REVIEW")
         self.assertEqual(history_recovery_route("FILING_PERIOD_UNSUPPORTED"),"REPORTING_PERIOD_SCOPE_REVIEW")
         self.assertEqual(history_recovery_route("LEGACY_XML_VALUE_MISMATCH"),"FINANCIAL_RECONCILIATION")
         with self.assertRaises(EvidenceError):

@@ -268,10 +268,10 @@ def history_recovery_route(reason):
         return "FINANCIAL_RECONCILIATION"
     if "PERIOD" in reason or "SCOPE" in reason or "COLUMN" in reason:
         return "REPORTING_PERIOD_SCOPE_REVIEW"
+    if reason.startswith(("FILING_METADATA_HTTP_","LEGACY_METADATA_HTTP_","FILING_HTTP_","FILING_DOWNLOAD_","LEGACY_XML_HTTP")):
+        return "SOURCE_ACCESS_REVIEW"
     if reason.startswith(("FILING_METADATA_","LEGACY_METADATA_","FILING_URL_","LEGACY_XML_URL_")):
         return "OFFICIAL_SOURCE_DISCOVERY"
-    if reason.startswith(("FILING_HTTP_","FILING_DOWNLOAD_","LEGACY_XML_HTTP")):
-        return "SOURCE_ACCESS_REVIEW"
     if reason.startswith(("FILING_","LEGACY_XML_")):
         return "PARSER_CONTRACT_REVIEW"
     return "EVIDENCE_REVIEW"
@@ -367,36 +367,36 @@ def audit_quarter_history(companies, latest_checks, *, verify=None,
     if checkpoint:
         checkpoint(snapshot())
     def observe(c,period):
-    try:
-        obs=verify(c.member,c.evidence,period_end=period)
-        if not matched(obs,c,period,"HISTORICAL_QUARTER_MATCHED_ONLY"):
-            raise EvidenceError("HISTORY_AUDIT_OBSERVATION_IDENTITY")
-    except EvidenceError as exc:
-        diagnostic=classify_failure(exc)
-        obs={"status":diagnostic["reason_code"],"stage":diagnostic["stage"],
-             "next_action":diagnostic["next_action"],"publication_status":"WITHHELD"}
-        if legacy_discover and period<date(2025,3,31) and str(exc)=="FILING_METADATA_COVERAGE":
-            try:
-                discovery=legacy_discover(c.member,c.evidence,period_end=period)
-                obs["legacy_discovery"]=discovery
-                if legacy_verify and discovery.get("status")=="LEGACY_REFERENCES_DISCOVERED_ONLY":
-                    try:
-                        recovered=legacy_verify(c.member,c.evidence,period_end=period,discovery=discovery)
-                        if not matched(recovered,c,period,"HISTORICAL_QUARTER_MATCHED_ONLY"):
-                            raise EvidenceError("HISTORY_AUDIT_OBSERVATION_IDENTITY")
-                        obs={**recovered,"legacy_discovery":discovery}
-                    except EvidenceError as verify_exc:
-                        obs["legacy_verification"]=classify_failure(verify_exc)["reason_code"]
-                    except Exception:
-                        obs["legacy_verification"]="LEGACY_XML_UNAVAILABLE"
-            except EvidenceError as legacy_exc:
-                obs["legacy_discovery"]={"status":classify_failure(legacy_exc)["reason_code"],
-                                         "publication_status":"WITHHELD"}
-            except Exception:
-                obs["legacy_discovery"]={"status":"LEGACY_METADATA_UNAVAILABLE",
-                                         "publication_status":"WITHHELD"}
-    except Exception:
-        obs={"status":"HISTORICAL_PROVIDER_UNAVAILABLE","publication_status":"WITHHELD"}
+        try:
+            obs=verify(c.member,c.evidence,period_end=period)
+            if not matched(obs,c,period,"HISTORICAL_QUARTER_MATCHED_ONLY"):
+                raise EvidenceError("HISTORY_AUDIT_OBSERVATION_IDENTITY")
+        except EvidenceError as exc:
+            diagnostic=classify_failure(exc)
+            obs={"status":diagnostic["reason_code"],"stage":diagnostic["stage"],
+                 "next_action":diagnostic["next_action"],"publication_status":"WITHHELD"}
+            if legacy_discover and period<date(2025,3,31) and str(exc)=="FILING_METADATA_COVERAGE":
+                try:
+                    discovery=legacy_discover(c.member,c.evidence,period_end=period)
+                    obs["legacy_discovery"]=discovery
+                    if legacy_verify and discovery.get("status")=="LEGACY_REFERENCES_DISCOVERED_ONLY":
+                        try:
+                            recovered=legacy_verify(c.member,c.evidence,period_end=period,discovery=discovery)
+                            if not matched(recovered,c,period,"HISTORICAL_QUARTER_MATCHED_ONLY"):
+                                raise EvidenceError("HISTORY_AUDIT_OBSERVATION_IDENTITY")
+                            obs={**recovered,"legacy_discovery":discovery}
+                        except EvidenceError as verify_exc:
+                            obs["legacy_verification"]=classify_failure(verify_exc)["reason_code"]
+                        except Exception:
+                            obs["legacy_verification"]="LEGACY_XML_UNAVAILABLE"
+                except EvidenceError as legacy_exc:
+                    obs["legacy_discovery"]={"status":classify_failure(legacy_exc)["reason_code"],
+                                             "publication_status":"WITHHELD"}
+                except Exception:
+                    obs["legacy_discovery"]={"status":"LEGACY_METADATA_UNAVAILABLE",
+                                             "publication_status":"WITHHELD"}
+        except Exception:
+            obs={"status":"HISTORICAL_PROVIDER_UNAVAILABLE","publication_status":"WITHHELD"}
         return obs
     # Round robin by period avoids spending the whole budget on one issuer.
     for offset in range(2,9):
@@ -419,7 +419,7 @@ def audit_quarter_history(companies, latest_checks, *, verify=None,
         period=date.fromisoformat(item["period"])
         old=rows[c.member.symbol]["periods"][item["period"]]
         recovered=observe(c,period)
-        trace={"prior_reason":item["reason_code"],"attempts":1,
+        trace={"prior_reason":item["reason_code"],"prior_observation":old,"attempts":1,
                "result":"MATCHED" if recovered.get("status") in _HISTORY_MATCHES else _history_reason(recovered)}
         rows[c.member.symbol]["periods"][item["period"]]={**recovered,"recovery_retry":trace}
         if checkpoint:
