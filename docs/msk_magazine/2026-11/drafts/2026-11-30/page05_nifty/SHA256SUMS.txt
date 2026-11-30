@@ -1,3 +1,4 @@
+# PDF is a verified conversation attachment; no binary PDF file is committed to this branch.
 75d2dc3aa506e439a118ce57a2e1a633a4cf08d369505b0e3912f3f2d013a568  MSK_2026-11_Page05_Nifty_Technical_Draft_20261130.pdf
 ba7a38b6d4c2f0750f416089b66d6c7c8f445d58fee23e8f2062a536fded3992  page05_nifty_research_20261130.md
 df54401f54439fe33ebfd13e5f035e06b3601032886741d21e0c5a11241669c1  source_manifest.json
