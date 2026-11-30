@@ -30,6 +30,9 @@ ARCHIVES = (
 )
 SYMBOL = re.compile(r"[A-Z0-9&._-]{1,30}")
 ISIN = re.compile(r"IN[A-Z0-9]{9}[0-9]")
+CORE_SERIES = frozenset(("EQ", "BE", "RR"))
+# NSE legend: main-board equity, REIT and InvIT trading series only.
+TOTAL_SERIES = CORE_SERIES | frozenset(("BZ", "RT", "IV", "ID"))
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -62,6 +65,11 @@ def _roster_details(data, *, allowed_counts=(500, 501)):
     series_col=names.get("SERIES")
     company_col=names.get("COMPANY NAME")
     result, series, placeholders = {}, {}, []
+    total_shadow = min(allowed_counts) == 750
+    permitted_series = TOTAL_SERIES if total_shadow else CORE_SERIES
+    known_placeholders = {("DUMMYHEG","DUM545A01024","Dummy HEG Ltd.","EQ")}
+    if total_shadow:
+        known_placeholders.add(("DUMMYINXGN","DUM510W01014","Dummy Inox Green Ltd.","EQ"))
     for row in reader:
         if None in row or any(value is None for value in row.values()):
             raise ValueError("invalid roster row")
@@ -70,14 +78,19 @@ def _roster_details(data, *, allowed_counts=(500, 501)):
         kind = row[series_col].strip().upper() if series_col else "EQ"
         company = row[company_col].strip() if company_col else ""
         # Same explicitly identified non-tradable NSE placeholder as #233.
-        if (sym,isin,company,kind)==("DUMMYHEG","DUM545A01024","Dummy HEG Ltd.","EQ"):
-            if placeholders:
-                raise ValueError("duplicate roster placeholder")
+        if (sym,isin,company,kind) in known_placeholders:
+            if sym in placeholders:
+                raise ValueError("duplicate roster placeholder: " + sym)
             placeholders.append(sym)
             continue
-        if (not SYMBOL.fullmatch(sym) or not ISIN.fullmatch(isin)
-                or sym in result or kind not in ("EQ","BE","RR")):
-            raise ValueError("invalid or duplicate roster member")
+        if not SYMBOL.fullmatch(sym):
+            raise ValueError("invalid roster symbol: " + repr(sym)[:40])
+        if not ISIN.fullmatch(isin):
+            raise ValueError("invalid roster ISIN: " + sym + " / " + repr(isin)[:30])
+        if sym in result:
+            raise ValueError("duplicate roster symbol: " + sym)
+        if kind not in permitted_series:
+            raise ValueError("unsupported roster series: " + sym + " / " + repr(kind)[:20])
         result[sym] = isin
         series[sym] = kind
         if len(result) > max(allowed_counts):
@@ -94,11 +107,12 @@ def roster_rows(data):
     return _roster_details(data)[0]
 
 
-def archive_rows(data, roster, session, *, series=None):
+def archive_rows(data, roster, session, *, series=None, total_shadow=False):
     required = {"TRADDT","TCKRSYMB","SCTYSRS","ISIN","OPNPRIC","HGHPRIC",
                 "LWPRIC","CLSPRIC","TTLTRADGVOL"}
     series = series if series is not None else {sym:"EQ" for sym in roster}
-    if set(series)!=set(roster) or any(v not in ("EQ","BE","RR") for v in series.values()):
+    permitted_series = TOTAL_SERIES if total_shadow is True else CORE_SERIES
+    if set(series)!=set(roster) or any(v not in permitted_series for v in series.values()):
         raise ValueError("invalid roster series")
     accepted, bad, seen, eq_total = set(), set(), set(), 0
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -174,7 +188,7 @@ def probe(session, *, get=fetch, retrieved_at=None, roster_urls=ROSTERS, roster_
         url = template.format(day=session.strftime("%Y%m%d"))
         try:
             data = get(url, 4_000_000)
-            ok, bad = archive_rows(data, roster, session,series=series)
+            ok, bad = archive_rows(data, roster, session,series=series,total_shadow=len(roster)>=750)
             report.update(verified_eod_count=len(ok), missing=sorted(set(roster)-ok),
                           rejected=sorted(bad), archive_source=url,
                           archive_sha256=hashlib.sha256(data).hexdigest(),
