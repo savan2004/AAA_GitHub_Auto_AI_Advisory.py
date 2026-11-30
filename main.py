@@ -2922,6 +2922,16 @@ def webhook():
 
 # ── Runner ───────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
+    # Explicit standby must never register Telegram, poll, or start send jobs.
+    if os.getenv("MSK_HOST_MODE", "").strip().lower() == "standby":
+        from flask import Flask
+        from waitress import serve
+        standby_app = Flask("msk_standby")
+        @standby_app.get("/")
+        def standby_health():
+            return {"mode": "standby", "telegram_ready": False}, 200
+        serve(standby_app, host="0.0.0.0", port=int(os.getenv("PORT", "8000")))
+        raise SystemExit(0)
     logger.info("🚀 Starting MSK Bot v6.3...")
     if WEBHOOK_URL:
         # The webhook destination must never contain the bot credential.
