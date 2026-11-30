@@ -44,7 +44,21 @@ jobs:
           set -euo pipefail
           command -v podman
           test "$(id -u)" != 0
+          # Dedicated disposable GitHub VM: enable missing controller delegation
+          # without weakening the actual unprivileged container limits.
+          test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs
+          sudo loginctl enable-linger "$(id -un)"
+          sudo systemctl start "user@$(id -u).service"
+          sudo systemctl set-property --runtime "user@$(id -u).service" 'Delegate=cpu cpuset io memory pids'
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          printf 'XDG_RUNTIME_DIR=%s\nDBUS_SESSION_BUS_ADDRESS=%s\n' "$XDG_RUNTIME_DIR" "$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
           test "$(podman --remote=false info --format '{{.Host.Security.Rootless}}')" = true
+          controllers="$(podman --remote=false info --format '{{range .Host.CgroupControllers}}{{.}} {{end}}')"
+          echo "Rootless controllers: $controllers"
+          for controller in cpu memory pids; do
+            grep -qw "$controller" <<< "$controllers"
+          done
           podman --remote=false pull docker.io/library/python:3.11-slim
           image="$(podman --remote=false image inspect --format '{{.Id}}' docker.io/library/python:3.11-slim)"
           image="sha256:${image#sha256:}"
@@ -52,4 +66,4 @@ jobs:
           echo "Fixture image ID: $image"
           printf 'MSK_PHASE3_PODMAN_IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
       - name: Run actual isolated baseline, repair and independent fixture suite
-        run: python -m unittest discover -s engineering -p 'test_rootless_acceptance.py' -v
+        run: systemd-run --user --scope -p Delegate=yes -- python -m unittest discover -s engineering -p 'test_rootless_acceptance.py' -v

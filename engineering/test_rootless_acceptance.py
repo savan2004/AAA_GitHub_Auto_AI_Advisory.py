@@ -63,6 +63,12 @@ assert {name for _,name in socket.if_nameindex()} <= {"lo"}, "network interface 
 status=dict(line.split(":",1) for line in Path("/proc/self/status").read_text().splitlines() if ":" in line)
 assert int(status["CapEff"].strip(),16)==0
 assert status["NoNewPrivs"].strip()=="1"
+# Require effective resource ceilings inside the actual cgroup namespace.
+cg=Path("/sys/fs/cgroup")
+assert int((cg/"memory.max").read_text().strip())==512*1024*1024, "memory limit missing"
+assert int((cg/"pids.max").read_text().strip())==64, "PID limit missing"
+quota,period=(cg/"cpu.max").read_text().split()
+assert quota!="max" and int(quota)==int(period), "CPU limit missing"
 for directory in ("/work","/checks"):
     try:
         Path(directory,"unexpected-write").write_text("fixture")
