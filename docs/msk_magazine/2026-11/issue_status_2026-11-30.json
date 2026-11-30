@@ -159,12 +159,15 @@
     },
     "original_logo_asset_available": false,
     "page05_pdf_sha256": "75d2dc3aa506e439a118ce57a2e1a633a4cf08d369505b0e3912f3f2d013a568",
-    "page05_markdown_sha256": "ba7a38b6d4c2f0750f416089b66d6c7c8f445d58fee23e8f2062a536fded3992",
-    "page05_source_manifest_sha256": "df54401f54439fe33ebfd13e5f035e06b3601032886741d21e0c5a11241669c1",
     "page05_source_bytes_sha256": null,
     "page05_assembly_allowed": false,
     "page05_independent_review": false,
-    "page05_pdf_committed_to_repo": false
+    "page05_pdf_committed_to_repo": false,
+    "page05_local_markdown_sha256": "ba7a38b6d4c2f0750f416089b66d6c7c8f445d58fee23e8f2062a536fded3992",
+    "page05_local_source_manifest_sha256": "df54401f54439fe33ebfd13e5f035e06b3601032886741d21e0c5a11241669c1",
+    "page05_nse_indexed_result_ref": "turn502788search0",
+    "page05_repo_research_markdown_blob_sha": "6c24fa5f1fc7cb5b58a9b2a46cb2f0561a793681",
+    "page05_repo_source_manifest_blob_sha": "f9bcd2f59fb9cc17a26e3c7341b19d34c836a103"
   },
   "gates": {
     "approved_handoff": false,
