@@ -7,7 +7,7 @@
 
 ## Artifact
 
-- PDF: [MSK_2026-11_Page05_Nifty_Technical_Draft_20261130.pdf](MSK_2026-11_Page05_Nifty_Technical_Draft_20261130.pdf)
+- PDF: attached to the current ChatGPT run as `MSK_2026-11_Page05_Nifty_Technical_Draft_20261130.pdf` (not committed as a binary repository file)
 - PDF SHA-256: `75d2dc3aa506e439a118ce57a2e1a633a4cf08d369505b0e3912f3f2d013a568`
 - Research Markdown: [page05_nifty_research_20261130.md](page05_nifty_research_20261130.md)
 - Source manifest: [source_manifest.json](source_manifest.json)
