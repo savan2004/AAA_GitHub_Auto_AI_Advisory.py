@@ -21,6 +21,7 @@ MAX_BYTES=2_000_000
 HOSTS=("nsearchives.nseindia.com","nsearchives.nseindia.in","archives.nseindia.com")
 # The legacy ordinary-company format is distinct from banking/NBFC.
 PATH=re.compile(r"/corporate/xbrl/INDAS_[0-9]+_[0-9]+_[0-9]{14}\.xml")
+NBFC_PATH=re.compile(r"/corporate/xbrl/NBFC_INDAS_[0-9]+_[0-9]+_[0-9]{14}\.xml")
 TAXONOMY=re.compile(r"https?://www\.bseindia\.com/xbrl/fin/[0-9]{4}-[0-9]{2}-[0-9]{2}/in-bse-fin")
 
 def check_url(url):
@@ -29,9 +30,22 @@ def check_url(url):
         raise EvidenceError("LEGACY_XML_URL_OR_TAXONOMY")
     return url
 
+def check_diagnostic_url(url):
+    u=urlsplit(url) if isinstance(url,str) else None
+    if (not u or u.scheme!="https" or u.netloc not in HOSTS or u.query or u.fragment
+            or not (PATH.fullmatch(u.path) or NBFC_PATH.fullmatch(u.path))):
+        raise EvidenceError("LEGACY_XML_URL_OR_TAXONOMY")
+    return url
+
+
 def download_xml(url):
-    import requests
     check_url(url)
+    return _download_diagnostic_xml(url)
+
+
+def _download_diagnostic_xml(url):
+    import requests
+    check_diagnostic_url(url)
     try:
         with requests.get(url,headers={"User-Agent":"Mozilla/5.0","Accept":"application/xml,text/xml"},
                           timeout=(4,10),stream=True,allow_redirects=False) as response:
@@ -211,7 +225,7 @@ def _extract_quarter(body, member, *, period_end, scope, disseminated_at, now,
         raise EvidenceError("LEGACY_XML_AMOUNT")
     return revenue,profit
 
-def verify_legacy_quarter(member,evidence,*,period_end,discovery,download=download_xml,clock=lambda:datetime.now(timezone.utc),audit=None,exchange_listing=None):
+def verify_legacy_quarter(member,evidence,*,period_end,discovery,download=download_xml,clock=lambda:datetime.now(timezone.utc),audit=None,exchange_listing=None,diagnostic_download=None):
     if (not isinstance(discovery,dict) or discovery.get("status")!="LEGACY_REFERENCES_DISCOVERED_ONLY"
             or (discovery.get("symbol"),discovery.get("isin"),discovery.get("period"),discovery.get("scope"),discovery.get("publication_status"))
             !=(member.symbol,member.isin,period_end.isoformat(),evidence.scope,"WITHHELD")):
@@ -219,7 +233,20 @@ def verify_legacy_quarter(member,evidence,*,period_end,discovery,download=downlo
     refs=discovery.get("references")
     if not isinstance(refs,list) or len(refs)!=1:
         raise EvidenceError("LEGACY_XML_REFERENCE_AMBIGUOUS")
-    url=check_url(refs[0].get("url"))
+    candidate=refs[0].get("url")
+    try:
+        url=check_url(candidate)
+    except EvidenceError:
+        # Unknown taxonomy is never accepted. Inspect exact official NBFC
+        # reference only, after the discovery identity checks above.
+        if audit is not None and callable(diagnostic_download):
+            try:
+                check_diagnostic_url(candidate)
+                if NBFC_PATH.fullmatch(urlsplit(candidate).path):
+                    audit(schema_diagnostic(diagnostic_download(candidate),member,period_end=period_end))
+            except (EvidenceError,ValueError,TypeError):
+                pass
+        raise
     periods=[p for p in evidence.quarterly[:-1] if p.end==period_end]
     if len(periods)!=1 or evidence.symbol!=member.symbol or not 0<=(clock()-evidence.retrieved_at).total_seconds()<=86400:
         raise EvidenceError("LEGACY_XML_SECONDARY_INVALID")
@@ -253,6 +280,13 @@ def verify_legacy_quarter(member,evidence,*,period_end,discovery,download=downlo
         raise
     expected=periods[0]
     if abs(revenue-Decimal(str(expected.revenue_cr)))>Decimal("0.51") or abs(profit-Decimal(str(expected.profit_cr)))>Decimal("0.51"):
+        if audit is not None:
+            audit({"status":"LEGACY_NUMERIC_MISMATCH_OBSERVED_ONLY","symbol":member.symbol,
+                   "period":period_end.isoformat(),"scope":evidence.scope,"publication_status":"WITHHELD",
+                   "document_sha256":sha256(body).hexdigest(),"filing_url":url,
+                   "issuer_revenue_cr":str(revenue),"issuer_profit_cr":str(profit),
+                   "secondary_revenue_cr":str(expected.revenue_cr),"secondary_profit_cr":str(expected.profit_cr),
+                   "identity_basis":identity_basis})
         raise EvidenceError("LEGACY_XML_VALUE_MISMATCH")
     return {"status":"HISTORICAL_QUARTER_MATCHED_ONLY","symbol":member.symbol,"isin":member.isin,
             "period":period_end.isoformat(),"scope":evidence.scope,"document_sha256":sha256(body).hexdigest(),
