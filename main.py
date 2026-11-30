@@ -1839,7 +1839,7 @@ def portfolio_doctor_document(m, _typed_payload=None):
 
 
 # The public automatic Builder is gated on approved research evidence.
-# Its only active input flow is the owner-only, fictional V2 preview.
+# The owner-only fictional V2 preview is separate from approved customer research.
 def _builder_allowed(m):
     """Only private one-to-one Telegram chats; safely reject malformed updates."""
     chat = getattr(m, "chat", None)
@@ -1864,15 +1864,16 @@ def _builder_options(stage, choices, token=None):
 
 @bot.message_handler(func=lambda m: (m.text or "") == "🏗️ Portfolio Builder")
 def portfolio_builder_button(m):
-    """Three customer inputs ONLY when issuer-reviewed research is publishable.
+    """Three inputs for approved research or explicitly enabled owner-only QA.
 
-    Do not ask customers for symbols/weights, make a synthetic recommendation,
-    or invite data entry if the release registry/close-date gate is closed.
+    The owner QA route never publishes real-stock recommendations. Other users
+    remain blocked unless the reviewed research and close-date gate is open.
     """
     if not _builder_allowed(m):
         safe_send(m.chat.id, "Portfolio Builder is available in private chat only.")
         return
     from msk_ai_builder_automatic import automatic_available
+    from msk_ai_builder_telegram import preview_allowed
     import secrets
 
     uid = m.chat.id
@@ -1885,7 +1886,8 @@ def portfolio_builder_button(m):
     if busy:
         safe_send(uid, "A private portfolio report is already processing.")
         return
-    if not automatic_available():
+    mode = "automatic" if automatic_available() else ("private_beta" if preview_allowed(uid) else None)
+    if mode is None:
         safe_send(uid,
                   "🏗️ Automatic Portfolio Builder is temporarily unavailable. "
                   "A verified, approved stock research basket is not yet connected. "
@@ -1898,13 +1900,17 @@ def portfolio_builder_button(m):
             ready = False
         else:
             _builder_form[uid] = {
-                "mode": "automatic", "step": "amount",
+                "mode": mode, "step": "amount",
                 "token": secrets.token_hex(6),
-                "until": time.monotonic() + 300,
+                "until": time.monotonic() + (180 if mode == "private_beta" else 300),
             }
             ready = True
     if not ready:
         safe_send(uid, "A private report is already processing.")
+        return
+    if mode == "private_beta":
+        safe_send(uid, "TEST MODE — Portfolio Builder Step 1/3. Enter capital in rupees "
+                  "(1 to 1.5 crore). Fictional stocks only. No investment recommendations.")
         return
     safe_send(uid, "🏗️ Portfolio Builder — Step 1/3. Enter investment amount "
               "in rupees (up to ₹1.5 crore). The system selects qualifying "
@@ -1915,6 +1921,7 @@ def portfolio_builder_button(m):
 @bot.message_handler(commands=["builder_v2_preview"])
 def portfolio_builder_private_beta(m):
     from msk_ai_builder_telegram import preview_allowed
+    import secrets
     if not _builder_allowed(m) or not preview_allowed(m.chat.id):
         safe_send(m.chat.id, "Private Portfolio Builder Beta is unavailable.")
         return
@@ -1926,7 +1933,7 @@ def portfolio_builder_private_beta(m):
         _portfolio_doctor_waiting.pop(uid, None)
         _portfolio_audit_mode.pop(uid, None)
         _builder_form[uid] = {"mode": "private_beta", "step": "amount",
-                              "until": time.monotonic() + 180}
+                              "token": secrets.token_hex(6), "until": time.monotonic() + 180}
     state.clear(uid)
     safe_send(uid, "TEST MODE — Portfolio Builder Step 1/3. Enter capital in rupees (1 to 1.5 crore). Fictional stocks only.")
 
@@ -1999,7 +2006,9 @@ def send_private_builder_beta(uid, entry, horizon):
         safe_send(uid, "Private Beta is unavailable.")
         return
     with _portfolio_doctor_lock:
-        if _builder_form.get(uid) is not entry or entry["until"] <= time.monotonic():
+        if (_builder_form.get(uid) is not entry or entry.get("mode") != "private_beta"
+                or entry.get("step") != "horizon" or horizon not in ("6", "18", "36", "60")
+                or entry.get("until", 0) <= time.monotonic()):
             notice = "Beta session expired. Use /builder_v2_preview."
         elif uid in _portfolio_doctor_running or not _portfolio_doctor_slots.acquire(blocking=False):
             notice = "Report busy. Tap your horizon again shortly."
@@ -2035,8 +2044,8 @@ def send_private_builder_beta(uid, entry, horizon):
 def portfolio_builder_option(call, value):
     """Consume only an active, session-bound private Builder risk/horizon click.
 
-    Preview callbacks have no session token, while approved customer callbacks
-    require the current random token; never revive an old manual wizard.
+    Both owner previews and customer callbacks require the current random token;
+    never revive an old manual wizard or a prior preview session.
     """
     uid = getattr(getattr(call, "from_user", None), "id", None)
     chat = getattr(getattr(call, "message", None), "chat", None)
@@ -2065,7 +2074,7 @@ def portfolio_builder_option(call, value):
             else:
                 next_step = "invalid"
         elif mode == "private_beta" and preview_allowed(uid):
-            if token:
+            if not token or token != entry.get("token"):
                 next_step = "stale"
             elif stage == "risk" and entry.get("step") == "risk" and option in ("low", "medium", "high"):
                 entry.update(risk=option, step="horizon", until=time.monotonic() + 180)
@@ -2092,7 +2101,7 @@ def portfolio_builder_option(call, value):
                   reply_markup=_builder_options("horizon", [
                       ("6 months", "6"), ("18 months", "18"),
                       ("36 months", "36"), ("60 months", "60")],
-                      token=None if testing else entry["token"]))
+                      token=entry["token"]))
     elif next_step == "stale":
         safe_send(uid, "That Builder button belongs to an earlier session. "
                   "Use the latest risk/horizon buttons or /cancel.")
@@ -2180,7 +2189,7 @@ def portfolio_builder_form_text(m, text):
                   "Step 2/3. Choose risk preference (not a suitability assessment):",
                   reply_markup=_builder_options("risk", [
                       ("Low", "low"), ("Medium", "medium"), ("High", "high")],
-                      token=None if mode == "private_beta" else entry["token"]))
+                      token=entry["token"]))
         return True
     if step in ("risk", "horizon"):
         safe_send(uid, "Please tap a choice on the latest risk/horizon message.")
