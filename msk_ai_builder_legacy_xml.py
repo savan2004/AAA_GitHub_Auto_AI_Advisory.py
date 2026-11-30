@@ -234,23 +234,39 @@ def verify_legacy_quarter(member,evidence,*,period_end,discovery,download=downlo
     if not isinstance(refs,list) or len(refs)!=1:
         raise EvidenceError("LEGACY_XML_REFERENCE_AMBIGUOUS")
     candidate=refs[0].get("url")
+    nbfc=False
     try:
         url=check_url(candidate)
     except EvidenceError:
-        # Unknown taxonomy is never accepted. Inspect exact official NBFC
-        # reference only, after the discovery identity checks above.
-        if audit is not None and callable(diagnostic_download):
-            try:
-                check_diagnostic_url(candidate)
-                if NBFC_PATH.fullmatch(urlsplit(candidate).path):
-                    audit(schema_diagnostic(diagnostic_download(candidate),member,period_end=period_end))
-            except (EvidenceError,ValueError,TypeError):
-                pass
-        raise
+        # The observed NBFC filings use the same reviewed BSE financial
+        # namespace and OneD facts. Enable only this exact filename family,
+        # with an independent repeat listing and the original strict parser.
+        # No substitute income/profit definitions or tolerance adjustments.
+        if callable(exchange_listing) and callable(diagnostic_download):
+            check_diagnostic_url(candidate)
+            if NBFC_PATH.fullmatch(urlsplit(candidate).path):
+                from msk_ai_builder_discovery import parse_legacy_listing
+                checked=parse_legacy_listing(exchange_listing(member.symbol),member=member,
+                    period_end=period_end,scope=evidence.scope,now=clock())
+                if checked!=discovery:
+                    raise EvidenceError("LEGACY_XML_EXCHANGE_REFERENCE_CHANGED")
+                nbfc=True
+                url=candidate
+        if not nbfc:
+            # Unknown taxonomy is never accepted. Inspect exact official NBFC
+            # reference only, after the discovery identity checks above.
+            if audit is not None and callable(diagnostic_download):
+                try:
+                    check_diagnostic_url(candidate)
+                    if NBFC_PATH.fullmatch(urlsplit(candidate).path):
+                        audit(schema_diagnostic(diagnostic_download(candidate),member,period_end=period_end))
+                except (EvidenceError,ValueError,TypeError):
+                    pass
+            raise
     periods=[p for p in evidence.quarterly[:-1] if p.end==period_end]
     if len(periods)!=1 or evidence.symbol!=member.symbol or not 0<=(clock()-evidence.retrieved_at).total_seconds()<=86400:
         raise EvidenceError("LEGACY_XML_SECONDARY_INVALID")
-    body=download(url)
+    body=diagnostic_download(url) if nbfc else download(url)
     identity_basis="XML_ISIN_FACT"
     metadata_digest=None
     args=dict(period_end=period_end,scope=evidence.scope,
@@ -292,7 +308,7 @@ def verify_legacy_quarter(member,evidence,*,period_end,discovery,download=downlo
             "period":period_end.isoformat(),"scope":evidence.scope,"document_sha256":sha256(body).hexdigest(),
             "filing_url":url,"issuer_revenue_cr":str(revenue),"issuer_profit_cr":str(profit),
             "secondary_revenue_cr":str(expected.revenue_cr),"secondary_profit_cr":str(expected.profit_cr),
-            "source_format":"legacy_indas_xml_OneD","publication_status":"WITHHELD",
+            "source_format":"legacy_nbfc_indas_xml_OneD" if nbfc else "legacy_indas_xml_OneD","publication_status":"WITHHELD",
             "identity_basis":identity_basis,"exchange_listing_sha256":metadata_digest,
             "exchange_listing_source":LEGACY_ENDPOINT if metadata_digest else None,
             "limitation":"Legacy quarterly numeric reconciliation only; not full financial or release approval."}
