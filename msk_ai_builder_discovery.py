@@ -119,6 +119,38 @@ LEGACY_PAGE="https://www.nseindia.in/companies-listing/corporate-filings-financi
 LEGACY_ENDPOINT="https://www.nseindia.in/api/corporates-financial-results"
 
 
+def legacy_identity_diagnostic(payload, *, member, period_end, scope):
+    """Expose public exact-period identity discrepancies for recovery only."""
+    result = {"status": "LEGACY_METADATA_IDENTITY_OBSERVED_ONLY",
+              "symbol": member.symbol, "expected_isin": member.isin,
+              "period": period_end.isoformat(), "scope": scope,
+              "publication_status": "WITHHELD", "rows": 0, "matching_rows": 0,
+              "observed_isins": [], "missing_isin_rows": 0}
+    if not isinstance(payload,list) or not 1 <= len(payload) <= 1000:
+        result["status"] = "LEGACY_METADATA_UNAVAILABLE"
+        return result
+    found = set()
+    for row in payload:
+        if not isinstance(row,dict) or row.get("symbol") != member.symbol:
+            continue
+        try:
+            end = datetime.strptime(row["toDate"],"%d-%b-%Y").date()
+        except (KeyError,TypeError,ValueError):
+            continue
+        basis = {"Consolidated":"consolidated","Non-Consolidated":"standalone"}.get(row.get("consolidated"))
+        if end != period_end or basis != scope or row.get("period") != "Quarterly" or row.get("cumulative") != "Non-cumulative":
+            continue
+        result["rows"] += 1
+        isin = row.get("isin")
+        if isinstance(isin,str) and re.fullmatch(r"IN[A-Z0-9]{9}[0-9]",isin):
+            found.add(isin)
+            result["matching_rows"] += int(isin == member.isin)
+        else:
+            result["missing_isin_rows"] += 1
+    result["observed_isins"] = sorted(found)[:20]
+    return result
+
+
 def parse_legacy_listing(payload, *, member, period_end, scope, now):
     """Find exact old XBRL references; this is NOT financial verification.
 
@@ -209,7 +241,13 @@ def fetch_legacy_listing(symbol, *, session=None):
             session.close()
 
 
-def discover_legacy_quarter(member, evidence, *, period_end):
-    return parse_legacy_listing(fetch_legacy_listing(member.symbol),member=member,
-                                period_end=period_end,scope=evidence.scope,
-                                now=datetime.now(timezone.utc))
+def discover_legacy_quarter(member, evidence, *, period_end, audit=None):
+    payload = fetch_legacy_listing(member.symbol)
+    try:
+        return parse_legacy_listing(payload,member=member,period_end=period_end,
+                                    scope=evidence.scope,now=datetime.now(timezone.utc))
+    except EvidenceError:
+        if audit is not None:
+            audit(legacy_identity_diagnostic(payload,member=member,
+                    period_end=period_end,scope=evidence.scope))
+        raise
