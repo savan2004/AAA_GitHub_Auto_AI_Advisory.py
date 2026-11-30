@@ -270,10 +270,17 @@ def recover_verified_eod_frames(primary_frames, symbols, *, now):
     return recover_from_public_bhavcopy(primary_frames, wanted, now=now)
 
 
-def crosscheck_doctor_current_frames(frames, symbols, *, now):
-    """Request-local official comparison of completed NSE Doctor candles."""
+def crosscheck_doctor_current_frames(frames, symbols, *, now, central_gate=None):
+    """Request-local official comparison; optional central QA is default-off."""
     from portfolio_doctor_bhavcopy import crosscheck_completed_doctor_frames
-    return crosscheck_completed_doctor_frames(frames, symbols, now=now)
+    if central_gate is None:
+        return crosscheck_completed_doctor_frames(frames, symbols, now=now)
+    from msk_central_doctor_adapter_v4 import DoctorCentralGate
+    if not isinstance(central_gate, DoctorCentralGate):
+        raise ValueError("explicit reviewed central gate required")
+    wanted=tuple(dict.fromkeys(symbols))
+    legacy=crosscheck_completed_doctor_frames(frames,wanted,now=now)
+    return central_gate.reconcile(frames,wanted,now=now,legacy_result=legacy)
 
 
 def recover_missing_public_histories(symbols, frames, *, session):
