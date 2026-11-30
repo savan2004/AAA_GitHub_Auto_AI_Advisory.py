@@ -225,6 +225,25 @@ def _extract_quarter(body, member, *, period_end, scope, disseminated_at, now,
         raise EvidenceError("LEGACY_XML_AMOUNT")
     return revenue,profit
 
+# Reviewed issuer disclosure: SGX-filed consolidated Dec 2024 results,
+# revenue from operations 243865 crore and separately disclosed excise 3879 crore.
+# The adjustment is bound to the original NSE XML receipt and exact issuer,
+# scope, period and gross revenue; no inference from a numerical difference.
+_REVIEWED_EXCISE = {
+    ("RELIANCE", "INE002A01018", date(2024,12,31), "consolidated",
+     "45e06a7ef567ffd564e2234cbe97293407fa7f6dcd4db568c7f25fd44ec492bc",
+     "https://nsearchives.nseindia.in/corporate/xbrl/INDAS_117297_1348248_16012025081520.xml"):
+    (Decimal("243865"), Decimal("3879"),
+     "https://links.sgx.com/FileOpen/SE_Financial%20Results.ashx?App=Announcement&FileID=830726"),
+}
+
+def _reviewed_excise_basis(member, period_end, scope, digest, url, revenue):
+    record = _REVIEWED_EXCISE.get((member.symbol, member.isin, period_end, scope, digest, url))
+    if record is None or revenue != record[0]:
+        return None
+    return record[1], record[2]
+
+
 def verify_legacy_quarter(member,evidence,*,period_end,discovery,download=download_xml,clock=lambda:datetime.now(timezone.utc),audit=None,exchange_listing=None,diagnostic_download=None):
     if (not isinstance(discovery,dict) or discovery.get("status")!="LEGACY_REFERENCES_DISCOVERED_ONLY"
             or (discovery.get("symbol"),discovery.get("isin"),discovery.get("period"),discovery.get("scope"),discovery.get("publication_status"))
@@ -295,7 +314,15 @@ def verify_legacy_quarter(member,evidence,*,period_end,discovery,download=downlo
             audit(schema_diagnostic(body,member,period_end=period_end))
         raise
     expected=periods[0]
-    if abs(revenue-Decimal(str(expected.revenue_cr)))>Decimal("0.51") or abs(profit-Decimal(str(expected.profit_cr)))>Decimal("0.51"):
+    comparable_revenue=revenue
+    excise=None
+    excise_source=None
+    if abs(revenue-Decimal(str(expected.revenue_cr)))>Decimal("0.51"):
+        reviewed=_reviewed_excise_basis(member,period_end,evidence.scope,sha256(body).hexdigest(),url,revenue)
+        if reviewed is not None:
+            excise,excise_source=reviewed
+            comparable_revenue=revenue-excise
+    if abs(comparable_revenue-Decimal(str(expected.revenue_cr)))>Decimal("0.51") or abs(profit-Decimal(str(expected.profit_cr)))>Decimal("0.51"):
         if audit is not None:
             audit({"status":"LEGACY_NUMERIC_MISMATCH_OBSERVED_ONLY","symbol":member.symbol,
                    "period":period_end.isoformat(),"scope":evidence.scope,"publication_status":"WITHHELD",
@@ -308,6 +335,10 @@ def verify_legacy_quarter(member,evidence,*,period_end,discovery,download=downlo
             "period":period_end.isoformat(),"scope":evidence.scope,"document_sha256":sha256(body).hexdigest(),
             "filing_url":url,"issuer_revenue_cr":str(revenue),"issuer_profit_cr":str(profit),
             "secondary_revenue_cr":str(expected.revenue_cr),"secondary_profit_cr":str(expected.profit_cr),
+            "reconciled_comparable_revenue_cr":str(comparable_revenue),
+            "disclosed_excise_cr":str(excise) if excise is not None else None,
+            "excise_disclosure_source":excise_source,
+            "revenue_comparison_basis":"NET_OF_REVIEWED_ISSUER_EXCISE" if excise is not None else "ISSUER_REVENUE_FROM_OPERATIONS",
             "source_format":"legacy_nbfc_indas_xml_OneD" if nbfc else "legacy_indas_xml_OneD","publication_status":"WITHHELD",
             "identity_basis":identity_basis,"exchange_listing_sha256":metadata_digest,
             "exchange_listing_source":LEGACY_ENDPOINT if metadata_digest else None,

@@ -217,3 +217,17 @@ class LegacyXMLTests(unittest.TestCase):
                 check(bad,[row])
         with self.assertRaises(EvidenceError):
             check(body,[dict(row,isin="INE999999999")])
+
+    def test_reviewed_excise_requires_exact_receipt_identity_scope_and_amount(self):
+        from msk_ai_builder_legacy_xml import _reviewed_excise_basis
+        issuer=IndexMember("RELIANCE","INE002A01018")
+        digest="45e06a7ef567ffd564e2234cbe97293407fa7f6dcd4db568c7f25fd44ec492bc"
+        url="https://nsearchives.nseindia.in/corporate/xbrl/INDAS_117297_1348248_16012025081520.xml"
+        args=(issuer,DAY,"consolidated",digest,url,Decimal("243865"))
+        duty,source=_reviewed_excise_basis(*args)
+        self.assertEqual(Decimal("243865")-duty,Decimal("239986"))
+        self.assertTrue(source.startswith("https://links.sgx.com/"))
+        for i,bad in ((0,MEMBER),(1,date(2024,9,30)),(2,"standalone"),(3,"0"*64),(4,URL),(5,Decimal("243866"))):
+            changed=list(args)
+            changed[i]=bad
+            self.assertIsNone(_reviewed_excise_basis(*changed))
