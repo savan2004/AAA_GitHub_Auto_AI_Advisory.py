@@ -74,3 +74,19 @@ class LegacyDiscoveryTests(unittest.TestCase):
                 parse([dict(base,**change)])
         other=dict(base,xbrl=base["xbrl"].replace("123","124"))
         self.assertEqual(len(parse([base,other])["references"]),2)
+
+    def test_legacy_identity_diagnostic_keeps_exact_period_and_scope(self):
+        from msk_ai_builder_discovery import legacy_identity_diagnostic,parse_legacy_listing
+        from msk_ai_builder_primary import IndexMember
+        member=IndexMember("FIXTURE","INE000000001")
+        period=date(2024,12,31)
+        base=dict(symbol=member.symbol,isin=member.isin,toDate="31-Dec-2024",
+                  consolidated="Consolidated",period="Quarterly",cumulative="Non-cumulative")
+        rows=[base,dict(base,isin="INE999999999"),dict(base,isin=None),
+              dict(base,isin="INE777777777",consolidated="Non-Consolidated")]
+        observed=legacy_identity_diagnostic(rows,member=member,period_end=period,scope="consolidated")
+        self.assertEqual(observed["observed_isins"],["INE000000001","INE999999999"])
+        self.assertEqual(observed["matching_rows"],1)
+        self.assertEqual(observed["missing_isin_rows"],1)
+        self.assertEqual(observed["rows"],3)
+        self.assertEqual(observed["publication_status"],"WITHHELD")
