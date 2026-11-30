@@ -715,16 +715,35 @@ def get_consensus(sym: str, ltp: float) -> Optional[dict]:
 # Derived metrics from statements (used by the research engine)
 # ══════════════════════════════════════════════════════════════════════════
 def cagr(first: Optional[float], last: Optional[float], years: float) -> Optional[float]:
-    try:
-        if first is None or last is None or years <= 0 or first <= 0 or last <= 0:
-            return None
-        return ((last / first) ** (1.0 / years) - 1) * 100
-    except Exception:
+    """Annualized compound growth; undefined for nonpositive or nonfinite inputs."""
+    if any(isinstance(x,bool) for x in (first,last,years)):
         return None
+    try:
+        a,b,n=map(float,(first,last,years))
+        if not all(math.isfinite(x) and x>0 for x in (a,b,n)):
+            return None
+        # Log difference avoids overflowing the endpoint ratio.
+        growth=math.expm1((math.log(b)-math.log(a))/n)*100
+        return growth if math.isfinite(growth) else None
+    except (ValueError,TypeError,OverflowError):
+        return None
+
+
+def consecutive_statement_rows(rows, intervals, months):
+    """Require exact chronological, equally spaced fiscal periods, not row count."""
+    if type(intervals) is not int or intervals<1 or months not in (3,12) or len(rows)<=intervals:
+        return None
+    selected=rows[-(intervals+1):]
+    if not all(isinstance(r,dict) and isinstance(r.get("label"),str) for r in selected):
+        return None
+    ends=[period_end(r["label"]) for r in selected]
+    if any(d is None for d in ends) or any(_months_between(a,b)!=months for a,b in zip(ends,ends[1:])):
+        return None
+    return selected
 
 
 def series_cagr(rows: List[dict], key: str, years: int) -> Optional[float]:
-    vals = [r.get(key) for r in rows]
-    if len(vals) <= years:
+    selected=consecutive_statement_rows(rows,years,12)
+    if selected is None:
         return None
-    return cagr(vals[-(years + 1)], vals[-1], years)
+    return cagr(selected[0].get(key),selected[-1].get(key),years)

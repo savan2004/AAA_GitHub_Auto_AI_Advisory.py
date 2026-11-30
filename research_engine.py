@@ -31,7 +31,7 @@ import pandas as pd
 from technical_indicators import (
     calc_rsi, calc_macd, calc_atr, calc_adx, calc_bollinger,
 )
-from research_data import series_cagr
+from research_data import series_cagr, consecutive_statement_rows
 
 logger = logging.getLogger(__name__)
 
@@ -345,16 +345,32 @@ def compute_risk(df: pd.DataFrame, nifty: Optional[pd.DataFrame]) -> dict:
 # FUNDAMENTALS
 # ══════════════════════════════════════════════════════════════════════════
 def _de_ratio(fund: dict, last_year: Optional[dict]) -> Optional[float]:
-    """Debt/Equity as a plain ratio. Statements are authoritative; the
-    aggregated fund['de'] mixes sources (Yahoo reports it in percent), so only
-    used as a last resort with a unit heuristic."""
-    if last_year and last_year.get("borrowings") is not None and last_year.get("networth"):
-        if last_year["networth"] > 0:
-            return round(last_year["borrowings"] / last_year["networth"], 2)
-    de = fund.get("de")
-    if de is None:
-        return None
-    return round(de / 100.0, 2) if de > 8 else round(float(de), 2)
+    """Debt/equity in x units; get_fundamentals already normalizes provider units."""
+    def finite(value):
+        if isinstance(value,bool):
+            return None
+        try:
+            x=float(value)
+            return x if math.isfinite(x) else None
+        except (TypeError,ValueError,OverflowError):
+            return None
+    if last_year:
+        debt=finite(last_year.get("borrowings"))
+        equity=finite(last_year.get("networth"))
+        # Explicit invalid statement evidence must not be replaced with a
+        # contradictory provider ratio. Missing fields may use normalized data.
+        if debt is not None and equity is not None:
+            if debt<0 or equity<=0:
+                return None
+            ratio=debt/equity
+            return round(ratio,2) if math.isfinite(ratio) else None
+        if any(last_year.get(k) is not None and finite(last_year.get(k)) is None
+               for k in ("borrowings","networth")):
+            return None
+        if (equity is not None and equity<=0) or (debt is not None and debt<0):
+            return None
+    de=finite(fund.get("de"))
+    return round(de,2) if de is not None and de>=0 else None
 
 
 def compute_fundamentals(fund: dict, stm: Optional[dict], extras: dict, peers: List[dict],
@@ -383,14 +399,16 @@ def compute_fundamentals(fund: dict, stm: Optional[dict], extras: dict, peers: L
 
     # latest quarter YoY / QoQ
     fv["q_rev_yoy"] = fv["q_pat_yoy"] = fv["q_rev_qoq"] = fv["q_pat_qoq"] = None
-    if len(quarters) >= 5:
-        a, b = quarters[-1], quarters[-5]
+    yoy_rows = consecutive_statement_rows(quarters, 4, 3)
+    if yoy_rows is not None:
+        a, b = yoy_rows[-1], yoy_rows[0]
         if a.get("revenue") and b.get("revenue") and b["revenue"] > 0:
             fv["q_rev_yoy"] = round((a["revenue"] / b["revenue"] - 1) * 100, 1)
         if a.get("net_profit") is not None and b.get("net_profit") and b["net_profit"] > 0:
             fv["q_pat_yoy"] = round((a["net_profit"] / b["net_profit"] - 1) * 100, 1)
-    if len(quarters) >= 2:
-        a, b = quarters[-1], quarters[-2]
+    qoq_rows = consecutive_statement_rows(quarters, 1, 3)
+    if qoq_rows is not None:
+        a, b = qoq_rows[-1], qoq_rows[0]
         if a.get("revenue") and b.get("revenue") and b["revenue"] > 0:
             fv["q_rev_qoq"] = round((a["revenue"] / b["revenue"] - 1) * 100, 1)
         if a.get("net_profit") is not None and b.get("net_profit") and b["net_profit"] > 0:
@@ -398,7 +416,8 @@ def compute_fundamentals(fund: dict, stm: Optional[dict], extras: dict, peers: L
 
     # margins
     fv["opm"] = last.get("opm") if last else None
-    fv["opm_3y_ago"] = years[-4].get("opm") if len(years) >= 4 else None
+    margin_rows = consecutive_statement_rows(years, 3, 12)
+    fv["opm_3y_ago"] = margin_rows[0].get("opm") if margin_rows is not None else None
     fv["opm_delta"] = (round(fv["opm"] - fv["opm_3y_ago"], 1)
                        if fv["opm"] is not None and fv["opm_3y_ago"] is not None else None)
     fv["npm"] = (round(last["net_profit"] / last["revenue"] * 100, 1)
