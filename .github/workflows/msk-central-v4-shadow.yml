@@ -5,6 +5,8 @@ on:
     paths:
       - 'msk_central_*_v4.py'
       - 'market_data.py'
+      - 'research_pdf_fresh_history.py'
+      - 'tests/test_msk_research_central_adapter.py'
       - 'msk_ai_builder_automatic.py'
       - 'tests/test_msk_builder_central_adapter.py'
       - 'tests/test_msk_doctor_central_adapter.py'
@@ -94,3 +96,20 @@ jobs:
         run: python -m pip install 'reportlab==4.2.5' 'pypdf>=5,<7'
       - name: Test actual Builder approval and PDF boundary
         run: python -m unittest discover -s tests -p 'test_msk_builder_central_adapter.py' -v
+
+  research-consumer-integration:
+    if: github.event.pull_request.number == 300
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install existing data dependencies
+        run: python -m pip install numpy==1.26.4 pandas==2.2.2 requests==2.32.3
+      - name: Verify existing research recovery and central agreement
+        run: |
+          python -m unittest discover -s tests -p 'test_research_pdf_fresh_history.py' -v
+          python -m unittest discover -s tests -p 'test_msk_research_central_adapter.py' -v
