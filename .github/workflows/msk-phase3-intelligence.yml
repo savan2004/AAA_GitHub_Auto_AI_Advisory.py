@@ -44,12 +44,13 @@ jobs:
           set -euo pipefail
           command -v podman
           test "$(id -u)" != 0
-          # Dedicated disposable GitHub VM: enable missing controller delegation
-          # without weakening the actual unprivileged container limits.
+          # Dedicated disposable GitHub VM: request boolean delegation for
+          # systemd versions that do not accept controller lists. The fixture
+          # still hard-fails unless the actual CPU, memory and PID limits exist.
           test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs
           sudo loginctl enable-linger "$(id -un)"
-          sudo systemctl start "user@$(id -u).service"
-          sudo systemctl set-property --runtime "user@$(id -u).service" 'Delegate=cpu cpuset io memory pids'
+          sudo systemctl start "user$(id -u).service"
+          sudo systemctl set-property --runtime "user$(id -u).service" 'Delegate=yes'
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           printf 'XDG_RUNTIME_DIR=%s\nDBUS_SESSION_BUS_ADDRESS=%s\n' "$XDG_RUNTIME_DIR" "$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
