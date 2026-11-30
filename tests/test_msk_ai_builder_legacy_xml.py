@@ -97,7 +97,7 @@ class LegacyXMLTests(unittest.TestCase):
         self.assertNotIn("12350000000",str(result))
         self.assertEqual(schema_diagnostic(b"<!DOCTYPE xbrl>"+body,MEMBER,period_end=DAY)["status"],
                          "LEGACY_SCHEMA_UNAVAILABLE")
-        with self.assertRaisesRegex(EvidenceError,"ISIN_NOT_REPORTED"):
+        with self.assertRaisesRegex(EvidenceError,"ISIN_SCHEMA_UNSUPPORTED"):
             self.extract(body)
 
     def test_failed_extraction_retains_schema_and_remains_withheld(self):
@@ -115,3 +115,38 @@ class LegacyXMLTests(unittest.TestCase):
         self.assertEqual(len(observed),1)
         self.assertEqual(observed[0]["exact_isin_fact_names"],[])
         self.assertEqual(observed[0]["publication_status"],"WITHHELD")
+
+    def test_exchange_bound_missing_isin_requires_exact_fresh_listing(self):
+        from msk_ai_builder_discovery import parse_legacy_listing
+        evidence=SimpleNamespace(symbol=MEMBER.symbol,scope="consolidated",retrieved_at=NOW,
+                  quarterly=[SimpleNamespace(end=DAY,revenue_cr=1235,profit_cr=-23),
+                             SimpleNamespace(end=date(2026,9,30),revenue_cr=1,profit_cr=1)])
+        row=dict(symbol=MEMBER.symbol,isin=MEMBER.isin,fromDate="01-Oct-2024",
+                 toDate="31-Dec-2024",consolidated="Consolidated",period="Quarterly",
+                 cumulative="Non-cumulative",broadCastDate="01-Feb-2025 12:12:12",
+                 exchdisstime="01-Feb-2025 12:12:13",xbrl=URL)
+        discovery=parse_legacy_listing([row],member=MEMBER,period_end=DAY,
+                                       scope=evidence.scope,now=NOW)
+        body=fixture().replace(b'<fin:ISIN contextRef="OneD">INE000000001</fin:ISIN>',b"")
+        def check(payload=None,document=body):
+            return verify_legacy_quarter(MEMBER,evidence,period_end=DAY,discovery=discovery,
+                       download=lambda _:document,clock=lambda:NOW,
+                       exchange_listing=None if payload is None else lambda _:payload)
+        with self.assertRaisesRegex(EvidenceError,"ISIN_NOT_REPORTED"):
+            check()
+        result=check([row])
+        self.assertEqual(result["identity_basis"],"EXACT_NSE_METADATA_DOCUMENT_LINK")
+        self.assertEqual(len(result["exchange_listing_sha256"]),64)
+        self.assertEqual(result["publication_status"],"WITHHELD")
+        for bad in ([dict(row,isin="INE999999999")],
+                    [dict(row,xbrl=URL.replace("123","124"))],
+                    [row,dict(row,xbrl=URL.replace("123","124"))]):
+            with self.assertRaises(EvidenceError):
+                check(bad)
+        for doc in (fixture().replace(b"INE000000001",b"INE999999999"),
+                    body.replace(b"FIXTURE",b"OTHER"),
+                    body.replace(b"Consolidated",b"Standalone"),
+                    body.replace(b"12350000000",b"99950000000"),
+                    fixture().replace(b"<fin:ISIN ",b"<fin:ISINOther ").replace(b"</fin:ISIN>",b"</fin:ISINOther>")):
+            with self.assertRaises(EvidenceError):
+                check([row],doc)
