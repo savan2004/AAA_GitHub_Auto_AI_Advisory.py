@@ -22,3 +22,34 @@ jobs:
           python-version: '3.11'
       - name: Verify offline engineering contracts without model keys
         run: python -m unittest discover -s engineering -p 'test_*.py' -v
+  real-rootless-fixture:
+    # Hosted disposable runner only. Never run generated patches or private data here.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      MSK_PHASE3_HOST_SENTINEL: fixture-not-a-real-secret
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Prepare public disposable fixture image and verify rootless host
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v podman
+          test "$(id -u)" != 0
+          test "$(podman --remote=false info --format '{{.Host.Security.Rootless}}')" = true
+          podman --remote=false pull docker.io/library/python:3.11-slim
+          image="$(podman --remote=false image inspect --format '{{.Id}}' docker.io/library/python:3.11-slim)"
+          image="sha256:${image#sha256:}"
+          [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "Fixture image ID: $image"
+          printf 'MSK_PHASE3_PODMAN_IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
+      - name: Run actual isolated baseline, repair and independent fixture suite
+        run: python -m unittest discover -s engineering -p 'test_rootless_acceptance.py' -v
