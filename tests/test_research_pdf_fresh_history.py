@@ -150,5 +150,27 @@ class PdfCurrentEodRecovery(unittest.TestCase):
                    side_effect=[{"SBIN":latest},{"SBIN":dict(previous, Volume=1)}]):
             self.assertIsNone(_recover_official_day("SBIN", annual, SESSION, 200, now=now))
 
+    def test_strict_official_reference_rejects_disagreement(self):
+        from research_pdf_fresh_history import reconcile_pdf_history
+        from datetime import datetime
+        from portfolio_doctor_live import IST
+        full=bars()
+        latest=full.iloc[-1].to_dict()
+        latest["PreviousClose"]=float(full.iloc[-2].Close)
+        bad=full.copy()
+        bad.loc[bad.index[-1],"Volume"]=1
+        now=datetime(2026,11,13,19,tzinfo=IST)
+        prior=full.iloc[-2].to_dict()
+        repaired=reconcile_pdf_history("SBIN",bad,SESSION,latest,
+            prior_fetch=lambda *a:{"SBIN":prior},now=now)
+        self.assertIsNotNone(repaired)
+        self.assertEqual(float(repaired.iloc[-1].Volume),latest["Volume"])
+        self.assertIsNone(reconcile_pdf_history("SBIN",bad,SESSION,latest,
+            prior_fetch=lambda *a:{"SBIN":dict(prior,Volume=1)},now=now))
+
+    def test_strict_missing_official_reference_is_not_bypassed(self):
+        with self.assertRaisesRegex(ValueError,"reference missing"):
+            verified_pdf_history("SBIN",lambda *a:bars(),SESSION,official_reference={})
+
 if __name__ == "__main__":
     unittest.main()

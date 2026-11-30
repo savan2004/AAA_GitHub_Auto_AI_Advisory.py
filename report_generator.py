@@ -397,7 +397,7 @@ def _require_latest_completed_eod(market: dict, expected_session) -> str:
         raise ValueError("Research report withheld: latest completed NSE EOD session not verified")
     return observed
 
-def collect_inputs(sym: str) -> dict:
+def collect_inputs(sym: str, *, official_reference=None) -> dict:
     from data_engine import get_hist, get_info
     from fundamentals import get_fundamentals
     from market_data import index_history
@@ -408,7 +408,7 @@ def collect_inputs(sym: str) -> dict:
     from research_pdf_fresh_history import verified_pdf_history
     from market_breadth import expected_completed_session
     expected_session = expected_completed_session()
-    df = verified_pdf_history(sym, get_hist, str(expected_session))
+    df = verified_pdf_history(sym, get_hist, str(expected_session), official_reference=official_reference) if official_reference is not None else verified_pdf_history(sym, get_hist, str(expected_session))
     if df is None or df.empty or len(df) < 60:
         raise ValueError(f"Not enough price history for {sym} (need at least 60 sessions).")
     # A complete-looking but year-old chart must never publish current
@@ -1276,7 +1276,7 @@ def build_pdf(R: dict, output_path: str, *, compact=False) -> str:
 # ══════════════════════════════════════════════════════════════════════════
 # Public entrypoint (signature unchanged)
 # ══════════════════════════════════════════════════════════════════════════
-def generate_stock_report_pdf(symbol: str, *, evidence_out=None, archive_cloud=True) -> Tuple[bool, str, Optional[str]]:
+def generate_stock_report_pdf(symbol: str, *, evidence_out=None, archive_cloud=True, official_reference=None) -> Tuple[bool, str, Optional[str]]:
     sym = str(symbol).upper().replace(".NS", "").replace(".BO", "").strip()
     if not re.fullmatch(r"[A-Z0-9&._-]{1,30}", sym):
         return False, "Invalid research symbol.", None
@@ -1288,7 +1288,7 @@ def generate_stock_report_pdf(symbol: str, *, evidence_out=None, archive_cloud=T
     stage = "collect_inputs"
     reason = "INPUTS_UNVERIFIED"
     try:
-        inputs = collect_inputs(sym)
+        inputs = collect_inputs(sym, official_reference=official_reference) if official_reference is not None else collect_inputs(sym)
         stage = "assemble"
         reason = "ASSEMBLY_FAILED"
         R = assemble(inputs)

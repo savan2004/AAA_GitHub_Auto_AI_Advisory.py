@@ -10,6 +10,7 @@ on:
       - 'smart_chart_eod_recovery.py'
       - 'research_filing_evidence.py'
       - 'tests/test_equity_report_client_quality.py'
+      - 'tests/test_research_pdf_fresh_history.py'
       - '.github/workflows/msk-research-pdf-public-acceptance.yml'
 permissions:
   contents: read
@@ -34,7 +35,9 @@ jobs:
       - name: Install existing research dependencies
         run: python -m pip install -r requirements.txt
       - name: Offline financial reconciliation regression
-        run: python -m unittest discover -s tests -p 'test_equity_report_client_quality.py' -v
+        run: |
+          python -m unittest discover -s tests -p 'test_equity_report_client_quality.py' -v
+          python -m unittest discover -s tests -p 'test_research_pdf_fresh_history.py' -v
       - name: Generate and independently verify real public issuer PDFs
         run: |
           python - <<'PY'
@@ -60,7 +63,7 @@ jobs:
                   if sym not in reference:
                       raise PublicPDFEvidenceError("OFFICIAL_REFERENCE_MISSING")
                   stage = "generate"
-                  ok, result, _ = generate_stock_report_pdf(sym, evidence_out=evidence)
+                  ok, result, _ = generate_stock_report_pdf(sym, evidence_out=evidence, official_reference=reference, archive_cloud=False)
                   if not ok:
                       raise PublicPDFEvidenceError("GENERATOR_WITHHELD")
                   path = Path(result)
