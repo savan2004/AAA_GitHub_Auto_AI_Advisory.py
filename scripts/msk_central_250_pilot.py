@@ -71,7 +71,11 @@ def load_membership(*, get=fetch):
 
 
 def recovery_scope(report):
-    """Select at most five stocks for AI discovery; never discard other gaps."""
+    """Prioritize 2% of the target for AI discovery; retain all other gaps."""
+    target = report.get("target", 250)
+    if target not in (250, 500):
+        raise ValueError("unsupported AI recovery stage")
+    budget = target // 50
     rows = report.get("stocks", {})
     missing = sorted(s for s, row in rows.items() if
                      row.get("batch_status") != "observed" or
@@ -81,7 +85,7 @@ def recovery_scope(report):
              and (row.get("corporate_action_suspected") is True or row.get("financial_status") != "fresh_secondary_candidate"
                   or row.get("official_quarter_comparison") == "mismatch"
                   or (row.get("technical_calculated") is not True and row.get("sma200_applicability") != "not_yet_eligible"))]
-    priority = (attempted + other)[:5]
+    priority = (attempted + other)[:budget]
     return {"missing_daily_symbols": missing, "other_actionable_symbols": other,
             "remaining_actionable_symbols": [s for s in attempted + other if s not in priority],
             "ai_priority_symbols": priority,
