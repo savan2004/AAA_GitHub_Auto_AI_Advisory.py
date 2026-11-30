@@ -1,0 +1,64 @@
+import unittest
+from datetime import date
+from types import SimpleNamespace
+from msk_ai_builder_primary import IndexMember
+from msk_ai_builder_evidence import EvidenceError
+from msk_ai_builder_historical_identity import (
+    reviewed_transition,check_history_with_transition,historical_legacy_discovery,historical_legacy_verify)
+
+MEMBER=IndexMember("COFORGE","INE591G01025")
+OLD="INE591G01017"
+PERIOD=date(2025,3,31)
+LEGACY=date(2024,12,31)
+EVIDENCE=SimpleNamespace(scope="consolidated")
+
+def observed(m,period,status="HISTORICAL_QUARTER_MATCHED_ONLY"):
+    return dict(symbol=m.symbol,isin=m.isin,period=period.isoformat(),scope=EVIDENCE.scope,
+                status=status,publication_status="WITHHELD",broadcast_at="2025-05-05T18:00:00+05:30",
+                document_sha256="a"*64)
+
+class HistoricalIdentityTests(unittest.TestCase):
+    def test_period_and_exact_security_restricted(self):
+        self.assertEqual(reviewed_transition(MEMBER,PERIOD)["historical_isin"],OLD)
+        self.assertIsNone(reviewed_transition(MEMBER,date(2025,12,31)))
+        self.assertIsNone(reviewed_transition(IndexMember("COFORGE","INE591G01017"),PERIOD))
+        self.assertEqual(reviewed_transition(IndexMember("BAJFINANCE","INE296A01032"),PERIOD)["historical_isin"],"INE296A01024")
+        self.assertIsNone(reviewed_transition(IndexMember("BAJFINANCE","INE296A01032"),LEGACY))
+
+    def test_historical_original_only_and_numeric_guard(self):
+        def compare(m,e,*,period_end):
+            if m==MEMBER:
+                raise EvidenceError("FILING_IDENTITY_MISMATCH")
+            self.assertEqual(m.isin,OLD)
+            return observed(m,period_end)
+        result=check_history_with_transition(MEMBER,EVIDENCE,period_end=PERIOD,verify=compare)
+        self.assertEqual(result["isin"],MEMBER.isin)
+        self.assertEqual(result["filing_isin"],OLD)
+        self.assertEqual(result["publication_status"],"WITHHELD")
+        def mismatch(m,e,*,period_end):
+            raise EvidenceError("QUARTER_CHECK_VALUE_MISMATCH")
+        with self.assertRaisesRegex(EvidenceError,"VALUE_MISMATCH"):
+            check_history_with_transition(MEMBER,EVIDENCE,period_end=PERIOD,verify=mismatch)
+
+    def test_later_stale_identity_is_not_accepted(self):
+        def compare(m,e,*,period_end):
+            if m==MEMBER: raise EvidenceError("FILING_IDENTITY_MISMATCH")
+            return dict(observed(m,period_end),broadcast_at="2025-06-04T18:00:00+05:30")
+        with self.assertRaisesRegex(EvidenceError,"PUBLICATION_UNVERIFIED"):
+            check_history_with_transition(MEMBER,EVIDENCE,period_end=PERIOD,verify=compare)
+
+    def test_legacy_requires_reviewed_transition_and_exact_observation(self):
+        def discover(m,e,*,period_end):
+            if m==MEMBER: raise EvidenceError("LEGACY_METADATA_IDENTITY")
+            return observed(m,period_end,"LEGACY_REFERENCES_DISCOVERED_ONLY")
+        def verify(m,e,*,period_end,discovery):
+            self.assertEqual(m.isin,OLD)
+            self.assertNotIn("historical_identity_transition",discovery)
+            return observed(m,period_end)
+        d=historical_legacy_discovery(MEMBER,EVIDENCE,period_end=LEGACY,discover=discover)
+        result=historical_legacy_verify(MEMBER,EVIDENCE,period_end=LEGACY,discovery=d,verify=verify)
+        self.assertEqual(result["filing_isin"],OLD)
+        self.assertEqual(result["isin"],MEMBER.isin)
+        with self.assertRaisesRegex(EvidenceError,"UNREVIEWED"):
+            historical_legacy_verify(MEMBER,EVIDENCE,period_end=LEGACY,
+                discovery=dict(d,historical_identity_transition={}),verify=verify)
