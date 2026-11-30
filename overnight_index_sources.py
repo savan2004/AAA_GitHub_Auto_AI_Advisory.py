@@ -124,7 +124,7 @@ def _verified_full_history_alternate(symbol, session, recovery, *, providers=Non
 
 
 def collect_completed_index_histories(symbols, session, *, batch_size=20,
-                                      max_seconds=240, download=None):
+                                      max_seconds=240, download=None, central_gate=None):
     """Same raw, bounded batch and NSE recovery contract as Smart Chart.
 
     Returns only exact-session valid histories, independent of trading scores.
@@ -138,6 +138,10 @@ def collect_completed_index_histories(symbols, session, *, batch_size=20,
     if download is None:
         import yfinance as yf
         download = yf.download
+    if central_gate is not None:
+        from msk_central_scan_adapter_v4 import ScanCentralGate
+        if not isinstance(central_gate,ScanCentralGate):
+            raise ValueError("explicit central scan gate required")
     session = str(session)
     symbols = tuple(dict.fromkeys(symbols))
     if not symbols:
@@ -151,6 +155,8 @@ def collect_completed_index_histories(symbols, session, *, batch_size=20,
     def accept(symbol, frame, source):
         good = validated_daily_history(frame, session)
         if good is None:
+            return False
+        if central_gate is not None and not central_gate.matches("top5",symbol,good,session=session):
             return False
         good.attrs["history_source"] = source
         completed[symbol] = good
