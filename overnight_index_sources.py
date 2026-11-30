@@ -92,6 +92,11 @@ def _verified_full_history_alternate(symbol, session, recovery, *, providers=Non
         providers=(
             ("NSE historical API",lambda:official_nse_chart_history(ticker,str(day))),
             ("TejHQ / NSE bhavcopy",lambda:fetch_tej_history(symbol,day)),
+            # If the secondary source has not published the newest bar, request
+            # its prior completed history and reconstruct ONLY the missing final
+            # session from two verified official archive rows via ArchiveRecovery.
+            ("TejHQ prior history + final NSE archive",
+             lambda:recovery(ticker,fetch_tej_history(symbol,prior_day))),
         )
     # Reuse existing official files; do not make two downloads per stock.
     for stamp in (day,prior_day):
@@ -109,10 +114,12 @@ def _verified_full_history_alternate(symbol, session, recovery, *, providers=Non
         try:
             good=validated_daily_history(provider(),str(day))
             if good is None or len(good)<80 or good.index[-2].date()!=prior_day:
+                print(f"TOP5_FULL_HISTORY_REJECT symbol={symbol} source={label} reason=invalid_or_incomplete_history",flush=True)
                 continue
             for row,official in ((good.iloc[-2],previous),(good.iloc[-1],current)):
                 if (any(not _matches(row[k],official[k]) for k in REQUIRED if k!="Volume")
                         or float(row["Volume"])!=float(official["Volume"])):
+                    print(f"TOP5_FULL_HISTORY_REJECT symbol={symbol} source={label} reason=official_overlap_mismatch",flush=True)
                     break
             else:
                 good.attrs["history_source"]=label+" + NSE final overlap"

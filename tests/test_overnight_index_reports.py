@@ -632,6 +632,34 @@ class OvernightLedgerTests(unittest.TestCase):
         self.assertEqual(fetch.call_count,2)
         self.assertEqual(set(recovery.archives),{self.day,prior})
 
+    def test_independent_prior_history_then_verified_final_archive(self):
+        import pandas as pd
+        from overnight_index_sources import _verified_full_history_alternate
+        from portfolio_doctor_live import previous_doctor_session
+        from smart_chart_eod_recovery import ArchiveRecovery
+        prior=previous_doctor_session(self.day)
+        dates=pd.bdate_range(end=prior,periods=100)
+        stale=pd.DataFrame(dict(Open=100.,High=101.,Low=99.,Close=100.,Volume=1000.),index=dates)
+        official=dict(Open=100.,High=101.,Low=99.,Close=100.,Volume=1000.,PreviousClose=100.)
+        for mismatch in (False,True):
+            raw=stale.copy()
+            if mismatch:
+                raw.iloc[-1,raw.columns.get_loc("Volume")]=999.
+            fetch=Mock(return_value={"ONE.NS":official})
+            recovery=ArchiveRecovery(["ONE.NS"],self.day,fetch=fetch)
+            with patch("smart_chart_nse_history.official_nse_chart_history",return_value=None), \
+                 patch("overnight_index_sources.fetch_tej_history",side_effect=[None,raw]) as tej:
+                result=_verified_full_history_alternate("ONE",self.day,recovery)
+            self.assertEqual([call.args for call in tej.call_args_list],[("ONE",self.day),("ONE",prior)])
+            self.assertEqual(fetch.call_count,2)
+            if mismatch:
+                self.assertIsNone(result)
+            else:
+                self.assertIsNotNone(result)
+                self.assertEqual(result.index[-1].date(),self.day)
+                self.assertEqual(len(result),101)
+                self.assertIn("TejHQ prior history",result.attrs["history_source"])
+
     def test_cleaning_nan_and_store_documented_no_connection(self):
         self.assertIsNone(n._clean(float("nan")))
         self.assertEqual(n._clean({"x":float("inf")}),{"x":None})
