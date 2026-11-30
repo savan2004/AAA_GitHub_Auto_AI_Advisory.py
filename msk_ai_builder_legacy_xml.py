@@ -8,6 +8,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from io import BytesIO
+import json
 import re
 from urllib.parse import urlsplit
 from xml.etree import ElementTree as ET
@@ -84,6 +85,12 @@ def schema_diagnostic(body, member, *, period_end):
 
 
 def extract_quarter(body, member, *, period_end, scope, disseminated_at, now):
+    return _extract_quarter(body,member,period_end=period_end,scope=scope,
+                            disseminated_at=disseminated_at,now=now)
+
+
+def _extract_quarter(body, member, *, period_end, scope, disseminated_at, now,
+                     exchange_identity_bound=False):
     if not isinstance(body,bytes) or not 0<len(body)<=MAX_BYTES or b"\x00" in body:
         raise EvidenceError("LEGACY_XML_SIZE_OR_ENCODING")
     if b"<!DOCTYPE" in body.upper() or b"<!ENTITY" in body.upper():
@@ -134,7 +141,11 @@ def extract_quarter(body, member, *, period_end, scope, disseminated_at, now):
     # never infer it from the symbol, URL or numerical reconciliation.
     isin_nodes=root.findall(q("ISIN"))
     if not isin_nodes:
-        raise EvidenceError("LEGACY_XML_ISIN_NOT_REPORTED")
+        # A genuine absence is different from a contradictory or unfamiliar ISIN fact.
+        if any("isin" in n.tag.rsplit("}",1)[-1].lower() for n in root):
+            raise EvidenceError("LEGACY_XML_ISIN_SCHEMA_UNSUPPORTED")
+        if exchange_identity_bound is not True:
+            raise EvidenceError("LEGACY_XML_ISIN_NOT_REPORTED")
     if any(list(n) or (n.text or "").strip()!=member.isin for n in isin_nodes):
         raise EvidenceError("LEGACY_XML_IDENTITY")
     if len({n.get("contextRef") for n in isin_nodes})!=len(isin_nodes):
@@ -200,7 +211,7 @@ def extract_quarter(body, member, *, period_end, scope, disseminated_at, now):
         raise EvidenceError("LEGACY_XML_AMOUNT")
     return revenue,profit
 
-def verify_legacy_quarter(member,evidence,*,period_end,discovery,download=download_xml,clock=lambda:datetime.now(timezone.utc),audit=None):
+def verify_legacy_quarter(member,evidence,*,period_end,discovery,download=download_xml,clock=lambda:datetime.now(timezone.utc),audit=None,exchange_listing=None):
     if (not isinstance(discovery,dict) or discovery.get("status")!="LEGACY_REFERENCES_DISCOVERED_ONLY"
             or (discovery.get("symbol"),discovery.get("isin"),discovery.get("period"),discovery.get("scope"),discovery.get("publication_status"))
             !=(member.symbol,member.isin,period_end.isoformat(),evidence.scope,"WITHHELD")):
@@ -213,9 +224,29 @@ def verify_legacy_quarter(member,evidence,*,period_end,discovery,download=downlo
     if len(periods)!=1 or evidence.symbol!=member.symbol or not 0<=(clock()-evidence.retrieved_at).total_seconds()<=86400:
         raise EvidenceError("LEGACY_XML_SECONDARY_INVALID")
     body=download(url)
+    identity_basis="XML_ISIN_FACT"
+    metadata_digest=None
+    args=dict(period_end=period_end,scope=evidence.scope,
+              disseminated_at=datetime.fromisoformat(refs[0]["disseminated_at"]),now=clock())
     try:
-        revenue,profit=extract_quarter(body,member,period_end=period_end,scope=evidence.scope,
-            disseminated_at=datetime.fromisoformat(refs[0]["disseminated_at"]),now=clock())
+        try:
+            revenue,profit=extract_quarter(body,member,**args)
+        except EvidenceError as exc:
+            if str(exc)!="LEGACY_XML_ISIN_NOT_REPORTED" or not callable(exchange_listing):
+                raise
+            # An explicit shadow adapter must retrieve the original exchange
+            # listing AGAIN. The exact document, timestamp, symbol, ISIN,
+            # period and reporting basis must all reconcile. No aliasing.
+            from msk_ai_builder_discovery import parse_legacy_listing, LEGACY_ENDPOINT
+            raw_listing=exchange_listing(member.symbol)
+            checked=parse_legacy_listing(raw_listing,member=member,period_end=period_end,
+                                         scope=evidence.scope,now=clock())
+            if checked!=discovery:
+                raise EvidenceError("LEGACY_XML_EXCHANGE_REFERENCE_CHANGED")
+            metadata_digest=sha256(json.dumps(raw_listing,sort_keys=True,separators=(",",":"),
+                                              ensure_ascii=True).encode()).hexdigest()
+            revenue,profit=_extract_quarter(body,member,**args,exchange_identity_bound=True)
+            identity_basis="EXACT_NSE_METADATA_DOCUMENT_LINK"
     except EvidenceError:
         if audit is not None:
             audit(schema_diagnostic(body,member,period_end=period_end))
@@ -228,4 +259,6 @@ def verify_legacy_quarter(member,evidence,*,period_end,discovery,download=downlo
             "filing_url":url,"issuer_revenue_cr":str(revenue),"issuer_profit_cr":str(profit),
             "secondary_revenue_cr":str(expected.revenue_cr),"secondary_profit_cr":str(expected.profit_cr),
             "source_format":"legacy_indas_xml_OneD","publication_status":"WITHHELD",
+            "identity_basis":identity_basis,"exchange_listing_sha256":metadata_digest,
+            "exchange_listing_source":LEGACY_ENDPOINT if metadata_digest else None,
             "limitation":"Legacy quarterly numeric reconciliation only; not full financial or release approval."}
