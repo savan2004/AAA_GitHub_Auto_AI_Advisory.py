@@ -15,6 +15,7 @@ from scripts.msk_central_500_evidence import fetch
 from msk_central_missing_v4 import build_recovery_bank, write_recovery_bank
 from msk_central_evidence_v4 import parse_ai_leads
 from msk_central_data_v4 import normalize_symbol
+from msk_central_autorecovery_v4 import classify
 import re
 
 HOSTS = (
@@ -76,8 +77,14 @@ def recovery_scope(report):
                      row.get("batch_status") != "observed" or
                      row.get("latest_raw_ohlcv_match") is not True)
     attempted = [s for s in missing if rows[s].get("batch_status") == "observed" or rows[s].get("batch_error")]
-    priority = attempted[:5]
-    return {"missing_daily_symbols": missing, "ai_priority_symbols": priority,
+    other = [s for s, row in sorted(rows.items()) if s not in missing and row.get("batch_status") == "observed"
+             and (row.get("corporate_action_suspected") is True or row.get("financial_status") != "fresh_secondary_candidate"
+                  or row.get("official_quarter_comparison") == "mismatch"
+                  or (row.get("technical_calculated") is not True and row.get("sma200_applicability") != "not_yet_eligible"))]
+    priority = (attempted + other)[:5]
+    return {"missing_daily_symbols": missing, "other_actionable_symbols": other,
+            "remaining_actionable_symbols": [s for s in attempted + other if s not in priority],
+            "ai_priority_symbols": priority,
             "remaining_daily_symbols": [s for s in missing if s not in priority], "publish_allowed": False}
 
 
@@ -93,7 +100,7 @@ def discover_priority(report, *, discover=None, free_confirmed=False):
             leads = parse_ai_leads(discover(symbol, row["isin"], report["session"]))
         except Exception:
             leads = ()
-        outcomes[symbol] = {"source_urls": list(leads), "verified": False}
+        outcomes[symbol] = {"source_urls": list(leads), "reasons": list(classify(row)), "verified": False}
     return scope | {"status": "source_discovery_only", "leads": outcomes}
 
 
