@@ -5,6 +5,8 @@ on:
     paths:
       - 'msk_central_*_v4.py'
       - 'market_data.py'
+      - 'msk_ai_builder_automatic.py'
+      - 'tests/test_msk_builder_central_adapter.py'
       - 'tests/test_msk_doctor_central_adapter.py'
       - 'tests/test_msk_central_*_v4.py'
       - 'scripts/msk_central_500_evidence.py'
@@ -77,3 +79,18 @@ jobs:
         run: python -m pip install numpy==1.26.4 pandas==2.2.2
       - name: Test actual Doctor market-data boundary
         run: python -m unittest discover -s tests -p 'test_msk_doctor_central_adapter.py' -v
+
+  builder-consumer-integration:
+    if: github.event.pull_request.number == 300
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install existing report dependencies
+        run: python -m pip install 'reportlab==4.2.5' 'pypdf>=5,<7'
+      - name: Test actual Builder approval and PDF boundary
+        run: python -m unittest discover -s tests -p 'test_msk_builder_central_adapter.py' -v
