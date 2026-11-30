@@ -31,7 +31,7 @@ Five sessions do not support EMA20/EMA50, RSI14, ATR, reliable trendlines or sup
 
 - Official DIPAM/NSE web content was checked, but original source bytes were not downloaded or SHA-256 hashed.
 - The 20 November DIPAM item is available as an indexed official result; direct PDF open returned 404.
-- The 27 November NSE values were present in the official page's indexed result; the live page itself returned dynamic placeholders.
+- The 27 November NSE values were present in the official page's indexed result (turn502788search0); the opened live page itself returned dynamic placeholders.
 - AiAutoUpdate has no fresh approved handoff. Its latest snapshot is 29 October and is dry-run / not publishable.
 - Independent reviewer receipt is missing.
 - The raw Design 3 ZIP and original logo asset are inaccessible; this page is not certified as a visual match to the locked reference.
