@@ -1,0 +1,24 @@
+name: MSK Phase 3 Engineering Intelligence QA
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'engineering/**'
+      - '.github/workflows/msk-phase3-intelligence.yml'
+permissions:
+  contents: read
+jobs:
+  offline-engineering:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify offline engineering contracts without model keys
+        run: python -m unittest discover -s engineering -p 'test_*.py' -v
