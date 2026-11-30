@@ -49,6 +49,40 @@ def download_xml(url):
     except (requests.RequestException,ValueError,TypeError) as exc:
         raise EvidenceError("LEGACY_XML_UNAVAILABLE") from exc
 
+def schema_diagnostic(body, member, *, period_end):
+    """Inspect original public XML schema without copying financial values.
+
+    A diagnostic is never evidence approval. Limit bytes, reject DTDs, retain
+    only bounded tag/context metadata and exact identity presence flags.
+    """
+    result = {"status": "LEGACY_SCHEMA_UNAVAILABLE", "publication_status": "WITHHELD"}
+    if (not isinstance(body, bytes) or not 0 < len(body) <= MAX_BYTES or
+            b"\x00" in body or b"<!DOCTYPE" in body.upper() or b"<!ENTITY" in body.upper()):
+        return result
+    try:
+        root = ET.fromstring(body)
+        if root.tag != "{" + XBRLI + "}xbrl":
+            return result
+        facts = [n for n in root if n.get("contextRef") is not None]
+        def local(node):
+            return node.tag.rsplit("}", 1)[-1]
+        def names(nodes):
+            return sorted({local(n)[:100] for n in nodes})[:40]
+        identity = [n for n in facts if re.search(r"isin|symbol|scrip|companyname|cin|lei|identifier", local(n), re.I)]
+        exact_isin = [n for n in identity if not list(n) and (n.text or "").strip() == member.isin]
+        exact_symbol = [n for n in identity if not list(n) and (n.text or "").strip() == member.symbol]
+        contexts = root.findall("{" + XBRLI + "}context")
+        result.update(status="LEGACY_SCHEMA_OBSERVED_ONLY", document_sha256=sha256(body).hexdigest(),
+                      period=period_end.isoformat(), identity_fact_names=names(identity),
+                      exact_isin_fact_names=names(exact_isin), exact_symbol_fact_names=names(exact_symbol),
+                      context_ids=sorted({n.get("id","")[:80] for n in contexts})[:40],
+                      namespaces=sorted({n.tag[1:].split("}",1)[0][:180] for n in facts if n.tag.startswith("{")})[:12],
+                      revenue_profit_fact_names=names(n for n in facts if re.search(r"revenue|profit|interest|income",local(n),re.I)))
+    except (ET.ParseError, ValueError, TypeError, AttributeError):
+        pass
+    return result
+
+
 def extract_quarter(body, member, *, period_end, scope, disseminated_at, now):
     if not isinstance(body,bytes) or not 0<len(body)<=MAX_BYTES or b"\x00" in body:
         raise EvidenceError("LEGACY_XML_SIZE_OR_ENCODING")
@@ -120,11 +154,12 @@ def extract_quarter(body, member, *, period_end, scope, disseminated_at, now):
         if any(el.tag.split("}")[-1] in ("segment","scenario","explicitMember","typedMember") for el in context.iter()):
             return None
         return scheme,key
-    if not any(n.get("contextRef")=="OneD" for n in isin_nodes):
+    external_isin_nodes = [n for n in isin_nodes if n.get("contextRef") != "OneD"]
+    if external_isin_nodes:
         expected_entity=entity_key(ctx)
         if expected_entity is None:
             raise EvidenceError("LEGACY_XML_ISIN_CONTEXT_UNVERIFIED")
-        for node in isin_nodes:
+        for node in external_isin_nodes:
             linked=[c for c in root.findall(x("context")) if c.get("id")==node.get("contextRef")]
             if len(linked)!=1 or entity_key(linked[0])!=expected_entity:
                 raise EvidenceError("LEGACY_XML_ISIN_CONTEXT_UNVERIFIED")
@@ -165,7 +200,7 @@ def extract_quarter(body, member, *, period_end, scope, disseminated_at, now):
         raise EvidenceError("LEGACY_XML_AMOUNT")
     return revenue,profit
 
-def verify_legacy_quarter(member,evidence,*,period_end,discovery,download=download_xml,clock=lambda:datetime.now(timezone.utc)):
+def verify_legacy_quarter(member,evidence,*,period_end,discovery,download=download_xml,clock=lambda:datetime.now(timezone.utc),audit=None):
     if (not isinstance(discovery,dict) or discovery.get("status")!="LEGACY_REFERENCES_DISCOVERED_ONLY"
             or (discovery.get("symbol"),discovery.get("isin"),discovery.get("period"),discovery.get("scope"),discovery.get("publication_status"))
             !=(member.symbol,member.isin,period_end.isoformat(),evidence.scope,"WITHHELD")):
@@ -178,8 +213,13 @@ def verify_legacy_quarter(member,evidence,*,period_end,discovery,download=downlo
     if len(periods)!=1 or evidence.symbol!=member.symbol or not 0<=(clock()-evidence.retrieved_at).total_seconds()<=86400:
         raise EvidenceError("LEGACY_XML_SECONDARY_INVALID")
     body=download(url)
-    revenue,profit=extract_quarter(body,member,period_end=period_end,scope=evidence.scope,
-        disseminated_at=datetime.fromisoformat(refs[0]["disseminated_at"]),now=clock())
+    try:
+        revenue,profit=extract_quarter(body,member,period_end=period_end,scope=evidence.scope,
+            disseminated_at=datetime.fromisoformat(refs[0]["disseminated_at"]),now=clock())
+    except EvidenceError:
+        if audit is not None:
+            audit(schema_diagnostic(body,member,period_end=period_end))
+        raise
     expected=periods[0]
     if abs(revenue-Decimal(str(expected.revenue_cr)))>Decimal("0.51") or abs(profit-Decimal(str(expected.profit_cr)))>Decimal("0.51"):
         raise EvidenceError("LEGACY_XML_VALUE_MISMATCH")
