@@ -357,10 +357,14 @@ def preliminary_rank(frame, session):
 
 
 def individual_chart_history(symbol, session, *, fetch, alternate=None, official=None,
-                             recovery=None):
+                             recovery=None, central_gate=None):
     """Fetch just this ticker, never return a preliminary or stale history."""
     if not re.fullmatch(r"[A-Z0-9&._-]{1,25}\.NS", symbol):
         return None
+    if central_gate is not None:
+        from msk_central_chart_adapter_v4 import SmartChartCentralGate
+        if not isinstance(central_gate, SmartChartCentralGate):
+            raise ValueError("explicit central chart gate required")
     if recovery is None:
         recovery = ArchiveRecovery([symbol], session)
     for label, provider in (("Yahoo individual", fetch), ("Yahoo chart hosts", alternate),
@@ -379,6 +383,8 @@ def individual_chart_history(symbol, session, *, fetch, alternate=None, official
                 if complete is not None:
                     source = label + " + NSE final archive"
             if complete is not None:
+                if central_gate is not None and not central_gate.matches(symbol,complete,session=session):
+                    continue
                 complete.attrs["history_source"] = source
                 return complete
         except Exception as exc:
