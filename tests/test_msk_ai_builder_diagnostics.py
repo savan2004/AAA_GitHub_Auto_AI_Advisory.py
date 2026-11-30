@@ -46,6 +46,8 @@ class ResearchFailureDiagnostics(unittest.TestCase):
         report=audit_quarter_history([company],[latest],verify=call,clock=lambda:0)
         self.assertEqual((report["matched"],report["requested"],report["attempted"]),(7,8,8))
         self.assertEqual(report["companies_complete"],0)
+        self.assertEqual(report["recovery_queue"]["pending_count"],1)
+        self.assertEqual(report["recovery_queue"]["groups"],{"OFFICIAL_SOURCE_DISCOVERY":1})
         self.assertEqual(call.call_count,7)
         self.assertNotIn(snap.quarterly[-1].end,[c.kwargs["period_end"] for c in call.call_args_list])
         self.assertEqual(report["publication_status"],"WITHHELD")
@@ -69,6 +71,53 @@ class ResearchFailureDiagnostics(unittest.TestCase):
                          "NOT_ATTEMPTED")
         with self.assertRaises(EvidenceError):
             audit_quarter_history([company],[dict(latest,isin="WRONG")],verify=call)
+
+
+    def test_history_recovery_batch_retries_only_transient_failures(self):
+        from types import SimpleNamespace
+        from collections import Counter
+        from msk_ai_builder_diagnostics import audit_quarter_history
+        snap,listing,download=self.inputs()
+        latest=diagnose_quarter(MEMBER,snap,listing=listing,download=download,clock=lambda:NOW)
+        company=SimpleNamespace(member=MEMBER,evidence=snap)
+        transient=snap.quarterly[-2].end
+        mismatch=snap.quarterly[-3].end
+        attempts=Counter()
+        def verify(member,evidence,*,period_end):
+            attempts[period_end]+=1
+            if period_end==transient and attempts[period_end]==1:
+                raise EvidenceError("FILING_METADATA_HTTP_503")
+            if period_end==mismatch:
+                raise EvidenceError("QUARTER_CHECK_VALUE_MISMATCH")
+            return dict(latest,period=period_end.isoformat(),status="HISTORICAL_QUARTER_MATCHED_ONLY")
+        report=audit_quarter_history([company],[latest],verify=verify,clock=lambda:0)
+        self.assertEqual(report["matched"],7)
+        self.assertEqual(attempts[transient],2)
+        self.assertEqual(attempts[mismatch],1)
+        self.assertEqual(attempts[snap.quarterly[-1].end],0)
+        self.assertEqual(report["recovery_queue"]["groups"],{"FINANCIAL_RECONCILIATION":1})
+        self.assertEqual(report["companies"][0]["periods"][transient.isoformat()]["recovery_retry"]["result"],"MATCHED")
+        self.assertFalse(report["recovery_queue"]["production_ready"])
+        self.assertEqual(report["publication_status"],"WITHHELD")
+
+    def test_history_recovery_retry_budget_and_security_contracts(self):
+        from types import SimpleNamespace
+        from msk_ai_builder_diagnostics import audit_quarter_history,history_recovery_route
+        snap,listing,download=self.inputs()
+        latest=diagnose_quarter(MEMBER,snap,listing=listing,download=download,clock=lambda:NOW)
+        company=SimpleNamespace(member=MEMBER,evidence=snap)
+        call=Mock(side_effect=EvidenceError("FILING_METADATA_HTTP_503"))
+        report=audit_quarter_history([company],[latest],verify=call,clock=lambda:0,retry_limit=2)
+        self.assertEqual(call.call_count,9)
+        self.assertEqual(report["matched"],1)
+        self.assertEqual(report["recovery_queue"]["pending_count"],7)
+        self.assertEqual(sum(q["retry_attempted"] for q in report["recovery_queue"]["items"]),2)
+        self.assertEqual(history_recovery_route("LEGACY_METADATA_IDENTITY"),"SECURITY_IDENTITY_REVIEW")
+        self.assertEqual(history_recovery_route("FILING_METADATA_HTTP_429"),"OFFICIAL_SOURCE_DISCOVERY")
+        self.assertEqual(history_recovery_route("FILING_PERIOD_UNSUPPORTED"),"REPORTING_PERIOD_SCOPE_REVIEW")
+        self.assertEqual(history_recovery_route("LEGACY_XML_VALUE_MISMATCH"),"FINANCIAL_RECONCILIATION")
+        with self.assertRaises(EvidenceError):
+            audit_quarter_history([company],[latest],verify=call,retry_limit=11)
 
     def inputs(self):
         return QuarterCheckTests().setup_inputs()
