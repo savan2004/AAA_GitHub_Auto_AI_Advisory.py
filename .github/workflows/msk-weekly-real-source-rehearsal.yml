@@ -159,9 +159,21 @@ jobs:
           # historical periods per company without approving or writing production.
           from msk_ai_builder_discovery import discover_legacy_quarter
           from msk_ai_builder_legacy_xml import verify_legacy_quarter
+          legacy_audit = {}
+          def record_legacy(symbol,period,kind,value):
+              key = symbol + "/" + period.isoformat()
+              legacy_audit.setdefault(key,{})[kind] = value
+              persist(legacy_source_diagnostics=legacy_audit)
+              print("LEGACY_SOURCE_DIAGNOSTIC",key,kind,json.dumps(value,sort_keys=True))
+          def discover_with_audit(member,evidence,*,period_end):
+              return discover_legacy_quarter(member,evidence,period_end=period_end,
+                  audit=lambda value:record_legacy(member.symbol,period_end,"metadata",value))
+          def verify_with_audit(member,evidence,*,period_end,discovery):
+              return verify_legacy_quarter(member,evidence,period_end=period_end,discovery=discovery,
+                  audit=lambda value:record_legacy(member.symbol,period_end,"xml_schema",value))
           history = audit_quarter_history(staged_companies, primary_checks,
               deadline_seconds=420, checkpoint=lambda result:persist(quarter_history=result),
-              legacy_discover=discover_legacy_quarter,legacy_verify=verify_legacy_quarter)
+              legacy_discover=discover_with_audit,legacy_verify=verify_with_audit)
           for row in history["companies"]:
               for period,obs in row["periods"].items():
                   if "legacy_discovery" in obs:
