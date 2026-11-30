@@ -11,6 +11,7 @@ on:
       - 'scripts/msk_central_250_pilot.py'
       - 'scripts/msk_central_500_pilot.py'
       - 'scripts/msk_central_750_pilot.py'
+      - 'scripts/msk_central_consumer_probe.py'
       - '.github/workflows/msk-central-v4-shadow.yml'
 permissions:
   contents: read
@@ -49,3 +50,13 @@ jobs:
             msk_750_pilot_report.json
           if-no-files-found: warn
           retention-days: 7
+
+  public-consumer-shadow:
+    if: github.event.pull_request.number == 300
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify real official INFY archive through all seven consumer contracts
+        run: python3 -m scripts.msk_central_consumer_probe --session 2026-11-27
