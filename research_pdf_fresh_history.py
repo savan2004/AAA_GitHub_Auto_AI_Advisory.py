@@ -107,11 +107,18 @@ def _alternate_history(symbol, expected_session, minimum):
     return _recover_official_day(symbol, annual, expected_session, minimum)
 
 
-def verified_pdf_history(symbol, base_fetch, expected_session, alternate_fetch=None):
+def verified_pdf_history(symbol, base_fetch, expected_session, alternate_fetch=None, *, central_gate=None):
     """Latest confirmed full-year issuer OHLCV; recover only if base is stale."""
     # Keep the existing publisher's full-year minimum. Other research reports
     # previously accepted 60 sessions; do not silently increase their minimum.
     minimum = 200 if symbol in ("SBIN", "DLF") else 60
+    if central_gate is not None:
+        from msk_central_research_adapter_v4 import ResearchCentralGate
+        if not isinstance(central_gate, ResearchCentralGate):
+            raise ValueError("explicit central research gate required")
+    def accepted(frame):
+        return frame is not None and (central_gate is None or central_gate.matches(
+            symbol, frame, expected_session=expected_session))
     # Only the explicitly configured scheduled public-report worker uses disk
     # snapshots. Interactive and private calls preserve their existing path.
     import os
@@ -120,7 +127,11 @@ def verified_pdf_history(symbol, base_fetch, expected_session, alternate_fetch=N
         from msk_public_incremental_history import refresh_public_history
         incremental = refresh_public_history(symbol, expected_session, snapshot)
         if incremental is not None:
-            return incremental
+            if central_gate is None:
+                return incremental
+            incremental = normalize_real_history(incremental, expected_session, minimum=minimum)
+            if accepted(incremental):
+                return incremental
     try:
         original = base_fetch(symbol, "1y")
         verified = normalize_real_history(original, expected_session, minimum=minimum)
@@ -128,7 +139,7 @@ def verified_pdf_history(symbol, base_fetch, expected_session, alternate_fetch=N
         LOG.warning("MSK_PDF_PRIMARY_FAILED symbol=%s type=%s",
                     symbol, type(exc).__name__)
         verified = None
-    if verified is not None:
+    if accepted(verified):
         return verified
     LOG.warning("MSK_PDF_STALE_PRIMARY symbol=%s required=%s", symbol, expected_session)
 
@@ -143,7 +154,7 @@ def verified_pdf_history(symbol, base_fetch, expected_session, alternate_fetch=N
         LOG.warning("MSK_PDF_FRESH_ALT_FAILED symbol=%s type=%s",
                     symbol, type(exc).__name__)
         verified = None
-    if verified is None:
+    if not accepted(verified):
         raise ValueError(
             "Research report withheld: historical price session stale or "
             "unverified; no sufficient completed-session NSE OHLCV "
