@@ -21,6 +21,7 @@ from msk_chart_release import REQUIRED, validated_daily_history
 UA = {"User-Agent": "Mozilla/5.0", "Accept": "*/*"}
 ARCHIVE = "https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{day}_F_0000.csv.zip"
 ARCHIVE_MIRROR = ARCHIVE.replace("nsearchives.nseindia.com", "nsearchives.nseindia.in")
+ARCHIVE_OFFICIAL_ALTERNATE = ARCHIVE.replace("nsearchives.nseindia.com", "archives.nseindia.com")
 FULL_CASH_REPORT = "https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{day}.csv"
 _UDIFF_FIELDS = ("TCKRSYMB", "SCTYSRS", "TRADDT", "OPNPRIC", "HGHPRIC",
                  "LWPRIC", "CLSPRIC", "TTLTRADGVOL", "PRVSCLSGPRIC")
@@ -98,6 +99,7 @@ def final_archive_rows(day, wanted, *, get=None):
     sources = (
         (ARCHIVE.format(day=day.strftime("%Y%m%d")), "udiff", MAX_ZIP),
         (ARCHIVE_MIRROR.format(day=day.strftime("%Y%m%d")), "udiff-mirror", MAX_ZIP),
+        (ARCHIVE_OFFICIAL_ALTERNATE.format(day=day.strftime("%Y%m%d")), "udiff-official-alternate", MAX_ZIP),
         (FULL_CASH_REPORT.format(day=day.strftime("%d%m%Y")), "full-cash", MAX_CSV),
     )
     for url, label, limit in sources:
