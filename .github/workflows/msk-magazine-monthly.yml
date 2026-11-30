@@ -182,11 +182,10 @@ jobs:
           cp "$ROOT/release_gate.json" "$GATE_ASSET"
           tar -czf "$ARCHIVE_ASSET" -C "$RUN_ROOT" sources output/$ISSUE
           if gh release view "$TAG" >/dev/null 2>&1; then
-            if gh release download "$TAG" --pattern "ledger.json" --dir "$PREVIOUS"; then
-              cp "$PREVIOUS/ledger.json" "$ASSETS/ledger.json"
-            else
-              printf '{"issue":"%s","runs":[]}\\n' "$ISSUE" > "$ASSETS/ledger.json"
-            fi
+            # Existing release without its ledger is corruption: do not reset history.
+            gh release download "$TAG" --pattern "ledger.json" --dir "$PREVIOUS"
+            test -f "$PREVIOUS/ledger.json"
+            cp "$PREVIOUS/ledger.json" "$ASSETS/ledger.json"
           else
             printf '{"issue":"%s","runs":[]}\\n' "$ISSUE" > "$ASSETS/ledger.json"
           fi
@@ -194,19 +193,25 @@ jobs:
           import hashlib, json, os
           from pathlib import Path
           assets = Path(os.environ["RUN_ROOT"]) / "assets"
+          root = Path(os.environ["RUN_ROOT"]) / "output" / os.environ["ISSUE"]
           pdf = next(assets.glob(f"MSK_{os.environ['ISSUE']}_EDITORIAL_DRAFT_{os.environ['RUN_ID']}.pdf"))
+          manifest = json.loads((root / "run_manifest.json").read_text(encoding="utf-8"))
           ledger_file = assets / "ledger.json"
           ledger = json.loads(ledger_file.read_text(encoding="utf-8"))
           runs = ledger.setdefault("runs", [])
-          runs = [entry for entry in runs if entry.get("run_id") != os.environ["RUN_ID"]]
+          runs = [entry for entry in runs if entry.get("run_id") != os.environ["RUN_ID"]
           runs.append({
               "run_id": os.environ["RUN_ID"], "run_url": os.environ["RUN_URL"],
               "commit_sha": os.environ["RUN_SHA"], "mode": os.environ["MODE"],
               "pdf_asset": pdf.name, "pdf_sha256": hashlib.sha256(pdf.read_bytes()).hexdigest(),
+              "source_date": manifest.get("source_date"),
+              "source_consistency_rows": manifest.get("source_consistency_rows", 0),
+              "source_fetch_failures": manifest.get("source_fetch_failures", []),
+              "status": manifest.get("status"),
               "source_authenticity_verified": False, "publication_allowed": False,
           })
           ledger["runs"] = runs
-          ledger_file.write_text(json.dumps(ledger, indent=2)+"\n", encoding="utf-8")
+          ledger_file.write_text(json.dumps(ledger, indent=2)+"\\n", encoding="utf-8")
           PY
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$PDF_ASSET" "$GATE_ASSET" "$ARCHIVE_ASSET" "$ASSETS/ledger.json" --clobber
