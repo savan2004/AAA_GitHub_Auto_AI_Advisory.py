@@ -5,6 +5,11 @@ on:
     paths:
       - 'msk_central_*_v4.py'
       - 'market_data.py'
+      - 'index_constituents.py'
+      - 'overnight_index_sources.py'
+      - 'stocks_buzz.py'
+      - 'smart_chart_fast_scan.py'
+      - 'tests/test_msk_remaining_central_adapters.py'
       - 'smart_chart_eod_recovery.py'
       - 'tests/test_msk_chart_central_adapter.py'
       - 'research_pdf_fresh_history.py'
@@ -130,3 +135,18 @@ jobs:
         run: python -m pip install numpy==1.26.4 pandas==2.2.2 requests==2.32.3
       - name: Verify Smart Chart central agreement
         run: python -m unittest discover -s tests -p 'test_msk_chart_central_adapter.py' -v
+
+  remaining-consumer-integration:
+    if: github.event.pull_request.number == 300
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install existing data dependencies
+        run: python -m pip install numpy==1.26.4 pandas==2.2.2 requests==2.32.3 yfinance==0.2.61
+      - name: Test remaining public consumer gates
+        run: python -m unittest discover -s tests -p 'test_msk_remaining_central_adapters.py' -v
