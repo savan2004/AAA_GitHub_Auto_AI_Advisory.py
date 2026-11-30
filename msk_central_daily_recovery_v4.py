@@ -10,7 +10,7 @@ import re
 
 from msk_central_consumer_v4 import DailyConsumer, daily_keys
 from msk_central_daily_document_v4 import OfficialDailyDocument
-from msk_central_evidence_v4 import parse_ai_leads, official_url
+from msk_central_evidence_v4 import official_url
 from scripts.msk_central_500_evidence import ARCHIVES
 
 
@@ -28,6 +28,8 @@ class DailyRecovery:
 
     def enqueue(self, symbols, *, session, as_of, revision):
         """Only public admitted symbols, missing fields, no conflict retry."""
+        if type(session) is not date or revision!="daily-shadow:"+session.isoformat():
+            raise ValueError("explicit session recovery revision required")
         reader=DailyConsumer(self.store,identities=self.identities,verify=self.verify,
                              completed_session=self.completed_session)
         results=reader.read("doctor",symbols,session=session,as_of=as_of,revision=revision)
@@ -41,11 +43,12 @@ class DailyRecovery:
                               period=session.isoformat(),publish_allowed=False))
         return self.queue.ingest(dict(project="MSK",session=session.isoformat(),items=items))
 
-    def recover(self, *, session, as_of, revision, discover=None, free_confirmed=False,
-                reserve_ai=None):
+    def recover(self, *, session, as_of, revision):
         if (type(session) is not date or type(as_of) is not date or session>as_of
                 or self.completed_session(session) is not True):
             return "WITHHELD_SESSION"
+        if revision!="daily-shadow:"+session.isoformat():
+            raise ValueError("explicit session recovery revision required")
         task=self.queue.reserve(session.isoformat(),dataset="daily_ohlcv")
         if task is None:
             return "NO_ELIGIBLE_TASK"
@@ -97,14 +100,6 @@ class DailyRecovery:
         status=inspect(allowed)
         if status is not None:
             return status
-        # AI cannot change the fixed URL/date allowlist. This hook is only
-        # useful for future reviewed source discovery; no paid calls.
-        if free_confirmed is True and callable(discover) and callable(reserve_ai):
-            try:
-                if reserve_ai() is True:
-                    status=inspect(parse_ai_leads(discover(dict(task))))
-                    if status is not None:
-                        return status
-            except Exception:
-                pass
+        # All known exact-date archive routes were exhausted. Asking an LLM
+        # to repeat these same URLs would waste quota; keep the gap pending.
         return "PENDING_EVIDENCE"
