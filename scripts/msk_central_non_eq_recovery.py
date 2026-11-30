@@ -1,6 +1,6 @@
 """Public-only exact-series recovery pilot, independent daily match stays separate."""
 from datetime import date
-from hashlib import sha256
+from msk_central_non_eq_roster_v4 import select_non_eq_roster
 from scripts.msk_central_750_pilot import ROSTERS,parse_total
 from scripts.msk_central_500_evidence import ARCHIVES,fetch
 from msk_central_daily_document_v4 import OfficialDailyDocument
@@ -50,21 +50,14 @@ def recover_non_eq(session,observed_on,symbols,*,get=fetch,history=None,alternat
     if history is None:
         from market_data import bulk_history
         history=lambda syms:bulk_history(syms,period="1y",adjusted=False,chunk_size=10,retries=0,max_fallbacks=0,download_timeout=10)
-    identities,series={},{}
-    roster_digest=None
-    for url in ROSTERS:
-        try:
-            raw_roster=get(url,2_000_000)
-            members,kinds,_=parse_total(raw_roster)
-            if all(s in members and kinds[s]!="EQ" for s in symbols):
-                identities={s:members[s] for s in symbols}
-                series={s:kinds[s] for s in symbols}
-                roster_digest=sha256(raw_roster).hexdigest()
-                break
-        except Exception:
-            continue
+    identities,series,roster_digest,roster_url,diagnostics=select_non_eq_roster(
+        symbols,get=get,parse=parse_total,urls=ROSTERS)
+    withheld=sorted(set(symbols)-identities.keys())
+    metadata={"roster_diagnostics":diagnostics,"withheld_symbols":withheld,
+              "roster_source":roster_url,"roster_sha256":roster_digest}
     if not identities:
-        return {"status":"withheld_roster","stocks":{},"production_ready":False}
+        return {"status":"withheld_roster","stocks":{},"production_ready":False,**metadata}
+    symbols=tuple(s for s in symbols if s in identities)
     doc=None
     for template in ARCHIVES:
         url=template.format(day=session.strftime("%Y%m%d"))
@@ -77,7 +70,7 @@ def recover_non_eq(session,observed_on,symbols,*,get=fetch,history=None,alternat
         except Exception:
             continue
     if doc is None:
-        return {"status":"withheld_archive","stocks":{},"production_ready":False}
+        return {"status":"withheld_archive","stocks":{},"production_ready":False,**metadata}
     try:
         histories=history(symbols)
     except Exception:
@@ -119,7 +112,7 @@ def recover_non_eq(session,observed_on,symbols,*,get=fetch,history=None,alternat
                     row["technical_status"]="corporate_action_review"
         rows[symbol]=row
     return {"status":"observed_only","stocks":rows,"production_ready":False,
-            "session":session.isoformat(),"roster_sha256":roster_digest}
+            "session":session.isoformat(),**metadata}
 
 if __name__=="__main__":
     import json
