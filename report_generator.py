@@ -397,7 +397,7 @@ def _require_latest_completed_eod(market: dict, expected_session) -> str:
         raise ValueError("Research report withheld: latest completed NSE EOD session not verified")
     return observed
 
-def collect_inputs(sym: str) -> dict:
+def collect_inputs(sym: str, *, official_reference=None) -> dict:
     from data_engine import get_hist, get_info
     from fundamentals import get_fundamentals
     from market_data import index_history
@@ -408,7 +408,7 @@ def collect_inputs(sym: str) -> dict:
     from research_pdf_fresh_history import verified_pdf_history
     from market_breadth import expected_completed_session
     expected_session = expected_completed_session()
-    df = verified_pdf_history(sym, get_hist, str(expected_session))
+    df = verified_pdf_history(sym, get_hist, str(expected_session), official_reference=official_reference) if official_reference is not None else verified_pdf_history(sym, get_hist, str(expected_session))
     if df is None or df.empty or len(df) < 60:
         raise ValueError(f"Not enough price history for {sym} (need at least 60 sessions).")
     # A complete-looking but year-old chart must never publish current
@@ -527,11 +527,19 @@ def assemble(inp: dict, use_ai: bool = True) -> dict:
         "quarters": render_quarterly_chart((inp.get("stm") or {}).get("quarters"), sym),
         "sh": charts.chart_shareholding(sh, sym) if sh else None,
     }
+    # Internal RAG evidence only. Never replace a score, trade plan or PDF narrative.
+    rag = None
+    if os.getenv("MSK_RESEARCH_RAG_ENABLED", "0") == "1":
+        try:
+            from msk_research_rag import build_research_context
+            rag = build_research_context(sym, statements, allow_ai=use_ai)
+        except Exception:
+            logger.warning("Research evidence retrieval unavailable")
     price_session = df.index[-1].strftime("%d-%b-%Y") if hasattr(df.index[-1], "strftime") else "undated"
     return dict(sym=sym, name=name, sector=strip_emoji(inp.get("sector") or ""), t=t, rk=rk, fv=fv, sc=sc, reasoning=reasoning,
                 plan=plan, flags=fl, nar=nar, ai_note=ai_note, buzz=buzz, ch=ch, sh=sh,
                 stm=inp.get("stm"), peers=peers, consensus=inp.get("consensus"),
-                filing_evidence=filing_evidence, annual_evidence=annual_evidence,
+                filing_evidence=filing_evidence, annual_evidence=annual_evidence, research_rag=rag,
                 news=inp.get("news") or [], fund=fund, price_session=price_session,
                 generated=datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%d-%b-%Y %H:%M IST"))
 
@@ -1268,7 +1276,7 @@ def build_pdf(R: dict, output_path: str, *, compact=False) -> str:
 # ══════════════════════════════════════════════════════════════════════════
 # Public entrypoint (signature unchanged)
 # ══════════════════════════════════════════════════════════════════════════
-def generate_stock_report_pdf(symbol: str, *, evidence_out=None, archive_cloud=True) -> Tuple[bool, str, Optional[str]]:
+def generate_stock_report_pdf(symbol: str, *, evidence_out=None, archive_cloud=True, official_reference=None) -> Tuple[bool, str, Optional[str]]:
     sym = str(symbol).upper().replace(".NS", "").replace(".BO", "").strip()
     if not re.fullmatch(r"[A-Z0-9&._-]{1,30}", sym):
         return False, "Invalid research symbol.", None
@@ -1280,7 +1288,7 @@ def generate_stock_report_pdf(symbol: str, *, evidence_out=None, archive_cloud=T
     stage = "collect_inputs"
     reason = "INPUTS_UNVERIFIED"
     try:
-        inputs = collect_inputs(sym)
+        inputs = collect_inputs(sym, official_reference=official_reference) if official_reference is not None else collect_inputs(sym)
         stage = "assemble"
         reason = "ASSEMBLY_FAILED"
         R = assemble(inputs)
