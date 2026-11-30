@@ -40,7 +40,9 @@
       "title": "Nifty 50 Technical Outlook",
       "layout": "line-benchmark",
       "status": "WEB_SOURCE_DRAFT_NOT_ASSEMBLY_READY",
-      "artifact": "drafts/2026-11-30/page05_nifty/MSK_2026-11_Page05_Nifty_Technical_Draft_20261130.pdf"
+      "artifact": null,
+      "conversation_attachment": "MSK_2026-11_Page05_Nifty_Technical_Draft_20261130.pdf",
+      "pdf_committed_to_repo": false
     },
     {
       "page": 6,
@@ -161,7 +163,8 @@
     "page05_source_manifest_sha256": "df54401f54439fe33ebfd13e5f035e06b3601032886741d21e0c5a11241669c1",
     "page05_source_bytes_sha256": null,
     "page05_assembly_allowed": false,
-    "page05_independent_review": false
+    "page05_independent_review": false,
+    "page05_pdf_committed_to_repo": false
   },
   "gates": {
     "approved_handoff": false,
