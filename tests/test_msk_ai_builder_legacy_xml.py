@@ -187,3 +187,33 @@ class LegacyXMLTests(unittest.TestCase):
         self.assertEqual(seen[0]["issuer_revenue_cr"],"1235")
         self.assertEqual(seen[0]["secondary_revenue_cr"],"999")
         self.assertEqual(seen[0]["publication_status"],"WITHHELD")
+
+
+    def test_nbfc_exact_listing_and_same_strict_numeric_contract(self):
+        from msk_ai_builder_discovery import parse_legacy_listing
+        url=URL.replace("INDAS_","NBFC_INDAS_")
+        row=dict(symbol=MEMBER.symbol,isin=MEMBER.isin,fromDate="01-Oct-2024",
+                 toDate="31-Dec-2024",consolidated="Consolidated",period="Quarterly",
+                 cumulative="Non-cumulative",broadCastDate="01-Feb-2025 12:12:12",
+                 exchdisstime="01-Feb-2025 12:12:13",xbrl=url)
+        evidence=SimpleNamespace(symbol=MEMBER.symbol,scope="consolidated",retrieved_at=NOW,
+                  quarterly=[SimpleNamespace(end=DAY,revenue_cr=1235,profit_cr=-23),
+                             SimpleNamespace(end=date(2026,9,30),revenue_cr=1,profit_cr=1)])
+        discovery=parse_legacy_listing([row],member=MEMBER,period_end=DAY,
+                                       scope=evidence.scope,now=NOW)
+        def check(body,payload):
+            return verify_legacy_quarter(MEMBER,evidence,period_end=DAY,
+                discovery=discovery,clock=lambda:NOW,exchange_listing=lambda _:payload,
+                diagnostic_download=lambda _:body)
+        body=fixture().replace(b'<fin:ISIN contextRef="OneD">INE000000001</fin:ISIN>',b"")
+        result=check(body,[row])
+        self.assertEqual(result["source_format"],"legacy_nbfc_indas_xml_OneD")
+        self.assertEqual(result["identity_basis"],"EXACT_NSE_METADATA_DOCUMENT_LINK")
+        self.assertEqual(result["publication_status"],"WITHHELD")
+        for bad in (body.replace(b"Consolidated",b"Standalone"),
+                    body.replace(b"12350000000",b"99950000000"),
+                    body.replace(b"iso4217:INR",b"iso4217:USD")):
+            with self.assertRaises(EvidenceError):
+                check(bad,[row])
+        with self.assertRaises(EvidenceError):
+            check(body,[dict(row,isin="INE999999999")])
