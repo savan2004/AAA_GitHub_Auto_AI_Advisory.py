@@ -18,7 +18,7 @@ BATCH = 10
 
 def plan_batches(symbols, roster, *, target=TARGET, preserve_order=False):
     members = tuple(symbols)
-    if target not in (100, 250, 500) or len(members) != target or len(set(members)) != target:
+    if target not in (100, 250, 500, 750) or len(members) != target or len(set(members)) != target:
         raise ValueError("exact unique official stage membership required")
     if any(s not in roster for s in members):
         raise ValueError("Nifty 100 identity not present in Nifty 500 roster")
@@ -61,7 +61,7 @@ def summarize(rows, *, completed, target=TARGET):
 
 def daily_shadow_coverage(rows, *, completed, target=TARGET):
     """Only corroborated latest raw OHLCV; never a full-data or release gate."""
-    if target not in (100, 250, 500):
+    if target not in (100, 250, 500, 750):
         raise ValueError("unsupported shadow stage")
     minimum = (98 * target + 99) // 100
     matched = sum(row.get("batch_status") == "observed" and
@@ -74,8 +74,9 @@ def daily_shadow_coverage(rows, *, completed, target=TARGET):
             "production_ready": False}
 
 
-def run(session, *, checkpoint=None, target=TARGET, membership_loader=None):
-    if target not in (100, 250, 500) or (target != 100 and membership_loader is None):
+def run(session, *, checkpoint=None, target=TARGET, membership_loader=None,
+        roster_urls=None, roster_parser=None):
+    if target not in (100, 250, 500, 750) or (target != 100 and membership_loader is None):
         raise ValueError("explicit official membership required")
     from scripts.msk_central_500_evidence import ROSTERS, fetch, _roster_details
     from scripts.msk_central_10_pilot import run as run_batch
@@ -98,10 +99,10 @@ def run(session, *, checkpoint=None, target=TARGET, membership_loader=None):
             identities, source = membership_loader()
             symbols = tuple(identities)
         roster = {}
-        for url in ROSTERS:
+        for url in (roster_urls or ROSTERS):
             try:
                 raw = fetch(url,2_000_000)
-                roster, series, _ = _roster_details(raw)
+                roster, series, _ = (roster_parser or _roster_details)(raw)
                 if identities is not None and any(roster.get(s) != i for s,i in identities.items()):
                     raise ValueError("component identity mismatch")
                 batches = plan_batches(symbols,roster,target=target,preserve_order=target>100)
@@ -137,7 +138,8 @@ def run(session, *, checkpoint=None, target=TARGET, membership_loader=None):
     for i,batch in enumerate(batches,1):
         try:
             part = run_batch(session,symbols=batch,fetch_roster=cached_roster,
-                             fetch_archive=shared_archive)
+                             fetch_archive=shared_archive, roster_urls=roster_urls,
+                             roster_parser=roster_parser)
             for sym,row in part.get("stocks",{}).items():
                 if sym in batch and row.get("isin")==roster[sym]:
                     report["stocks"][sym].update(row,batch_status="observed")
@@ -149,7 +151,7 @@ def run(session, *, checkpoint=None, target=TARGET, membership_loader=None):
         print(f"MSK_{target}_BATCH "+json.dumps({"batch":i,"completed":report["completed"],
                "counts":report["counts"],"status":report["status"]},sort_keys=True),flush=True)
         if checkpoint: checkpoint(report)
-        if (target >= 250 and i == 10) or (target == 500 and i == 25):
+        if (target >= 250 and i == 10) or (target >= 500 and i == 25) or (target == 750 and i == 50):
             size = i * BATCH
             first = {s:report["stocks"][s] for s in symbols[:size]}
             gate = daily_shadow_coverage(first,completed=sum(r["batch_status"]=="observed" for r in first.values()),target=size)
@@ -171,7 +173,8 @@ def run(session, *, checkpoint=None, target=TARGET, membership_loader=None):
     if retry:
         try:
             part = run_batch(session,symbols=retry,fetch_roster=cached_roster,
-                             fetch_archive=shared_archive)
+                             fetch_archive=shared_archive, roster_urls=roster_urls,
+                             roster_parser=roster_parser)
             for sym in retry:
                 row = part.get("stocks", {}).get(sym)
                 if row is not None:
