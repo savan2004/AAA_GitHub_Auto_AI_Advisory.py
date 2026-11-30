@@ -288,6 +288,71 @@ def _history_reason(obs):
     return classify_failure(code)["reason_code"]
 
 
+_SOURCE_DISCOVERY_ROUTES = frozenset(("OFFICIAL_SOURCE_DISCOVERY",
+    "SECURITY_IDENTITY_REVIEW","FINANCIAL_RECONCILIATION",
+    "REPORTING_PERIOD_SCOPE_REVIEW","PARSER_CONTRACT_REVIEW"))
+
+def _safe_history_source_url(value, member, *, issuer=False):
+    """Recheck every adapter result, including injected or AI adapters."""
+    if (not isinstance(value,str) or len(value)>512
+            or not re.fullmatch(r"https://[A-Za-z0-9./_-]+",value)):
+        return False
+    u=urlsplit(value)
+    if ".." in u.path or u.query or u.fragment:
+        return False
+    if issuer:
+        archive=_ISSUER_ARCHIVES.get((member.symbol,member.isin))
+        return bool(archive and u.netloc==urlsplit(archive).netloc
+            and u.path.startswith("/docs/default-source/") and u.path.lower().endswith(".pdf"))
+    if u.netloc in ("www.bseindia.com","bseindia.com"):
+        return (u.path.startswith("/xml-data/corpfiling/AttachLive/") and u.path.lower().endswith(".pdf")
+                or u.path.startswith("/XBRLFILES/") and u.path.lower().endswith(".xml"))
+    return (u.netloc in ("nsearchives.nseindia.com","nsearchives.nseindia.in","archives.nseindia.com")
+            and u.path.startswith("/corporate/") and u.path.lower().endswith((".pdf",".xml",".html")))
+
+
+def discover_history_sources(member, period, scope, *, environ=None, issuer_discover=None, ai_discover=None):
+    """Discover bounded public source leads; do not fetch or certify a filing.
+
+    Only the reviewed issuer registry and explicitly confirmed free AI may be
+    queried. A URL or AI response never counts as a matched quarter.
+    """
+    env=os.environ if environ is None else environ
+    issuer_discover=issuer_discover or issuer_source_hints
+    ai_discover=ai_discover or ai_source_hints
+    result={"status":"NO_SOURCE_HINTS","urls":[],"verified":False,
+            "publication_status":"WITHHELD","issuer_status":"NO_REVIEWED_ISSUER_ROUTE",
+            "ai_status":"DISABLED"}
+    def collect(raw, *, issuer=False):
+        if not isinstance(raw,dict) or not isinstance(raw.get("urls"),list) or len(raw["urls"])>3:
+            return []
+        return list(dict.fromkeys(u for u in raw["urls"] if _safe_history_source_url(u,member,issuer=issuer)))
+    if (member.symbol,member.isin) in _ISSUER_ARCHIVES:
+        try:
+            raw=issuer_discover(member,period)
+            result["urls"]=collect(raw,issuer=True)
+            result["issuer_status"]="SOURCE_HINTS_FOUND" if result["urls"] else "NO_SOURCE_HINTS"
+        except Exception:
+            result["issuer_status"]="ISSUER_DISCOVERY_UNAVAILABLE"
+    if not result["urls"] and env.get("MSK_BUILDER_AI_SOURCE_HINTS")=="1":
+        if env.get("MSK_AI_RECOVERY_FREE_CONFIRMED")!="1":
+            result["ai_status"]="FREE_PROVIDER_NOT_CONFIRMED"
+        else:
+            try:
+                # Explicit allowlist: even injected adapters cannot see paid keys.
+                free_env={k:v for k,v in env.items() if k in (
+                    "MSK_BUILDER_AI_SOURCE_HINTS","GROQ_API_KEY","GEMINI_API_KEY",
+                    "GOOGLE_API_KEY","MSK_GROQ_MODEL","MSK_GEMINI_MODEL")}
+                raw=ai_discover(member.symbol,period,scope,environ=free_env)
+                result["urls"]=collect(raw)
+                result["ai_status"]="SOURCE_HINTS_FOUND" if result["urls"] else "NO_SOURCE_HINTS"
+            except Exception:
+                result["ai_status"]="AI_DISCOVERY_UNAVAILABLE"
+    if result["urls"]:
+        result["status"]="UNVERIFIED_SOURCE_HINTS"
+    return result
+
+
 def build_historical_recovery_queue(rows):
     """Deterministic unresolved work bank; never changes a financial observation."""
     pending=[]
@@ -298,7 +363,8 @@ def build_historical_recovery_queue(rows):
             reason=_history_reason(obs)
             route=history_recovery_route(reason)
             retried="recovery_retry" in obs
-            pending.append({"symbol":row["symbol"],"isin":row["isin"],"period":period,
+            pending.append({"source_discovery_eligible":route in _SOURCE_DISCOVERY_ROUTES and "source_recovery" not in obs,
+                "source_recovery":obs.get("source_recovery"),"symbol":row["symbol"],"isin":row["isin"],"period":period,
                 "scope":row["scope"],"reason_code":reason,"route":route,
                 "automatic_retry_eligible":route=="TRANSIENT_RETRY" and not retried,
                 "retry_attempted":retried,"publication_status":"WITHHELD"})
@@ -310,7 +376,8 @@ def build_historical_recovery_queue(rows):
 
 def audit_quarter_history(companies, latest_checks, *, verify=None,
                           deadline_seconds=300, clock=None, checkpoint=None, legacy_discover=None, legacy_verify=None,
-                          retry_limit=6):
+                          retry_limit=6, discovery_limit=6, environ=None,
+                          issuer_discover=None, ai_discover=None):
     """Exercise missing primary periods, newest first across all selected issuers.
 
     Keep the already matched latest quarter; never re-fetch it. Failures and
@@ -326,6 +393,7 @@ def audit_quarter_history(companies, latest_checks, *, verify=None,
     latest_checks=tuple(latest_checks)
     if (not 1<=len(companies)<=20 or not 1<=deadline_seconds<=600
             or type(retry_limit) is not int or not 0<=retry_limit<=10
+            or type(discovery_limit) is not int or not 0<=discovery_limit<=10
             or len({c.member.symbol for c in companies})!=len(companies)):
         raise EvidenceError("HISTORY_AUDIT_INVALID_INPUT")
     latest={x.get("symbol"):x for x in latest_checks if isinstance(x,dict)}
@@ -422,6 +490,20 @@ def audit_quarter_history(companies, latest_checks, *, verify=None,
         trace={"prior_reason":item["reason_code"],"prior_observation":old,"attempts":1,
                "result":"MATCHED" if recovered.get("status") in _HISTORY_MATCHES else _history_reason(recovered)}
         rows[c.member.symbol]["periods"][item["period"]]={**recovered,"recovery_retry":trace}
+        if checkpoint:
+            checkpoint(snapshot())
+    # Discover leads only for unresolved records, after safe retry. No
+    # numerical or identity promotion, and no repeated requests in this pass.
+    for item in [q for q in build_historical_recovery_queue(list(rows.values()))["items"]
+                 if q["source_discovery_eligible"]][:discovery_limit]:
+        if clock()-started>=deadline_seconds:
+            break
+        c=by_symbol[item["symbol"]]
+        period=date.fromisoformat(item["period"])
+        obs=rows[c.member.symbol]["periods"][item["period"]]
+        leads=discover_history_sources(c.member,period,c.evidence.scope,environ=environ,
+                                      issuer_discover=issuer_discover,ai_discover=ai_discover)
+        rows[c.member.symbol]["periods"][item["period"]]={**obs,"source_recovery":leads}
         if checkpoint:
             checkpoint(snapshot())
     return snapshot()

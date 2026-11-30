@@ -119,6 +119,58 @@ class ResearchFailureDiagnostics(unittest.TestCase):
         with self.assertRaises(EvidenceError):
             audit_quarter_history([company],[latest],verify=call,retry_limit=11)
 
+
+    def test_history_source_discovery_is_bounded_and_never_promotes_leads(self):
+        from types import SimpleNamespace
+        from msk_ai_builder_diagnostics import audit_quarter_history
+        snap,listing,download=self.inputs()
+        latest=diagnose_quarter(MEMBER,snap,listing=listing,download=download,clock=lambda:NOW)
+        company=SimpleNamespace(member=MEMBER,evidence=snap)
+        good="https://www.bseindia.com/XBRLFILES/fixture.xml"
+        ai=Mock(return_value={"status":"UNVERIFIED_SOURCE_HINTS","urls":[good,
+            "https://evil.example/fixture.xml","https://www.bseindia.com/XBRLFILES/../private.xml"]})
+        verify=Mock(side_effect=EvidenceError("FILING_METADATA_COVERAGE"))
+        env={"MSK_BUILDER_AI_SOURCE_HINTS":"1","MSK_AI_RECOVERY_FREE_CONFIRMED":"1",
+             "GROQ_API_KEY":"fixture","OPENAI_API_KEY":"never-forward"}
+        report=audit_quarter_history([company],[latest],verify=verify,clock=lambda:0,
+            discovery_limit=2,environ=env,ai_discover=ai)
+        self.assertEqual(ai.call_count,2)
+        self.assertNotIn("OPENAI_API_KEY",ai.call_args.kwargs["environ"])
+        self.assertEqual(report["matched"],1)
+        self.assertEqual(report["recovery_queue"]["pending_count"],7)
+        discovered=[q["source_recovery"] for q in report["recovery_queue"]["items"] if q["source_recovery"]]
+        self.assertEqual(len(discovered),2)
+        self.assertTrue(all(x["urls"]==[good] and not x["verified"] for x in discovered))
+        self.assertEqual(report["publication_status"],"WITHHELD")
+        self.assertEqual(verify.call_count,7)
+
+    def test_history_source_discovery_requires_confirmed_free_provider(self):
+        from msk_ai_builder_diagnostics import discover_history_sources
+        from datetime import date
+        ai=Mock()
+        result=discover_history_sources(MEMBER,date(2024,12,31),"consolidated",
+              environ={"MSK_BUILDER_AI_SOURCE_HINTS":"1"},ai_discover=ai)
+        ai.assert_not_called()
+        self.assertEqual(result["ai_status"],"FREE_PROVIDER_NOT_CONFIRMED")
+        self.assertFalse(result["verified"])
+
+    def test_reviewed_issuer_discovery_precedes_ai_and_rejects_unrelated_urls(self):
+        from datetime import date
+        from msk_ai_builder_primary import IndexMember
+        from msk_ai_builder_diagnostics import discover_history_sources
+        member=IndexMember("MCX","INE745G01043")
+        good="https://www.mcxindia.com/docs/default-source/fixture.pdf"
+        issuer=Mock(return_value={"urls":[good,"https://evil.example/fixture.pdf"]})
+        ai=Mock()
+        result=discover_history_sources(member,date(2026,9,30),"consolidated",
+             environ={"MSK_BUILDER_AI_SOURCE_HINTS":"1","MSK_AI_RECOVERY_FREE_CONFIRMED":"1"},
+             issuer_discover=issuer,ai_discover=ai)
+        issuer.assert_called_once()
+        ai.assert_not_called()
+        self.assertEqual(result["urls"],[good])
+        self.assertEqual(result["publication_status"],"WITHHELD")
+        self.assertFalse(result["verified"])
+
     def inputs(self):
         return QuarterCheckTests().setup_inputs()
 
