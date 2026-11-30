@@ -18,7 +18,7 @@ BATCH = 10
 
 def plan_batches(symbols, roster, *, target=TARGET, preserve_order=False):
     members = tuple(symbols)
-    if target not in (100, 250) or len(members) != target or len(set(members)) != target:
+    if target not in (100, 250, 500) or len(members) != target or len(set(members)) != target:
         raise ValueError("exact unique official stage membership required")
     if any(s not in roster for s in members):
         raise ValueError("Nifty 100 identity not present in Nifty 500 roster")
@@ -61,7 +61,7 @@ def summarize(rows, *, completed, target=TARGET):
 
 def daily_shadow_coverage(rows, *, completed, target=TARGET):
     """Only corroborated latest raw OHLCV; never a full-data or release gate."""
-    if target not in (100, 250):
+    if target not in (100, 250, 500):
         raise ValueError("unsupported shadow stage")
     minimum = (98 * target + 99) // 100
     matched = sum(row.get("batch_status") == "observed" and
@@ -75,7 +75,7 @@ def daily_shadow_coverage(rows, *, completed, target=TARGET):
 
 
 def run(session, *, checkpoint=None, target=TARGET, membership_loader=None):
-    if target not in (100, 250) or (target == 250 and membership_loader is None):
+    if target not in (100, 250, 500) or (target != 100 and membership_loader is None):
         raise ValueError("explicit official membership required")
     from scripts.msk_central_500_evidence import ROSTERS, fetch, _roster_details
     from scripts.msk_central_10_pilot import run as run_batch
@@ -104,7 +104,7 @@ def run(session, *, checkpoint=None, target=TARGET, membership_loader=None):
                 roster, series, _ = _roster_details(raw)
                 if identities is not None and any(roster.get(s) != i for s,i in identities.items()):
                     raise ValueError("component identity mismatch")
-                batches = plan_batches(symbols,roster,target=target,preserve_order=target==250)
+                batches = plan_batches(symbols,roster,target=target,preserve_order=target>100)
                 roster_url = url
                 break
             except Exception:
@@ -149,10 +149,11 @@ def run(session, *, checkpoint=None, target=TARGET, membership_loader=None):
         print(f"MSK_{target}_BATCH "+json.dumps({"batch":i,"completed":report["completed"],
                "counts":report["counts"],"status":report["status"]},sort_keys=True),flush=True)
         if checkpoint: checkpoint(report)
-        if target == 250 and i == 10:
-            first = {s:report["stocks"][s] for s in symbols[:100]}
-            gate = daily_shadow_coverage(first,completed=sum(r["batch_status"]=="observed" for r in first.values()))
-            report["first_100_gate"] = gate
+        if (target >= 250 and i == 10) or (target == 500 and i == 25):
+            size = i * BATCH
+            first = {s:report["stocks"][s] for s in symbols[:size]}
+            gate = daily_shadow_coverage(first,completed=sum(r["batch_status"]=="observed" for r in first.values()),target=size)
+            report[f"first_{size}_gate"] = gate
             if not gate["stage_eligible"]:
                 report["daily_shadow_coverage"] = daily_shadow_coverage(report["stocks"],completed=report["completed"],target=target)
                 if checkpoint: checkpoint(report)
@@ -174,7 +175,10 @@ def run(session, *, checkpoint=None, target=TARGET, membership_loader=None):
             for sym in retry:
                 row = part.get("stocks", {}).get(sym)
                 if row is not None:
-                    report["stocks"][sym] = merge_retry(report["stocks"][sym],row)
+                    if row.get("isin") == roster[sym]:
+                        report["stocks"][sym] = merge_retry(report["stocks"][sym],row)
+                        report["stocks"][sym]["batch_status"] = "observed"
+    
         except Exception as exc:
             report["automatic_retry_error"] = type(exc).__name__
     for sym, row in report["stocks"].items():
@@ -182,6 +186,7 @@ def run(session, *, checkpoint=None, target=TARGET, membership_loader=None):
             row.update(listing_evidence(sym,row["isin"],session,master,master_receipt,
                                         bars=row.get("history_bars",0)))
         row["recovery_reasons"] = list(classify(row))
+    report["completed"] = sum(r["batch_status"]=="observed" for r in report["stocks"].values())
     report["counts"],report["status"] = summarize(report["stocks"],completed=report["completed"],target=target)
     report["daily_shadow_coverage"] = daily_shadow_coverage(report["stocks"], completed=report["completed"],target=target)
     if checkpoint: checkpoint(report)
