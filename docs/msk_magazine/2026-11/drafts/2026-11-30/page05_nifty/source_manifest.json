@@ -78,10 +78,11 @@
       "title": "NSE official market page",
       "date": "2026-11-27 15:30 IST",
       "url": "https://www.nse.in/",
-      "web_result": "turn389327search1",
+      "web_result": "turn502788search0",
       "opened_page": "turn381957view3",
-      "live_page_data": "dynamic placeholders",
-      "bytes_downloaded": false
+      "live_page_data": "dynamic placeholders on direct open; indexed result contains 27-Nov-2026 15:30 IST OHLC and Nifty Bank close",
+      "bytes_downloaded": false,
+      "indexed_result_contains_values": true
     }
   ],
   "source_bytes_downloaded": false,
