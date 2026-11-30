@@ -73,7 +73,7 @@ def load_membership(*, get=fetch):
 def recovery_scope(report):
     """Prioritize 2% of the target for AI discovery; retain all other gaps."""
     target = report.get("target", 250)
-    if target not in (250, 500):
+    if target not in (250, 500, 750):
         raise ValueError("unsupported AI recovery stage")
     budget = target // 50
     rows = report.get("stocks", {})
