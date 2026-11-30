@@ -48,7 +48,9 @@ def fetch(url, limit):
         return data
 
 
-def _roster_details(data):
+def _roster_details(data, *, allowed_counts=(500, 501)):
+    if allowed_counts not in ((500, 501), tuple(range(750, 761))):
+        raise ValueError("unsupported roster policy")
     reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig")))
     names = {str(h).strip().upper(): h for h in reader.fieldnames or []}
     if len(names) != len(reader.fieldnames or []):
@@ -78,12 +80,12 @@ def _roster_details(data):
             raise ValueError("invalid or duplicate roster member")
         result[sym] = isin
         series[sym] = kind
-        if len(result) > 501:
+        if len(result) > max(allowed_counts):
             raise ValueError("roster exceeds observed official size")
-    if len(result) not in (500,501) or len(set(result.values())) != len(result):
+    if len(result) not in allowed_counts or len(set(result.values())) != len(result):
         raise ValueError("official roster count or uniqueness invalid")
     # A transitional 501-row roster requires the full official schema.
-    if len(result)==501 and not (series_col and company_col):
+    if (len(result)>min(allowed_counts) or min(allowed_counts)==750) and not (series_col and company_col):
         raise ValueError("transitional roster missing official metadata")
     return result,series,placeholders
 
@@ -146,15 +148,15 @@ def archive_rows(data, roster, session, *, series=None):
     return accepted - bad, bad
 
 
-def probe(session, *, get=fetch, retrieved_at=None):
+def probe(session, *, get=fetch, retrieved_at=None, roster_urls=ROSTERS, roster_parser=_roster_details):
     report = {"session": session.isoformat(), "retrieved_at": (retrieved_at or datetime.now(timezone.utc)).isoformat(),
               "roster_count": 0, "verified_eod_count": 0, "missing": [], "rejected": [],
               "attempts": [], "status": "withheld"}
     roster = {}
-    for url in ROSTERS:
+    for url in roster_urls:
         try:
             data = get(url, 2_000_000)
-            roster,series,placeholders = _roster_details(data)
+            roster,series,placeholders = roster_parser(data)
             report.update(roster_count=len(roster), roster_source=url,
                           roster_sha256=hashlib.sha256(data).hexdigest(),
                           nontradable_placeholders=placeholders,
