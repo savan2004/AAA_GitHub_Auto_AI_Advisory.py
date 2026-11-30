@@ -55,6 +55,10 @@ class MagazineMonthlyTests(unittest.TestCase):
         self.assertNotIn("gh release publish", workflow)
         self.assertNotIn("sendDocument", workflow)
         self.assertNotIn('draft-${RUN_ID}', workflow)
+        self.assertIn('gh release download "$TAG" --pattern "ledger.json" --dir "$PREVIOUS"', workflow)
+        self.assertIn('test -f "$PREVIOUS/ledger.json"', workflow)
+        self.assertIn('"source_date": manifest.get("source_date")', workflow)
+        self.assertIn('"source_fetch_failures": manifest.get("source_fetch_failures", [])', workflow)
 
     def test_daily_schedule_starts_on_first_monday_and_continues(self):
         first = datetime(2026, 12, 7, 2, 30, tzinfo=timezone.utc)
