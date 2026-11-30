@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'msk_historical_replay.py'
+      - 'msk_swing_replay_adapter.py'
+      - 'tests/test_msk_swing_replay_adapter.py'
       - 'tests/test_msk_historical_replay.py'
       - '.github/workflows/msk-historical-replay.yml'
 permissions:
@@ -18,4 +20,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m unittest discover -s tests -p 'test_msk_historical_replay.py' -v
+      - run: |
+          python -m unittest discover -s tests -p 'test_msk_historical_replay.py' -v
+          python -m unittest discover -s tests -p 'test_msk_swing_replay_adapter.py' -v
