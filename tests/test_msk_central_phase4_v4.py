@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 from scripts.msk_central_100_pilot import daily_shadow_coverage, plan_batches
 from scripts.msk_central_250_pilot import discover_priority
-from scripts.msk_central_750_pilot import select_shadow, parse_total, identity_audit, recovery_bank, daily_stage_pass
+from scripts.msk_central_750_pilot import select_shadow, parse_total, identity_audit, recovery_bank, daily_stage_pass, phase4_quality
 from msk_central_missing_v4 import build_recovery_bank
 from msk_central_data_v4 import CORE_LIMIT, TOTAL_LIMIT
 
@@ -65,10 +65,47 @@ class PhaseFourTests(unittest.TestCase):
 
     def test_all_intermediate_gates_required(self):
         keys=("first_100_gate","first_250_gate","first_500_gate","daily_shadow_coverage","exact_identity_daily_coverage")
-        report={k:{"stage_eligible":True} for k in keys}
+        report={k:{"stage_eligible":True} for k in keys[:3]}
+        gate={"target":750,"matched":700,"missing":50,"exact_identity_audit_consistent":True,"stage_eligible":False}
+        report.update(daily_shadow_coverage=gate,exact_identity_daily_coverage=gate)
         self.assertTrue(daily_stage_pass(report))
         for key in keys:
             self.assertFalse(daily_stage_pass({k:v for k,v in report.items() if k!=key}))
+
+    def test_700_floor_and_735_preferred_distinct(self):
+        for n,expected in ((699,"withheld"),(700,"acceptable"),(734,"acceptable"),(735,"preferred"),(750,"preferred")):
+            gate={"target":750,"matched":n,"missing":750-n,"exact_identity_audit_consistent":True}
+            quality=phase4_quality(gate)
+            self.assertEqual(quality["quality"],expected)
+            self.assertFalse(quality["production_ready"])
+            self.assertFalse(phase4_quality(dict(gate,exact_identity_audit_consistent=False))["minimum_met"])
+
+    def test_exact_two_corporate_action_placeholders_only(self):
+        from scripts.msk_central_500_evidence import _roster_details
+        rows=["Company Name,Symbol,Series,ISIN Code"]+[f"Company {i},S{i:03},EQ,IN{i:010}" for i in range(750)]
+        dummy=["Dummy HEG Ltd.,DUMMYHEG,EQ,DUM545A01024",
+               "Dummy Inox Green Ltd.,DUMMYINXGN,EQ,DUM510W01014"]
+        raw=lambda extras: ("\n".join(rows+extras)).encode()
+        # Both known nontradable placeholders may coexist; neither counts as a stock.
+        roster,series,excluded=parse_total(raw(dummy))
+        self.assertEqual(len(roster),750)
+        self.assertEqual(excluded,["DUMMYHEG","DUMMYINXGN"])
+        for invalid in ([dummy[1].replace("DUM510W01014","DUM510W01015")],
+                        [dummy[1].replace("Dummy Inox Green Ltd.","Unknown")],
+                        [dummy[0],dummy[0]]):
+            with self.assertRaises(ValueError):
+                parse_total(raw(invalid))
+        with self.assertRaises(ValueError):
+            _roster_details(("\n".join(rows[:501]+[dummy[1]])).encode())
+
+    def test_documented_series_not_arbitrary_series(self):
+        rows=["Company Name,Symbol,Series,ISIN Code"]+[f"Company {i},S{i:03},EQ,IN{i:010}" for i in range(750)]
+        rows[1]=rows[1].replace(",EQ,",",BZ,")
+        roster,series,_=parse_total(("\n".join(rows)).encode())
+        self.assertEqual(series["S000"],"BZ")
+        rows[1]=rows[1].replace(",BZ,",",ZZ,")
+        with self.assertRaisesRegex(ValueError,"unsupported roster series: S000"):
+            parse_total(("\n".join(rows)).encode())
 
     def test_recovery_bank_retains_every_stock_with_shadow_opt_in(self):
         report={"target":750,"stocks":self.rows,"session":str(self.day),
