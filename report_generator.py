@@ -527,11 +527,19 @@ def assemble(inp: dict, use_ai: bool = True) -> dict:
         "quarters": render_quarterly_chart((inp.get("stm") or {}).get("quarters"), sym),
         "sh": charts.chart_shareholding(sh, sym) if sh else None,
     }
+    # Internal RAG evidence only. Never replace a score, trade plan or PDF narrative.
+    rag = None
+    if os.getenv("MSK_RESEARCH_RAG_ENABLED", "0") == "1":
+        try:
+            from msk_research_rag import build_research_context
+            rag = build_research_context(sym, statements, allow_ai=use_ai)
+        except Exception:
+            logger.warning("Research evidence retrieval unavailable")
     price_session = df.index[-1].strftime("%d-%b-%Y") if hasattr(df.index[-1], "strftime") else "undated"
     return dict(sym=sym, name=name, sector=strip_emoji(inp.get("sector") or ""), t=t, rk=rk, fv=fv, sc=sc, reasoning=reasoning,
                 plan=plan, flags=fl, nar=nar, ai_note=ai_note, buzz=buzz, ch=ch, sh=sh,
                 stm=inp.get("stm"), peers=peers, consensus=inp.get("consensus"),
-                filing_evidence=filing_evidence, annual_evidence=annual_evidence,
+                filing_evidence=filing_evidence, annual_evidence=annual_evidence, research_rag=rag,
                 news=inp.get("news") or [], fund=fund, price_session=price_session,
                 generated=datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%d-%b-%Y %H:%M IST"))
 
