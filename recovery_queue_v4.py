@@ -73,6 +73,7 @@ class RecoveryQueue:
               id TEXT PRIMARY KEY, project TEXT NOT NULL, symbol TEXT NOT NULL, isin TEXT NOT NULL,
               dataset TEXT NOT NULL, period TEXT NOT NULL, session TEXT NOT NULL, priority INTEGER NOT NULL,
               attempts INTEGER NOT NULL DEFAULT 0, source_url TEXT, receipt TEXT)""")
+            db.execute("CREATE TABLE IF NOT EXISTS recovery_ai_budget (project TEXT NOT NULL, session TEXT NOT NULL, used INTEGER NOT NULL, PRIMARY KEY(project,session))")
 
     @contextmanager
     def connect(self):
@@ -109,6 +110,16 @@ class RecoveryQueue:
             db.execute("UPDATE recovery SET attempts=attempts+1 WHERE id=?",(row["id"],))
             return {k:row[k] for k in ("id","project","symbol","isin","dataset","period","session")}
 
+    def reserve_ai(self, session):
+        """Atomic persistent 10-call cap (2% of 500 regular MSK stocks)."""
+        if self.project != "MSK" or date.fromisoformat(session).isoformat()!=session:
+            raise ValueError("MSK session required")
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT OR IGNORE INTO recovery_ai_budget VALUES(?,?,0)",(self.project,session))
+            return db.execute("UPDATE recovery_ai_budget SET used=used+1 WHERE project=? AND session=? AND used<10",
+                              (self.project,session)).rowcount==1
+
     def remember_source(self, task, url, receipt):
         """Persist independently reviewed source receipt only, not recovered values."""
         if not official_url(url) or not isinstance(receipt,str) or not HEX.fullmatch(receipt):
@@ -122,14 +133,14 @@ class RecoveryQueue:
             return [dict(row) | {"publish_allowed":False} for row in db.execute("SELECT * FROM recovery WHERE project=? AND session=? ORDER BY priority,id",(self.project,session))]
 
 
-def recover_one(queue, session, *, retrieve, verify, discover=None, free_confirmed=False, reserve_ai=None):
+def recover_one(queue, session, *, retrieve, verify, discover=None, free_confirmed=False, reserve_ai=None, dataset=None):
     """Trusted callbacks: retrieve source URLs; verify original bytes + exact task.
 
     verify returns a SHA256 receipt after independent identity/period/source review.
     The caller must enforce fetch deadlines, redirect restrictions and quota.
     AI supplies URLs only. Even reviewed sources remain pending field verification.
     """
-    task = queue.reserve(session)
+    task = queue.reserve(session,dataset=dataset)
     if task is None:
         return "NO_ELIGIBLE_TASK"
     def inspect(leads):
