@@ -7,6 +7,7 @@ field withholds the entire bar. An accepted bar is not a trade signal.
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+import sqlite3
 from msk_central_data_v4 import Dataset
 from msk_central_evidence_v4 import EvidenceKey, Resolution, valid_receipt
 
@@ -99,12 +100,16 @@ class DailyConsumer:
             raise ValueError("unique bounded symbol request required")
         if any(s not in self.identities for s in symbols):
             raise ValueError("unadmitted security")
-        if session > as_of or self.completed_session(session) is not True:
+        try:
+            completed = self.completed_session(session) is True
+        except Exception:
+            completed = False
+        if session > as_of or not completed:
             return {s: ConsumerResult("withheld_uncompleted_session") for s in symbols}
         groups = {s: daily_keys(s,self.identities[s],session) for s in symbols}
         try:
             results = self.store.load_many((k for group in groups.values() for k in group),
                                            revision,as_of=as_of,verify=self.verify)
-        except (OSError, RuntimeError, ValueError):
+        except (OSError, RuntimeError, ValueError, sqlite3.Error):
             return {s: ConsumerResult("withheld_store_failure") for s in symbols}
         return {s:_assemble(keys,results,as_of) for s,keys in groups.items()}
