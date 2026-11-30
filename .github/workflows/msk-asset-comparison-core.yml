@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - msk_asset_comparison.py
+      - msk_asset_research.py
+      - tests/test_msk_asset_research.py
       - tests/test_msk_asset_comparison.py
       - .github/workflows/msk-asset-comparison-core.yml
   workflow_dispatch:
@@ -17,4 +19,4 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m unittest discover -s tests -p test_msk_asset_comparison.py -v
+      - run: python -m unittest discover -s tests -p 'test_msk_asset*.py' -v
