@@ -94,6 +94,62 @@ def identity_audit(report, session, *, audit=None):
     return gate, evidence
 
 
+def apply_non_eq_recovery(report, session, *, recover=None):
+    """Join only independently matched exact-series daily receipts to shadow QA.
+
+    Preserve the full denominator and original EQ gate. Full-history,
+    technical and production approval must remain separate.
+    """
+    import re
+    from datetime import datetime, timezone
+    if recover is None:
+        from scripts.msk_central_non_eq_recovery import recover_non_eq
+        recover = recover_non_eq
+    stocks = report["stocks"]
+    missing = [s for s,r in stocks.items() if r.get("series") in ("BE","BZ","RR","IV")
+               and r.get("batch_status") == "observed"
+               and r.get("latest_raw_ohlcv_match") is not True]
+    recovered=[]
+    # At most ten unique securities per bounded recovery request.
+    for offset in range(0,len(missing),10):
+        batch=missing[offset:offset+10]
+        try:
+            evidence=recover(session,datetime.now(timezone.utc).date(),batch)
+        except Exception:
+            continue
+        if (not isinstance(evidence,dict) or evidence.get("status")!="observed_only"
+            or evidence.get("production_ready") is not False
+            or evidence.get("session")!=session.isoformat()
+            or evidence.get("roster_sha256")!=report.get("roster_sha256")
+            or not re.fullmatch(r"[a-f0-9]{64}",str(evidence.get("roster_sha256","")))
+            or not isinstance(evidence.get("stocks"),dict)):
+            continue
+        for s in batch:
+            row=stocks[s]
+            receipt=evidence["stocks"].get(s,{})
+            if (not isinstance(receipt,dict) or receipt.get("isin")!=row.get("isin")
+                or receipt.get("series")!=row.get("series")
+                or receipt.get("official_daily_receipt") is not True
+                or receipt.get("independent_latest_match") is not True
+                or receipt.get("publication_allowed") is not False
+                or receipt.get("history_shape_valid") is not True
+                or type(receipt.get("history_bars")) is not int or receipt["history_bars"]<1
+                or not re.fullmatch(r"[a-f0-9]{64}",str(receipt.get("document_sha256","")))):
+                continue
+            from msk_central_evidence_v4 import official_url
+            if not official_url(receipt.get("source_url","")):
+                continue
+            row.update(latest_raw_ohlcv_match=True,history_shape_valid=True,
+                       history_bars=receipt["history_bars"],
+                       history_recovery="non_eq_exact_series_independent_latest_match",
+                       non_eq_daily_receipt=receipt)
+            # No promotion of technicals, financials or full-history checks.
+            recovered.append(s)
+    return {"attempted":missing,"recovered":sorted(recovered),
+            "remaining":sorted(set(missing)-set(recovered)),
+            "production_ready":False}
+
+
 def recovery_bank(report, session):
     bank = build_recovery_bank(report, session, shadow_750=True)
     meta = report.get("nifty100_source", {})
@@ -120,6 +176,7 @@ def main():
 
     report = run(args.session, target=750, membership_loader=load_membership,
                  roster_urls=ROSTERS, roster_parser=parse_total, checkpoint=checkpoint)
+    report["non_eq_daily_recovery"] = apply_non_eq_recovery(report, args.session)
     report["exact_identity_daily_coverage"], report["official_archive_audit"] = identity_audit(report, args.session)
     excluded = set(report["exact_identity_daily_coverage"]["unverified_symbols"])
     for sym,row in report["stocks"].items():

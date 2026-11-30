@@ -132,5 +132,33 @@ class PhaseFourTests(unittest.TestCase):
         self.assertTrue(all(v["verified"] is False for v in out["leads"].values()))
 
 
+
+    def test_non_eq_daily_recovery_requires_matching_receipt_and_roster(self):
+        from scripts.msk_central_750_pilot import apply_non_eq_recovery
+        row=dict(self.rows["S000"],series="BE",latest_raw_ohlcv_match=False,
+                 history_shape_valid=False,technical_calculated=False)
+        other=dict(self.rows["S001"],series="EQ",latest_raw_ohlcv_match=False)
+        report={"stocks":{"S000":row,"S001":other},"roster_sha256":"a"*64}
+        receipt={"isin":row["isin"],"series":"BE","official_daily_receipt":True,
+                 "independent_latest_match":True,"publication_allowed":False,
+                 "history_shape_valid":True,"history_bars":220,
+                 "document_sha256":"b"*64,
+                 "source_url":"https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_20261127_F_0000.csv.zip"}
+        evidence={"status":"observed_only","production_ready":False,"session":str(self.day),
+                  "roster_sha256":"a"*64,"stocks":{"S000":receipt}}
+        for bad in (dict(evidence,session="2026-11-26"),dict(evidence,roster_sha256="c"*64),
+                    dict(evidence,stocks={"S000":dict(receipt,series="EQ")}),
+                    dict(evidence,stocks={"S000":dict(receipt,independent_latest_match=False)})):
+            out=apply_non_eq_recovery(report,self.day,recover=lambda *args:bad)
+            self.assertEqual(out["recovered"],[])
+            self.assertFalse(row["latest_raw_ohlcv_match"])
+        out=apply_non_eq_recovery(report,self.day,recover=lambda *args:evidence)
+        self.assertEqual(out["recovered"],["S000"])
+        self.assertTrue(row["latest_raw_ohlcv_match"])
+        self.assertFalse(row["technical_calculated"])
+        self.assertFalse(other["latest_raw_ohlcv_match"])
+        self.assertFalse(out["production_ready"])
+
+
 if __name__=="__main__":
     unittest.main()
