@@ -50,7 +50,7 @@ jobs:
           test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs
           sudo loginctl enable-linger "$(id -un)"
           sudo systemctl start "user@$(id -u).service"
-          sudo systemctl set-property --runtime "user$(id -u).service" 'Delegate=yes'
+          sudo systemctl set-property --runtime "user@$(id -u).service" 'Delegate=yes'
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           printf 'XDG_RUNTIME_DIR=%s\nDBUS_SESSION_BUS_ADDRESS=%s\n' "$XDG_RUNTIME_DIR" "$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
