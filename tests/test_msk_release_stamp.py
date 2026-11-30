@@ -44,6 +44,26 @@ class ReleaseStampTests(unittest.TestCase):
                           now=datetime(2026,11,22,2,tzinfo=timezone.utc))
         self.assertNotEqual(first, release_banner(self.path, environ=self.env))
 
+    def test_railway_build_stamp_uses_provider_commit(self):
+        env = {"RAILWAY_GIT_COMMIT_SHA": COMMIT}
+        with patch("msk_release_stamp.subprocess.check_output", side_effect=AssertionError("git fallback not needed")):
+            write_build_stamp(self.path, environ=env)
+        self.assertIn("aaaaaaa", release_banner(self.path, environ=env))
+        self.assertEqual(release_banner(self.path, environ={"RAILWAY_GIT_COMMIT_SHA": "b" * 40}),
+                         "🆕 Version timestamp unavailable")
+
+    def test_version_command_and_six_product_buttons(self):
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "main.py").read_text())
+        menu = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main_keyboard")
+        labels = [a.value for n in ast.walk(menu) if isinstance(n, ast.Call)
+                  and isinstance(n.func, ast.Attribute) and n.func.attr == "add"
+                  for a in n.args if isinstance(a, ast.Constant)]
+        self.assertEqual(len(labels), 6)
+        refresh = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "cmd_menu")
+        commands = [ast.literal_eval(k.value) for d in refresh.decorator_list if isinstance(d, ast.Call)
+                    for k in d.keywords if k.arg == "commands"]
+        self.assertIn(["menu", "version"], commands)
+
     def test_real_menu_handler_single_message_and_menu_preserved(self):
         tree = ast.parse((Path(__file__).resolve().parents[1] / "main.py").read_text())
         funcs = [node for node in tree.body if isinstance(node, ast.FunctionDef)
