@@ -139,7 +139,7 @@ def recover_rejected_latest(symbol, session, history, recovery, *, dependencies=
 
 
 def run(session, *, fetch_roster=None, fetch_archive=None, fetch_histories=None,
-        fetch_statements=None, symbols=PILOT):
+        fetch_statements=None, symbols=PILOT, roster_urls=None, roster_parser=None):
     symbols = tuple(symbols)
     if not 1 <= len(symbols) <= 10 or len(set(symbols)) != len(symbols):
         raise ValueError("batch must contain 1–10 unique stocks")
@@ -157,9 +157,9 @@ def run(session, *, fetch_roster=None, fetch_archive=None, fetch_histories=None,
     fetch_statements = fetch_statements or get_statements
     roster = {}
     roster_source = None
-    for url in ROSTERS:
+    for url in (roster_urls or ROSTERS):
         try:
-            roster, series, _ = _roster_details(fetch_roster(url, 2_000_000))
+            roster, series, _ = (roster_parser or _roster_details)(fetch_roster(url, 2_000_000))
             if all(s in roster for s in symbols):
                 roster_source = url
                 break
