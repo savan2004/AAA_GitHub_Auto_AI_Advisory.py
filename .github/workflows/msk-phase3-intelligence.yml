@@ -49,7 +49,7 @@ jobs:
           # still hard-fails unless the actual CPU, memory and PID limits exist.
           test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs
           sudo loginctl enable-linger "$(id -un)"
-          sudo systemctl start "user$(id -u).service"
+          sudo systemctl start "user@$(id -u).service"
           sudo systemctl set-property --runtime "user$(id -u).service" 'Delegate=yes'
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
