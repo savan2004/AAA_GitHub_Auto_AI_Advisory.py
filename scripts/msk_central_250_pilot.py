@@ -75,8 +75,10 @@ def recovery_scope(report):
     missing = sorted(s for s, row in rows.items() if
                      row.get("batch_status") != "observed" or
                      row.get("latest_raw_ohlcv_match") is not True)
-    return {"missing_daily_symbols": missing, "ai_priority_symbols": missing[:5],
-            "remaining_daily_symbols": missing[5:], "publish_allowed": False}
+    attempted = [s for s in missing if rows[s].get("batch_status") == "observed" or rows[s].get("batch_error")]
+    priority = attempted[:5]
+    return {"missing_daily_symbols": missing, "ai_priority_symbols": priority,
+            "remaining_daily_symbols": [s for s in missing if s not in priority], "publish_allowed": False}
 
 
 def discover_priority(report, *, discover=None, free_confirmed=False):
