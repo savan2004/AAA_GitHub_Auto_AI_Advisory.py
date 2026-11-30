@@ -16,17 +16,17 @@ TARGET = 100
 BATCH = 10
 
 
-def plan_batches(symbols, roster):
+def plan_batches(symbols, roster, *, target=TARGET, preserve_order=False):
     members = tuple(symbols)
-    if len(members) != TARGET or len(set(members)) != TARGET:
-        raise ValueError("exact 100 unique Nifty 100 members required")
+    if target not in (100, 250) or len(members) != target or len(set(members)) != target:
+        raise ValueError("exact unique official stage membership required")
     if any(s not in roster for s in members):
         raise ValueError("Nifty 100 identity not present in Nifty 500 roster")
-    ordered = tuple(sorted(members))
-    return tuple(ordered[i:i+BATCH] for i in range(0,TARGET,BATCH))
+    ordered = members if preserve_order else tuple(sorted(members))
+    return tuple(ordered[i:i+BATCH] for i in range(0,target,BATCH))
 
 
-def summarize(rows, *, completed):
+def summarize(rows, *, completed, target=TARGET):
     counts = {k:sum(row.get(k) is True for row in rows.values()) for k in
               ("history_shape_valid","latest_raw_ohlcv_match","technical_calculated")}
     counts["partial_technical_reference_matches"] = sum(
@@ -51,49 +51,60 @@ def summarize(rows, *, completed):
         row.get("sma200_applicability") == "not_yet_eligible" for row in rows.values())
     counts["corporate_action_review_pending"] = sum(
         row.get("corporate_action_suspected") is True for row in rows.values())
-    complete = (completed==TARGET and len(rows)==TARGET and
+    complete = (completed==target and len(rows)==target and
                 counts["conflicting_official_quarter_evidence"] == 0 and
                 counts["corporate_action_review_pending"] == 0 and
-                all(counts[k]==TARGET for k in ("history_shape_valid","latest_raw_ohlcv_match",
+                all(counts[k]==target for k in ("history_shape_valid","latest_raw_ohlcv_match",
                                               "technical_calculated","fresh_financial_candidates")))
     return counts, "pilot_observed" if complete else "pilot_incomplete"
 
 
-def daily_shadow_coverage(rows, *, completed):
+def daily_shadow_coverage(rows, *, completed, target=TARGET):
     """Only corroborated latest raw OHLCV; never a full-data or release gate."""
-    minimum = (98 * TARGET + 99) // 100
+    if target not in (100, 250):
+        raise ValueError("unsupported shadow stage")
+    minimum = (98 * target + 99) // 100
     matched = sum(row.get("batch_status") == "observed" and
                   row.get("latest_raw_ohlcv_match") is True for row in rows.values())
-    eligible = (len(rows) == TARGET and type(completed) is int and
-                matched <= completed <= TARGET and matched >= minimum)
-    return {"target": TARGET, "minimum": minimum, "matched": matched,
-            "missing": max(0, TARGET - matched), "stage_eligible": eligible,
-            "full_daily_match": eligible and matched == TARGET,
+    eligible = (len(rows) == target and type(completed) is int and
+                matched <= completed <= target and matched >= minimum)
+    return {"target": target, "minimum": minimum, "matched": matched,
+            "missing": max(0, target - matched), "stage_eligible": eligible,
+            "full_daily_match": eligible and matched == target,
             "production_ready": False}
 
 
-def run(session, *, checkpoint=None):
+def run(session, *, checkpoint=None, target=TARGET, membership_loader=None):
+    if target not in (100, 250) or (target == 250 and membership_loader is None):
+        raise ValueError("explicit official membership required")
     from scripts.msk_central_500_evidence import ROSTERS, fetch, _roster_details
     from scripts.msk_central_10_pilot import run as run_batch
     from smart_chart_universe import load_nifty100_universe
     from smart_chart_eod_recovery import final_archive_rows
     from msk_central_security_master_v4 import load_master, listing_evidence
 
-    report = {"target":TARGET,"session":str(session),"stocks":{},
+    report = {"target":target,"session":str(session),"stocks":{},
               "status":"withheld_roster","completed":0,
               "full_history_independently_verified":False,
               "full_fundamentals_independently_verified":False}
     try:
-        members, source = load_nifty100_universe()
-        if source not in ("NSE_NIFTY100_CONSTITUENTS_CSV","NSE_NIFTY50_PLUS_NEXT50"):
-            raise ValueError("live official membership required")
-        symbols = tuple(s for _,s in members)
+        identities = None
+        if membership_loader is None:
+            members, source = load_nifty100_universe()
+            if source not in ("NSE_NIFTY100_CONSTITUENTS_CSV","NSE_NIFTY50_PLUS_NEXT50"):
+                raise ValueError("live official membership required")
+            symbols = tuple(s for _,s in members)
+        else:
+            identities, source = membership_loader()
+            symbols = tuple(identities)
         roster = {}
         for url in ROSTERS:
             try:
                 raw = fetch(url,2_000_000)
                 roster, series, _ = _roster_details(raw)
-                batches = plan_batches(symbols,roster)
+                if identities is not None and any(roster.get(s) != i for s,i in identities.items()):
+                    raise ValueError("component identity mismatch")
+                batches = plan_batches(symbols,roster,target=target,preserve_order=target==250)
                 roster_url = url
                 break
             except Exception:
@@ -134,10 +145,18 @@ def run(session, *, checkpoint=None):
             for sym in batch:
                 report["stocks"][sym]["batch_error"] = type(exc).__name__
         report["completed"] = sum(r["batch_status"]=="observed" for r in report["stocks"].values())
-        report["counts"],report["status"] = summarize(report["stocks"],completed=report["completed"])
-        print("MSK_100_BATCH "+json.dumps({"batch":i,"completed":report["completed"],
+        report["counts"],report["status"] = summarize(report["stocks"],completed=report["completed"],target=target)
+        print(f"MSK_{target}_BATCH "+json.dumps({"batch":i,"completed":report["completed"],
                "counts":report["counts"],"status":report["status"]},sort_keys=True),flush=True)
         if checkpoint: checkpoint(report)
+        if target == 250 and i == 10:
+            first = {s:report["stocks"][s] for s in symbols[:100]}
+            gate = daily_shadow_coverage(first,completed=sum(r["batch_status"]=="observed" for r in first.values()))
+            report["first_100_gate"] = gate
+            if not gate["stage_eligible"]:
+                report["daily_shadow_coverage"] = daily_shadow_coverage(report["stocks"],completed=report["completed"],target=target)
+                if checkpoint: checkpoint(report)
+                return report
     # One bounded retry of only unresolved stocks. Do not drop the denominator,
     # alter listing history, or promote a conflicting financial observation.
     master, master_receipt = load_master()
@@ -163,8 +182,8 @@ def run(session, *, checkpoint=None):
             row.update(listing_evidence(sym,row["isin"],session,master,master_receipt,
                                         bars=row.get("history_bars",0)))
         row["recovery_reasons"] = list(classify(row))
-    report["counts"],report["status"] = summarize(report["stocks"],completed=report["completed"])
-    report["daily_shadow_coverage"] = daily_shadow_coverage(report["stocks"], completed=report["completed"])
+    report["counts"],report["status"] = summarize(report["stocks"],completed=report["completed"],target=target)
+    report["daily_shadow_coverage"] = daily_shadow_coverage(report["stocks"], completed=report["completed"],target=target)
     if checkpoint: checkpoint(report)
     return report
 
