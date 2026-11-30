@@ -1,6 +1,6 @@
 {
   "issue": "2026-11",
-  "as_of_ist": "2026-11-30T08:57:10+05:30",
+  "as_of_ist": "2026-11-30T09:09:36+05:30",
   "issue_status": "EDITORIAL_DRAFT_INCOMPLETE",
   "index_master_sha": "773bc3e05828a367ccd65b14542d81b76353925d",
   "reference_pdf_sha256": "b9150ad0666eaadda2ef1fa8a4415de14bf10b5eeb5a62f69ff5cd93b07e8dca",
@@ -33,7 +33,7 @@
       "title": "Global & Indian Economy",
       "layout": "bar-macro",
       "status": "WEB_SOURCE_DRAFT_NOT_ASSEMBLY_READY",
-      "artifact": "drafts/2026-11-28/page04_macro/page04_macro_28nov_research.md"
+      "artifact": "https://github.com/savan2004/AAA_GitHub_Auto_AI_Advisory.py/blob/a96d5607d3caace18f5c7eb015114c36a57730b9/docs/msk_magazine/2026-11/drafts/2026-11-28/page04_macro/page04_macro_28nov_research.md"
     },
     {
       "page": 5,
@@ -176,5 +176,32 @@
     "archive_verified": false,
     "owner_approval": false,
     "publication_allowed": false
+  },
+  "code_validation": {
+    "pr": 279,
+    "head_sha": "6c78b0e16bb426af2413ac0615bd2d4bd960385e",
+    "run_id": "46348418987",
+    "run_url": "https://github.com/savan2004/AAA_GitHub_Auto_AI_Advisory.py/actions/runs/46348418987",
+    "conclusion": "success",
+    "magazine_tests": 37,
+    "nse_tests": 12,
+    "python_compile": "passed",
+    "monthly_draft_job": "skipped_on_pull_request_event",
+    "previous_failed_run": {
+      "id": "46347829863",
+      "conclusion": "failure",
+      "root_cause": "fixture helper used 27-Nov timestamps in tests frozen at 16-Nov, making the handoff appear future-dated",
+      "fix_commit": "6c78b0e16bb426af2413ac0615bd2d4bd960385e"
+    }
+  },
+  "daily_continuation": {
+    "main_workflow": "first-Monday-only",
+    "existing_pr": 280,
+    "pr280_ahead_by": 18,
+    "pr280_behind_by": 120,
+    "pr280_base_sha": "3bf6f43b41f657e2b254d46d78cfa0ea259c0eb8",
+    "current_main_sha": "da64bb7607f056c97086692998c4ace21dbba105",
+    "merged": false,
+    "next_action": "Rebase and isolate only safe daily continuation changes; exclude unneeded Drive integration."
   }
 }
