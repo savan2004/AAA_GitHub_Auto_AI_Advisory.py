@@ -80,3 +80,38 @@ class LegacyXMLTests(unittest.TestCase):
         with self.assertRaisesRegex(EvidenceError,"VALUE_MISMATCH"):check()
         discovery["references"]*=2
         with self.assertRaisesRegex(EvidenceError,"REFERENCE_AMBIGUOUS"):check()
+
+    def test_direct_identity_does_not_hide_unlinked_external_fact(self):
+        body=fixture().replace(b"</fin:ISIN>",b'</fin:ISIN><fin:ISIN contextRef="Unknown">INE000000001</fin:ISIN>')
+        with self.assertRaisesRegex(EvidenceError,"ISIN_CONTEXT_UNVERIFIED"):
+            self.extract(body)
+
+    def test_schema_diagnostic_retains_exact_names_not_values(self):
+        from msk_ai_builder_legacy_xml import schema_diagnostic
+        body=fixture().replace(b"<fin:ISIN ",b"<fin:ISINOfCompany ").replace(b"</fin:ISIN>",b"</fin:ISINOfCompany>")
+        result=schema_diagnostic(body,MEMBER,period_end=DAY)
+        self.assertEqual(result["status"],"LEGACY_SCHEMA_OBSERVED_ONLY")
+        self.assertEqual(result["exact_isin_fact_names"],["ISINOfCompany"])
+        self.assertEqual(result["exact_symbol_fact_names"],["Symbol"])
+        self.assertEqual(result["publication_status"],"WITHHELD")
+        self.assertNotIn("12350000000",str(result))
+        self.assertEqual(schema_diagnostic(b"<!DOCTYPE xbrl>"+body,MEMBER,period_end=DAY)["status"],
+                         "LEGACY_SCHEMA_UNAVAILABLE")
+        with self.assertRaisesRegex(EvidenceError,"ISIN_NOT_REPORTED"):
+            self.extract(body)
+
+    def test_failed_extraction_retains_schema_and_remains_withheld(self):
+        evidence=SimpleNamespace(symbol=MEMBER.symbol,scope="consolidated",retrieved_at=NOW,
+                  quarterly=[SimpleNamespace(end=DAY,revenue_cr=1235,profit_cr=-23),
+                             SimpleNamespace(end=date(2026,9,30),revenue_cr=1,profit_cr=1)])
+        discovery={"status":"LEGACY_REFERENCES_DISCOVERED_ONLY","symbol":MEMBER.symbol,"isin":MEMBER.isin,
+                   "period":DAY.isoformat(),"scope":"consolidated","publication_status":"WITHHELD",
+                   "references":[{"url":URL,"disseminated_at":FILED.isoformat()}]}
+        body=fixture().replace(b'<fin:ISIN contextRef="OneD">INE000000001</fin:ISIN>',b"")
+        observed=[]
+        with self.assertRaisesRegex(EvidenceError,"ISIN_NOT_REPORTED"):
+            verify_legacy_quarter(MEMBER,evidence,period_end=DAY,discovery=discovery,
+                                 download=lambda _:body,clock=lambda:NOW,audit=observed.append)
+        self.assertEqual(len(observed),1)
+        self.assertEqual(observed[0]["exact_isin_fact_names"],[])
+        self.assertEqual(observed[0]["publication_status"],"WITHHELD")
