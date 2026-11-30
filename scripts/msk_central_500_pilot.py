@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 
-from scripts.msk_central_100_pilot import run, daily_shadow_coverage
+from scripts.msk_central_100_pilot import run, daily_shadow_coverage, summarize
 from scripts.msk_central_250_pilot import load_membership as load_first250, discover_priority, free_ai_discover
 from scripts.msk_central_500_evidence import ROSTERS, fetch, _roster_details, probe
 from msk_central_missing_v4 import build_recovery_bank, write_recovery_bank
@@ -85,10 +85,19 @@ def main():
         write_recovery_bank("msk_500_missing_data.json", recovery_bank(report, args.session))
     report = run(args.session, target=500, membership_loader=load_membership, checkpoint=checkpoint)
     report["exact_identity_daily_coverage"], report["official_archive_audit"] = identity_audit(report, args.session)
-    # Identity failures also enter the recovery bank and AI discovery lane.
-    for sym in report["exact_identity_daily_coverage"]["unverified_symbols"]:
-        if sym in report["stocks"]:
-            report["stocks"][sym]["latest_raw_ohlcv_match"] = False
+    # Preserve the preliminary cross-check, and separately record final audited results.
+    for sym, row in report["stocks"].items():
+        row["pre_identity_raw_ohlcv_match"] = row.get("latest_raw_ohlcv_match") is True
+        if sym in report["exact_identity_daily_coverage"]["unverified_symbols"]:
+            row["latest_raw_ohlcv_match"] = False
+    report["counts"], report["status"] = summarize(report["stocks"], completed=report["completed"], target=500)
+    report["pre_identity_daily_shadow_coverage"] = report.get("daily_shadow_coverage")
+    report["daily_shadow_coverage"] = report["exact_identity_daily_coverage"]
+    if len(report["stocks"]) == 500:
+        for n in (100, 250):
+            first = dict(list(report["stocks"].items())[:n])
+            report[f"pre_identity_first_{n}_gate"] = report.get(f"first_{n}_gate")
+            report[f"first_{n}_gate"] = daily_shadow_coverage(first, completed=sum(r.get("batch_status") == "observed" for r in first.values()), target=n)
     report["ai_daily_recovery"] = discover_priority(report, discover=free_ai_discover,
         free_confirmed=os.environ.get("MSK_AI_RECOVERY_FREE_CONFIRMED") == "1")
     checkpoint(report)
