@@ -66,12 +66,14 @@ class ShadowEvidenceStore:
             raise ValueError("conflict evidence required")
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM msk_v4_conflicts WHERE identity=?", (identity,)).fetchone():
+                return "withheld_conflict"
             for r in receipts:
                 payload = _encode(r)
                 digest = hashlib.sha256(payload.encode()).hexdigest()
                 db.execute("INSERT OR IGNORE INTO msk_v4_receipts VALUES(?,?,?)",
                            (identity, digest, payload))
-            rows = db.execute("SELECT payload FROM msk_v4_receipts WHERE identity=?", (identity,)).fetchall()
+            rows = db.execute("SELECT payload FROM msk_v4_receipts WHERE identity=? LIMIT ?", (identity, MAX_RECEIPTS + 1)).fetchall()
             if len(rows) > MAX_RECEIPTS or len({Decimal(json.loads(p)[0]) for (p,) in rows}) > 1:
                 db.execute("INSERT OR IGNORE INTO msk_v4_conflicts VALUES(?)", (identity,))
             conflict = db.execute("SELECT 1 FROM msk_v4_conflicts WHERE identity=?", (identity,)).fetchone()
