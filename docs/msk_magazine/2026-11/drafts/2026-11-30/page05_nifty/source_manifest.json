@@ -1,0 +1,106 @@
+{
+  "issue": "2026-11",
+  "page": 5,
+  "title": "Nifty 50 Technical Outlook",
+  "locked_layout": "line-benchmark",
+  "research_run_ist": "2026-11-30T08:57:10+05:30",
+  "market_data_cutoff_ist": "2026-11-27T15:30:00+05:30",
+  "status": "WEB_SOURCE_DRAFT_NOT_ASSEMBLY_READY",
+  "observations": [
+    {
+      "date": "2026-11-20",
+      "nifty50_close": 25800.6,
+      "nifty_bank_close": 64635.2
+    },
+    {
+      "date": "2026-11-23",
+      "nifty50_close": 25349.65,
+      "nifty_bank_close": 62585.35,
+      "source_note": "previous close in 25-Nov DIPAM monitor"
+    },
+    {
+      "date": "2026-11-25",
+      "nifty50_close": 25819.25,
+      "nifty_bank_close": 63703.25
+    },
+    {
+      "date": "2026-11-26",
+      "nifty50_close": 25884.5,
+      "nifty_bank_close": 63535.3
+    },
+    {
+      "date": "2026-11-27",
+      "nifty50_close": 25607.2,
+      "nifty_bank_close": 63040.9,
+      "source_note": "NSE indexed official market snapshot"
+    }
+  ],
+  "derived": {
+    "nifty50_20_to_27_nov_pct": -0.75,
+    "nifty_bank_20_to_27_nov_pct": -2.47,
+    "bank_underperformance_pp": 1.72,
+    "nifty50_27nov_open": 25839.25,
+    "nifty50_27nov_high": 25909.15,
+    "nifty50_27nov_low": 25565.9,
+    "nifty50_27nov_close": 25607.2,
+    "close_position_from_low_pct_of_range": 12
+  },
+  "sources": [
+    {
+      "id": "S01",
+      "title": "DIPAM Market Monitor — 20 Nov 2026",
+      "date": "2026-11-20",
+      "url": "https://dipam.gov.in/resources/pdf/publication/Market_Monitor-20.11.2026.pdf",
+      "web_result": "turn312708search0",
+      "direct_open": "404",
+      "bytes_downloaded": false
+    },
+    {
+      "id": "S02",
+      "title": "DIPAM Market Monitor — 25 Nov 2026",
+      "date": "2026-11-25",
+      "url": "https://dipam.gov.in/resources/pdf/publication/Market_Monitor-25.11.2026.pdf",
+      "web_result": "turn381957view1",
+      "direct_open": "200",
+      "bytes_downloaded": false
+    },
+    {
+      "id": "S03",
+      "title": "DIPAM Market Monitor — 26 Nov 2026",
+      "date": "2026-11-26",
+      "url": "https://dipam.gov.in/resources/pdf/publication/Market_Monitor-26.11.2026.pdf",
+      "web_result": "turn381957view2",
+      "direct_open": "200",
+      "bytes_downloaded": false
+    },
+    {
+      "id": "S04",
+      "title": "NSE official market page",
+      "date": "2026-11-27 15:30 IST",
+      "url": "https://www.nse.in/",
+      "web_result": "turn389327search1",
+      "opened_page": "turn381957view3",
+      "live_page_data": "dynamic placeholders",
+      "bytes_downloaded": false
+    }
+  ],
+  "source_bytes_downloaded": false,
+  "source_bytes_sha256": null,
+  "approved_aiautoupdate_handoff": false,
+  "independent_reviewer_receipt": false,
+  "original_logo_asset_available": false,
+  "design3_raw_package_accessible": false,
+  "visual_parity_certified": false,
+  "assembly_allowed": false,
+  "editorial_approved": false,
+  "publication_allowed": false,
+  "limitations": [
+    "Five closes are insufficient for EMA20/EMA50, RSI14, ATR, robust trendlines or support/resistance.",
+    "No BUY/SELL signal or target is issued.",
+    "Official web content checked; source bytes not downloaded or SHA-256 hashed.",
+    "20-Nov direct PDF open returned 404; indexed official result was used.",
+    "27-Nov NSE page open returned dynamic placeholders; indexed official result was used.",
+    "Approved handoff and independent reviewer receipt are missing.",
+    "Original logo and raw Design 3 package inaccessible; visual parity not certified."
+  ]
+}
