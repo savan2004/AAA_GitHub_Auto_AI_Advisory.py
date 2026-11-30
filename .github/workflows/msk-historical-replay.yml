@@ -1,0 +1,21 @@
+name: MSK Historical Replay and Trade Plan QA
+on:
+  pull_request:
+    paths:
+      - 'msk_historical_replay.py'
+      - 'tests/test_msk_historical_replay.py'
+      - '.github/workflows/msk-historical-replay.yml'
+permissions:
+  contents: read
+jobs:
+  replay-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m unittest discover -s tests -p 'test_msk_historical_replay.py' -v
