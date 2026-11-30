@@ -252,3 +252,16 @@ class LegacyXMLTests(unittest.TestCase):
                 changed=list(args)
                 changed[i]=bad
                 self.assertIsNone(_reviewed_alternate(*changed))
+
+    def test_coforge_alternate_requires_reviewed_historical_isin(self):
+        from msk_ai_builder_legacy_xml import _reviewed_alternate
+        args=(IndexMember("COFORGE","INE591G01017"),DAY,"consolidated",
+              "e533631afd60fee0f1b24e09959218b9606b6ddf8145d33c86402d4007dfec84",
+              "https://nsearchives.nseindia.in/corporate/xbrl/INDAS_117559_1359616_23012025064350.xml",
+              Decimal("3318.20"),Decimal("255.90"),Decimal("3258"),Decimal("256"))
+        result=_reviewed_alternate(*args)
+        self.assertEqual(result["alternate_profit_cr"],"255.90")
+        self.assertTrue(result["original_secondary_discrepancy"])
+        self.assertEqual(result["publication_status"],"WITHHELD")
+        self.assertIsNone(_reviewed_alternate(IndexMember("COFORGE","INE591G01025"),*args[1:]))
+        self.assertIsNone(_reviewed_alternate(*args[:3],"0"*64,*args[4:]))

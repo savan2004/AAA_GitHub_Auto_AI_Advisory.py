@@ -255,6 +255,13 @@ _REVIEWED_ALTERNATE = {
      "https://nsearchives.nseindia.com/corporate/BSE_06022025185031_NSEIntimationIntegratedfiling.pdf",
      4,"https://www.moneycontrol.com/news/business/earnings/bse-limited-consolidated-december-2024-net-sales-at-rs-831-74-crore-up-95-2-y-o-y-12933233.html",
      "Dion Global: net sales; profit before minority plus share of associates"),
+    ("COFORGE","INE591G01017",date(2024,12,31),"consolidated",
+     "e533631afd60fee0f1b24e09959218b9606b6ddf8145d33c86402d4007dfec84",
+     "https://nsearchives.nseindia.in/corporate/xbrl/INDAS_117559_1359616_23012025064350.xml"):
+    ("3258","256","3318.20","255.90","3318.20","255.90","0",
+     "https://www.coforge.com/hubfs/Intimation-of-Integrated-Filing-of-Financials.pdf",
+     5,"https://www.moneycontrol.com/news/business/earnings/coforge-ltd-consolidated-december-2024-net-sales-at-rs-3-318-20-crore-up-42-82-y-o-y-12918670.html/amp",
+     "Dion Global: operating revenue; total period profit before minority"),
     ("KALYANKJIL","INE303R01014",date(2024,12,31),"consolidated",
      "164587c8f8be7a4af824a1d860d6176a94fabf324f28848fdff7c491dc169e32",
      "https://nsearchives.nseindia.in/corporate/xbrl/INDAS_118269_1367079_31012025024029.xml"):
