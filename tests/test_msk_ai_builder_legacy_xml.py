@@ -231,3 +231,24 @@ class LegacyXMLTests(unittest.TestCase):
             changed=list(args)
             changed[i]=bad
             self.assertIsNone(_reviewed_excise_basis(*changed))
+
+    def test_reviewed_alternate_sources_are_receipt_bound_and_preserve_conflict(self):
+        from msk_ai_builder_legacy_xml import _reviewed_alternate
+        cases=(
+            ("BSE","INE118H01025","154ee0312f74186576d8fd82a7d8c2d9041255e800dfff3a2ec87a6337d09b87","INDAS_118932_1373545_06022025065508.xml","773.54","218.59","768"),
+            ("KALYANKJIL","INE303R01014","164587c8f8be7a4af824a1d860d6176a94fabf324f28848fdff7c491dc169e32","INDAS_118269_1367079_31012025024029.xml","7286.884","218.681","7278"),
+        )
+        for sym,isin,digest,filename,rev,pat,old in cases:
+            args=(IndexMember(sym,isin),DAY,"consolidated",digest,
+                "https://nsearchives.nseindia.in/corporate/xbrl/"+filename,
+                Decimal(rev),Decimal(pat),Decimal(old),Decimal("219"))
+            result=_reviewed_alternate(*args)
+            self.assertEqual(result["status"],"REVIEWED_ALTERNATE_SOURCE_MATCH_ONLY")
+            self.assertTrue(result["original_secondary_discrepancy"])
+            self.assertEqual(result["publication_status"],"WITHHELD")
+            for i,bad in ((0,MEMBER),(1,date(2024,9,30)),(2,"standalone"),
+                          (3,"0"*64),(4,URL),(5,Decimal("0")),(6,Decimal("0")),
+                          (7,Decimal("1")),(8,Decimal("1"))):
+                changed=list(args)
+                changed[i]=bad
+                self.assertIsNone(_reviewed_alternate(*changed))

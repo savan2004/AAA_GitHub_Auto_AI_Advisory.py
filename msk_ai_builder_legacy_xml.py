@@ -244,6 +244,48 @@ def _reviewed_excise_basis(member, period_end, scope, digest, url, revenue):
     return record[1], record[2]
 
 
+# Human-readable review receipts for immutable historic filings. The alternate
+# provider's exact line items are recorded, not inferred from a difference.
+# Keep the original secondary discrepancy visible and block publication.
+_REVIEWED_ALTERNATE = {
+    ("BSE","INE118H01025",date(2024,12,31),"consolidated",
+     "154ee0312f74186576d8fd82a7d8c2d9041255e800dfff3a2ec87a6337d09b87",
+     "https://nsearchives.nseindia.in/corporate/xbrl/INDAS_118932_1373545_06022025065508.xml"):
+    ("768","219","773.54","218.59","773.54","198.73","19.86",
+     "https://nsearchives.nseindia.com/corporate/BSE_06022025185031_NSEIntimationIntegratedfiling.pdf",
+     4,"https://www.moneycontrol.com/news/business/earnings/bse-limited-consolidated-december-2024-net-sales-at-rs-831-74-crore-up-95-2-y-o-y-12933233.html",
+     "Dion Global: net sales; profit before minority plus share of associates"),
+    ("KALYANKJIL","INE303R01014",date(2024,12,31),"consolidated",
+     "164587c8f8be7a4af824a1d860d6176a94fabf324f28848fdff7c491dc169e32",
+     "https://nsearchives.nseindia.in/corporate/xbrl/INDAS_118269_1367079_31012025024029.xml"):
+    ("7278","219","7286.884","218.681","7286.88","218.68","0",
+     "https://nsearchives.nseindia.com/corporate/OutcomeofBoard_30012025173132.pdf",
+     11,"https://www.moneycontrol.com/news/business/earnings/kalyan-jeweller-consolidated-december-2024-net-sales-at-rs-7-286-88-crore-up-39-51-y-o-y-12925467.html",
+     "Dion Global: net sales; net profit for period before minority"),
+}
+
+def _reviewed_alternate(member, period_end, scope, digest, url, revenue, profit, original_revenue, original_profit):
+    record=_REVIEWED_ALTERNATE.get((member.symbol,member.isin,period_end,scope,digest,url))
+    if record is None:
+        return None
+    old_rev,old_pat,issuer_rev,issuer_pat,alt_rev,alt_base,associates,pdf,page,secondary,basis=record
+    if (original_revenue,original_profit,revenue,profit)!=tuple(map(Decimal,(old_rev,old_pat,issuer_rev,issuer_pat))):
+        return None
+    alternate_revenue=Decimal(alt_rev)
+    alternate_profit=Decimal(alt_base)+Decimal(associates)
+    # The source reports two decimal places; require agreement at that precision.
+    if abs(revenue-alternate_revenue)>Decimal("0.005") or abs(profit-alternate_profit)>Decimal("0.005"):
+        return None
+    return {"status":"REVIEWED_ALTERNATE_SOURCE_MATCH_ONLY",
+            "original_secondary_discrepancy":True,
+            "alternate_revenue_cr":str(alternate_revenue),
+            "alternate_profit_cr":str(alternate_profit),
+            "alternate_profit_base_cr":alt_base,"alternate_associates_cr":associates,
+            "alternate_source_url":secondary,"alternate_basis":basis,
+            "issuer_signed_statement_url":pdf,"issuer_statement_page":page,
+            "source_review_mode":"STATIC_HISTORICAL_REVIEW_NOT_LIVE_PROVIDER",
+            "publication_status":"WITHHELD"}
+
 def verify_legacy_quarter(member,evidence,*,period_end,discovery,download=download_xml,clock=lambda:datetime.now(timezone.utc),audit=None,exchange_listing=None,diagnostic_download=None):
     if (not isinstance(discovery,dict) or discovery.get("status")!="LEGACY_REFERENCES_DISCOVERED_ONLY"
             or (discovery.get("symbol"),discovery.get("isin"),discovery.get("period"),discovery.get("scope"),discovery.get("publication_status"))
@@ -322,7 +364,13 @@ def verify_legacy_quarter(member,evidence,*,period_end,discovery,download=downlo
         if reviewed is not None:
             excise,excise_source=reviewed
             comparable_revenue=revenue-excise
-    if abs(comparable_revenue-Decimal(str(expected.revenue_cr)))>Decimal("0.51") or abs(profit-Decimal(str(expected.profit_cr)))>Decimal("0.51"):
+    alternate=None
+    mismatch=(abs(comparable_revenue-Decimal(str(expected.revenue_cr)))>Decimal("0.51")
+              or abs(profit-Decimal(str(expected.profit_cr)))>Decimal("0.51"))
+    if mismatch and excise is None:
+        alternate=_reviewed_alternate(member,period_end,evidence.scope,sha256(body).hexdigest(),
+            url,revenue,profit,Decimal(str(expected.revenue_cr)),Decimal(str(expected.profit_cr)))
+    if mismatch and alternate is None:
         if audit is not None:
             audit({"status":"LEGACY_NUMERIC_MISMATCH_OBSERVED_ONLY","symbol":member.symbol,
                    "period":period_end.isoformat(),"scope":evidence.scope,"publication_status":"WITHHELD",
@@ -339,6 +387,8 @@ def verify_legacy_quarter(member,evidence,*,period_end,discovery,download=downlo
             "disclosed_excise_cr":str(excise) if excise is not None else None,
             "excise_disclosure_source":excise_source,
             "revenue_comparison_basis":"NET_OF_REVIEWED_ISSUER_EXCISE" if excise is not None else "ISSUER_REVENUE_FROM_OPERATIONS",
+            "alternate_source_review":alternate,
+            "original_secondary_discrepancy":mismatch,
             "source_format":"legacy_nbfc_indas_xml_OneD" if nbfc else "legacy_indas_xml_OneD","publication_status":"WITHHELD",
             "identity_basis":identity_basis,"exchange_listing_sha256":metadata_digest,
             "exchange_listing_source":LEGACY_ENDPOINT if metadata_digest else None,
