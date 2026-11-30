@@ -5,10 +5,27 @@ import shutil
 from tempfile import TemporaryDirectory
 import subprocess
 import unittest
+import uuid
 from isolated_verifier import PodmanRunner, REPRODUCED_EXIT, file_hash, fingerprint, make_verifier
 from repair_engine import Verification
 
 IMAGE=os.getenv("MSK_PHASE3_PODMAN_IMAGE")
+
+class PublicFixtureRunner(PodmanRunner):
+    """Diagnostic output ONLY for fixed public synthetic code, never model output."""
+    def run(self,source,trusted,argv):
+        name="engineering-fixture-"+uuid.uuid4().hex
+        try:
+            result=subprocess.run(self.command(name,source,trusted,argv),
+                capture_output=True,stdin=subprocess.DEVNULL,timeout=self.timeout)
+            print("ROOTLESS_FIXTURE_EXIT",source.name,argv[-1],result.returncode,flush=True)
+            if result.returncode not in (0,REPRODUCED_EXIT):
+                print("ROOTLESS_FIXTURE_DIAGNOSTIC",result.stderr[:2048].decode("utf-8","replace"),flush=True)
+            return result.returncode
+        finally:
+            subprocess.run([self.executable,"--remote=false","rm","-f","--ignore",name],
+                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15,check=True)
+
 
 @unittest.skipUnless(IMAGE,"requires explicit disposable rootless fixture image")
 class RootlessAcceptance(unittest.TestCase):
@@ -16,7 +33,7 @@ class RootlessAcceptance(unittest.TestCase):
         executable=shutil.which("podman")
         self.assertIsNotNone(executable)
         self.assertNotEqual(os.geteuid(),0)
-        runner=PodmanRunner(IMAGE,approved=True,executable=executable,timeout=90)
+        runner=PublicFixtureRunner(IMAGE,approved=True,executable=executable,timeout=90)
         self.assertEqual(os.getenv("MSK_PHASE3_HOST_SENTINEL"),"fixture-not-a-real-secret")
         with TemporaryDirectory(prefix="msk-rootless-fixture-") as tmp:
             root=Path(tmp)
@@ -37,11 +54,12 @@ class RootlessAcceptance(unittest.TestCase):
                 {"path":"math_logic.py","before_sha256":scope["math_logic.py"],"content":"def add(a,b):\n    return a+b\n"},
                 {"path":"test_math_logic.py","before_sha256":scope["test_math_logic.py"],"content":"# synthetic regression fixture\n"}]}
             # Check isolation before executing even the fixed arithmetic fixture.
-            isolation="""import os, pathlib, runpy, sys
+            isolation="""import os, socket, runpy, sys
 from pathlib import Path
-assert os.getuid() == 65532
-assert "MSK_PHASE3_HOST_SENTINEL" not in os.environ
-assert set(os.listdir("/sys/class/net")) <= {"lo"}
+assert os.getuid() != 0, "root identity"
+assert os.getuid() == EXPECTED_UID, "mapped identity mismatch"
+assert "MSK_PHASE3_HOST_SENTINEL" not in os.environ, "host environment leak"
+assert {name for _,name in socket.if_nameindex()} <= {"lo"}, "network interface leak"
 status=dict(line.split(":",1) for line in Path("/proc/self/status").read_text().splitlines() if ":" in line)
 assert int(status["CapEff"].strip(),16)==0
 assert status["NoNewPrivs"].strip()=="1"
@@ -53,7 +71,7 @@ for directory in ("/work","/checks"):
     else:
         raise AssertionError("read-only mount violated")
 add=runpy.run_path("/work/math_logic.py")["add"]
-"""
+""".replace("EXPECTED_UID",str(os.getuid()))
             (trusted/"regression.py").write_text(isolation+"sys.exit(0 if add(2,3)==5 else 42)\n")
             (trusted/"suite.py").write_text(isolation+"sys.exit(0 if all(add(a,b)==a+b for a,b in [(0,0),(-4,2),(17,2)]) else 1)\n")
             candidate=fingerprint({"base":base,"project":"msk","proposal":proposal})

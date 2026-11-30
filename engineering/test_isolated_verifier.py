@@ -48,7 +48,7 @@ class VerifierTests(unittest.TestCase):
     def test_command_isolation_contract(self):
         r=object.__new__(PodmanRunner); r.executable="/usr/bin/podman"; r.image="sha256:"+"a"*64
         command=r.command("test",Path("/tmp/source"),Path("/tmp/checks"),("/usr/bin/python3","/checks/regression.py"))
-        for flag in ("--remote=false","--pull=never","--network=none","--read-only","--cap-drop=all","--http-proxy=false","--memory=512m","--pids-limit=64"):
+        for flag in ("--remote=false","--pull=never","--network=none","--read-only","--cap-drop=all","--http-proxy=false","--memory=512m","--pids-limit=64","--userns=keep-id","--image-volume=ignore"):
             self.assertIn(flag,command)
         self.assertIn("/tmp/source:/work:ro",command)
         self.assertIn("/tmp/checks:/checks:ro",command)
