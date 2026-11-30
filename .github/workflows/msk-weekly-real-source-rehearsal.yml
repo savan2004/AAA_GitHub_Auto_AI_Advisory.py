@@ -7,6 +7,8 @@ on:
       - 'msk_ai_builder_quarter_check.py'
       - 'msk_ai_builder_discovery.py'
       - 'msk_ai_builder_legacy_xml.py'
+      - 'msk_ai_builder_historical_identity.py'
+      - 'tests/test_msk_ai_builder_historical_identity.py'
       - 'tests/test_msk_ai_builder_legacy_xml.py'
       - 'msk_ai_builder_filings.py'
       - 'msk_ai_builder_diagnostics.py'
@@ -45,6 +47,7 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_msk_ai_builder_bank_accounting.py' -v
       - run: python -m unittest discover -s tests -p 'test_msk_ai_builder_discovery.py' -v
       - run: python -m unittest discover -s tests -p 'test_msk_ai_builder_legacy_xml.py' -v
+      - run: python -m unittest discover -s tests -p 'test_msk_ai_builder_historical_identity.py' -v
       - run: python -m unittest discover -s tests -p 'test_msk_ai_builder_quarter_check.py' -v
       - name: Test machine-readable failure diagnosis without full market refresh
         run: python -m unittest discover -s tests -p 'test_msk_ai_builder_diagnostics.py' -v
@@ -172,9 +175,26 @@ jobs:
               return verify_legacy_quarter(member,evidence,period_end=period_end,discovery=discovery,
                   audit=lambda value:record_legacy(member.symbol,period_end,"xml_schema",value),
                   exchange_listing=fetch_legacy_listing)
+          from msk_ai_builder_historical_identity import (
+              check_history_with_transition,historical_legacy_discovery,historical_legacy_verify)
+          from msk_ai_builder_quarter_check import check_historical_quarter
+          numeric_audit = {}
+          def verify_history(member,evidence,*,period_end):
+              def compare(m,e,*,period_end):
+                  def record(value):
+                      key = m.symbol + "/" + period_end.isoformat()
+                      numeric_audit[key] = value
+                      persist(historical_numeric_diagnostics=numeric_audit)
+                  return check_historical_quarter(m,e,period_end=period_end,audit=record)
+              return check_history_with_transition(member,evidence,period_end=period_end,verify=compare)
+          def discover_history(member,evidence,*,period_end):
+              return historical_legacy_discovery(member,evidence,period_end=period_end,discover=discover_with_audit)
+          def verify_legacy_history(member,evidence,*,period_end,discovery):
+              return historical_legacy_verify(member,evidence,period_end=period_end,
+                  discovery=discovery,verify=verify_with_audit)
           history = audit_quarter_history(staged_companies, primary_checks,
-              deadline_seconds=420, checkpoint=lambda result:persist(quarter_history=result),
-              legacy_discover=discover_with_audit,legacy_verify=verify_with_audit)
+              verify=verify_history,deadline_seconds=420, checkpoint=lambda result:persist(quarter_history=result),
+              legacy_discover=discover_history,legacy_verify=verify_legacy_history)
           for row in history["companies"]:
               for period,obs in row["periods"].items():
                   if "legacy_discovery" in obs:
