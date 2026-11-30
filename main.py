@@ -2848,7 +2848,8 @@ def webhook():
     if not _webhook_slots.acquire(blocking=False):
         return "server busy", 503  # Telegram retries non-2xx.
     ledger = globals().get("_durable_update_ledger")
-    if os.getenv("MSK_FAILOVER_ENABLED") == "1" and ledger is None:
+    import os as _failover_os
+    if _failover_os.getenv("MSK_FAILOVER_ENABLED") == "1" and ledger is None:
         _webhook_slots.release()
         return "durable queue required", 503
     reserved_in_memory = False
