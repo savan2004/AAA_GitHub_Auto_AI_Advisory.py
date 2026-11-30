@@ -199,7 +199,7 @@ jobs:
           ledger_file = assets / "ledger.json"
           ledger = json.loads(ledger_file.read_text(encoding="utf-8"))
           runs = ledger.setdefault("runs", [])
-          runs = [entry for entry in runs if entry.get("run_id") != os.environ["RUN_ID"]
+          runs = [entry for entry in runs if entry.get("run_id") != os.environ["RUN_ID"]]
           runs.append({
               "run_id": os.environ["RUN_ID"], "run_url": os.environ["RUN_URL"],
               "commit_sha": os.environ["RUN_SHA"], "mode": os.environ["MODE"],
