@@ -21,7 +21,7 @@ COLUMNS = ("OPNPRIC","HGHPRIC","LWPRIC","CLSPRIC","TTLTRADGVOL")
 
 
 class OfficialDailyDocument:
-    def __init__(self, raw, url, *, session, observed_on, identities, series):
+    def __init__(self, raw, url, *, session, observed_on, identities, series, total_shadow=False):
         if (type(session) is not date or type(observed_on) is not date
                 or session > observed_on or not isinstance(raw,bytes)
                 or not 0 < len(raw) <= 4_000_000 or not official_url(url)
@@ -29,7 +29,7 @@ class OfficialDailyDocument:
                 or not 1 <= len(identities) <= 10):
             raise ValueError("invalid dated official document")
         identities,series=dict(identities),dict(series)
-        accepted,bad=archive_rows(raw,identities,session,series=series)
+        accepted,bad=archive_rows(raw,identities,session,series=series,total_shadow=total_shadow)
         # The complete archive parser above rejects malformed dates, identity,
         # duplicate rows and invalid OHLCV. Extract only accepted exact rows.
         receipts={}
