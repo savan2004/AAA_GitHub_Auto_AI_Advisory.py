@@ -12,6 +12,8 @@ on:
       - 'tests/test_msk_ai_builder_legacy_xml.py'
       - 'msk_ai_builder_filings.py'
       - 'msk_ai_builder_diagnostics.py'
+      - 'msk_ai_builder_bank.py'
+      - 'tests/test_msk_ai_builder_bank.py'
       - 'tests/test_msk_ai_builder_diagnostics.py'
       - 'tests/test_msk_ai_builder_bank_accounting.py'
       - 'msk_ai_builder_weekly*.py'
@@ -203,6 +205,16 @@ jobs:
                       print("LEGACY_NUMERIC_RESULT",row["symbol"],period,
                             obs.get("legacy_verification",obs["status"]))
           persist(quarter_history=history)
+          # Explicitly exercise durable recovery memory only on disposable CI PostgreSQL.
+          recovery_digest = bank.save_recovery_memory(version,history)
+          assert bank.save_recovery_memory(version,history) == recovery_digest
+          stored_digest, stored_memory = bank.read_recovery_memory(version)
+          assert stored_digest == recovery_digest and stored_memory["matched"] == history["matched"]
+          assert stored_memory["publication_status"] == "WITHHELD" and not stored_memory["production_ready"]
+          assert bank.read_staging()[0] == version
+          persist(recovery_memory={"digest":recovery_digest,"records":len(stored_memory["records"]),
+              "publication_status":"WITHHELD","database":"disposable_ci"})
+          print("RECOVERY_MEMORY_PERSISTED", recovery_digest, len(stored_memory["records"]))
           print("HISTORICAL_QUARTER_COVERAGE",json.dumps({
               k:v for k,v in history.items() if k!="companies"},sort_keys=True))
           for row in history["companies"]:

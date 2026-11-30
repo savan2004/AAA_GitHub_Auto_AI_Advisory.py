@@ -25,7 +25,39 @@ def encode(rows,reviews=None,now=NOW,close=CLOSE):
     return encode_snapshot(rows,reviewed_at=now,close_date=close,
                            reviews={} if reviews is None else reviews,now=now)
 
+def recovery_report(snapshot):
+    rows=[]
+    for c in snapshot["companies"]:
+        periods={}
+        for i,p in enumerate(c["quarterly"]):
+            key=p["end"]
+            periods[key]={"symbol":c["symbol"],"isin":c["isin"],"scope":c["scope"],"period":key,
+                "status":"LATEST_QUARTER_MATCHED_ONLY" if i==7 else "FILING_METADATA_COVERAGE",
+                "publication_status":"WITHHELD","document_sha256":"a"*64,
+                "raw_provider_body":"never store this"}
+        rows.append({"symbol":c["symbol"],"isin":c["isin"],"scope":c["scope"],
+                     "periods":periods,"publication_status":"WITHHELD"})
+    return {"companies":rows,"publication_status":"WITHHELD","requested":len(rows)*8,"matched":len(rows)}
+
 class BankContractTests(unittest.TestCase):
+    def test_recovery_memory_is_compact_and_does_not_approve(self):
+        from msk_ai_builder_bank import encode_recovery_memory
+        snap=json.loads(encode([company()])[1])
+        report=recovery_report(snap)
+        digest,raw=encode_recovery_memory(report,snap)
+        saved=json.loads(raw)
+        self.assertEqual(len(digest),64)
+        self.assertEqual(saved["matched"],1)
+        self.assertEqual(len(saved["records"]),8)
+        self.assertTrue(all(r["revalidation_required"] for r in saved["records"]))
+        self.assertFalse(saved["production_ready"])
+        self.assertNotIn("raw_provider_body",raw)
+        with self.assertRaises(BankError):
+            encode_recovery_memory(dict(report,matched=8),snap)
+        report["companies"][0]["isin"]="WRONG"
+        with self.assertRaises(BankError):
+            encode_recovery_memory(report,snap)
+
     def test_canonical_order_and_publication_block(self):
         a,b=company(),company("TESTB",2)
         version,raw=encode([a,b])
@@ -108,6 +140,25 @@ class PostgresBankTests(unittest.TestCase):
         self.assertEqual(b.read_for_review(now=later+timedelta(days=9))[0],v2)
         with self.assertRaisesRegex(BankError,"PRODUCTION_PUBLICATION_DISABLED"):
             b.read_for_customer()
+    def test_recovery_memory_persistence_idempotency_and_integrity(self):
+        b=self.bank
+        version=b.replace([company()],reviewed_at=NOW,close_date=CLOSE,
+                         reviews={},expected_version=None,now=NOW)
+        self.assertIsNone(b.read_recovery_memory(version))
+        snapshot=b.read_staging(now=NOW)[1]
+        report=recovery_report(snapshot)
+        digest=b.save_recovery_memory(version,report)
+        self.assertEqual(b.save_recovery_memory(version,report),digest)
+        self.assertEqual(b.read_recovery_memory(version)[0],digest)
+        self.assertEqual(b.read_staging(now=NOW)[0],version)
+        with self.connect(None) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM msk_builder_research.recovery_memory").fetchone()[0],1)
+            conn.execute("UPDATE msk_builder_research.recovery_memory SET payload='{}' WHERE snapshot_version=%s",(version,))
+        with self.assertRaisesRegex(BankError,"RECOVERY_MEMORY_CORRUPT"):
+            b.read_recovery_memory(version)
+        with self.assertRaisesRegex(BankError,"PRODUCTION_PUBLICATION_DISABLED"):
+            b.read_for_customer()
+
     def test_corrupt_snapshot_rejected(self):
         v=self.bank.replace([company()],reviewed_at=NOW,close_date=CLOSE,
                             reviews={},expected_version=None,now=NOW)

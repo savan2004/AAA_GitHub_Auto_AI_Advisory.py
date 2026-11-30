@@ -157,6 +157,79 @@ def encode_snapshot(companies, *, reviewed_at, close_date, reviews, now):
         raise BankError("SNAPSHOT_TOO_LARGE")
     return sha256(raw.encode()).hexdigest(),raw
 
+RECOVERY_MAX_BYTES=128_000
+_RECOVERY_MATCHES=frozenset(("LATEST_QUARTER_MATCHED_ONLY","HISTORICAL_QUARTER_MATCHED_ONLY"))
+_RECOVERY_DIGEST=re.compile(r"[0-9a-f]{64}\Z")
+_RECOVERY_CODE=re.compile(r"[A-Z][A-Z0-9_]{1,119}\Z")
+_RECOVERY_SCHEMA="""CREATE TABLE IF NOT EXISTS msk_builder_research.recovery_memory (
+    snapshot_version CHAR(64) NOT NULL REFERENCES msk_builder_research.snapshots(version),
+    digest CHAR(64) NOT NULL,
+    payload TEXT NOT NULL CHECK(octet_length(payload)<=128000),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY(snapshot_version,digest)
+)"""
+
+def encode_recovery_memory(report, snapshot):
+    """Store compact public-only audit hints, never reusable approval or raw provider bodies."""
+    from msk_ai_builder_diagnostics import _history_reason, history_recovery_route
+    if (not isinstance(report,dict) or report.get("publication_status")!="WITHHELD"
+        or not isinstance(snapshot,dict) or snapshot.get("publication_status")!="WITHHELD"
+        or not isinstance(snapshot.get("companies"),list) or not isinstance(report.get("companies"),list)):
+        raise BankError("RECOVERY_INVALID")
+    expected={(r["symbol"],r["isin"],r["scope"],p["end"])
+              for r in snapshot["companies"] for p in r["quarterly"]}
+    records=[]
+    seen=set()
+    for row in report["companies"]:
+        if not isinstance(row,dict) or row.get("publication_status")!="WITHHELD" or not isinstance(row.get("periods"),dict):
+            raise BankError("RECOVERY_INVALID")
+        for period,obs in row["periods"].items():
+            key=(row.get("symbol"),row.get("isin"),row.get("scope"),period)
+            if key not in expected or key in seen or not isinstance(obs,dict) or obs.get("publication_status")!="WITHHELD":
+                raise BankError("RECOVERY_IDENTITY")
+            seen.add(key)
+            symbol,isin,scope,period=key
+            status=obs.get("status")
+            if not isinstance(status,str) or not _RECOVERY_CODE.fullmatch(status):
+                raise BankError("RECOVERY_STATUS")
+            matched=status in _RECOVERY_MATCHES
+            item={"symbol":symbol,"isin":isin,"scope":scope,"period":period,
+                  "status":status,"publication_status":"WITHHELD","revalidation_required":True}
+            if matched:
+                digest=obs.get("document_sha256")
+                if ((obs.get("symbol"),obs.get("isin"),obs.get("scope"),obs.get("period"))!=key
+                    or not isinstance(digest,str) or not _RECOVERY_DIGEST.fullmatch(digest)):
+                    raise BankError("RECOVERY_RECEIPT")
+                item["document_sha256"]=digest
+            else:
+                reason=_history_reason(obs)
+                item.update(reason_code=reason,route=history_recovery_route(reason))
+            trace=obs.get("recovery_retry")
+            item["retry_attempted"]=isinstance(trace,dict)
+            if isinstance(trace,dict):
+                prior=trace.get("prior_reason")
+                if isinstance(prior,str) and _RECOVERY_CODE.fullmatch(prior):
+                    item["prior_reason"]=prior
+            source=obs.get("source_recovery")
+            if isinstance(source,dict):
+                verification=source.get("verification")
+                item["source_recovery_attempted"]=True
+                item["source_corroborated"]=isinstance(verification,dict) and verification.get("verified") is True and matched
+            records.append(item)
+    if seen!=expected or not 1<=len(records)<=160:
+        raise BankError("RECOVERY_COVERAGE")
+    matched=sum(r["status"] in _RECOVERY_MATCHES for r in records)
+    if report.get("requested")!=len(records) or report.get("matched")!=matched:
+        raise BankError("RECOVERY_COUNTS")
+    payload={"schema_version":1,"publication_status":"WITHHELD","production_ready":False,
+             "requested":len(records),"matched":matched,
+             "records":sorted(records,key=lambda r:(r["symbol"],r["period"]))}
+    raw=json.dumps(payload,sort_keys=True,separators=(",",":"),allow_nan=False,ensure_ascii=True)
+    if len(raw.encode())>RECOVERY_MAX_BYTES:
+        raise BankError("RECOVERY_TOO_LARGE")
+    return sha256(raw.encode()).hexdigest(),raw
+
+
 class WeeklyResearchBank:
     """Explicitly initialized MSK schema. Transactional immutable snapshot + head.
 
@@ -223,6 +296,38 @@ class WeeklyResearchBank:
     def read_for_review(self,*,now=None):
         # Internal recovery only; stale evidence can identify incumbents, never serve customers.
         return self._read_head(now=now,allow_stale=True)
+
+    def save_recovery_memory(self,version,report):
+        """Explicit staging-only persistence. Never changes the research head."""
+        if not isinstance(version,str) or not _RECOVERY_DIGEST.fullmatch(version):
+            raise BankError("RECOVERY_VERSION")
+        with self._connect(self._dsn) as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(%s)",(LOCK,))
+            row=conn.execute("SELECT payload FROM msk_builder_research.snapshots WHERE version=%s",(version,)).fetchone()
+            if row is None or sha256(row[0].encode()).hexdigest()!=version:
+                raise BankError("RECOVERY_SNAPSHOT_MISSING_OR_CORRUPT")
+            digest,raw=encode_recovery_memory(report,json.loads(row[0]))
+            conn.execute(_RECOVERY_SCHEMA)
+            conn.execute("""INSERT INTO msk_builder_research.recovery_memory(snapshot_version,digest,payload)
+                VALUES(%s,%s,%s) ON CONFLICT(snapshot_version,digest) DO NOTHING""",(version,digest,raw))
+        return digest
+
+    def read_recovery_memory(self,version):
+        """Read the latest stored diagnostic only; callers must revalidate sources."""
+        if not isinstance(version,str) or not _RECOVERY_DIGEST.fullmatch(version):
+            raise BankError("RECOVERY_VERSION")
+        with self._connect(self._dsn) as conn:
+            exists=conn.execute("SELECT to_regclass('msk_builder_research.recovery_memory')").fetchone()
+            if exists is None or exists[0] is None:
+                return None
+            row=conn.execute("""SELECT digest,payload FROM msk_builder_research.recovery_memory
+                WHERE snapshot_version=%s ORDER BY created_at DESC,digest DESC LIMIT 1""",(version,)).fetchone()
+        if row is None:
+            return None
+        digest,raw=row
+        if sha256(raw.encode()).hexdigest()!=digest:
+            raise BankError("RECOVERY_MEMORY_CORRUPT")
+        return digest,json.loads(raw)
 
     def read_for_customer(self):
         raise BankError("PRODUCTION_PUBLICATION_DISABLED")
