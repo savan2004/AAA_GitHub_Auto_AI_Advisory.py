@@ -59,6 +59,18 @@ def load_membership(*, get=fetch):
     raise ValueError("official Total Market roster unavailable or inconsistent")
 
 
+def phase4_quality(gate):
+    """Owner-approved 700 minimum; retain 735 as preferred, never promote to production."""
+    matched = gate.get("matched", 0)
+    eligible = (gate.get("target") == 750 and gate.get("exact_identity_audit_consistent") is True
+                and type(matched) is int and 700 <= matched <= 750
+                and gate.get("missing") == 750 - matched)
+    return {"minimum_acceptable": 700, "preferred_minimum": 735,
+            "minimum_met": eligible, "preferred_met": eligible and matched >= 735,
+            "quality": ("preferred" if matched >= 735 else "acceptable") if eligible else "withheld",
+            "production_ready": False}
+
+
 def identity_audit(report, session, *, audit=None):
     if audit is None:
         audit = lambda day: probe(day, roster_urls=ROSTERS, roster_parser=parse_total)
@@ -78,6 +90,7 @@ def identity_audit(report, session, *, audit=None):
     gate["exact_identity_audit_consistent"] = bool(consistent)
     gate["unverified_symbols"] = sorted(s for s,r in rows.items()
                                         if r.get("batch_status") != "observed" or not r["latest_raw_ohlcv_match"])
+    gate["phase4_quality"] = phase4_quality(gate)
     return gate, evidence
 
 
@@ -90,9 +103,10 @@ def recovery_bank(report, session):
 
 
 def daily_stage_pass(report):
-    return all(report.get(key, {}).get("stage_eligible") is True for key in
-               ("first_100_gate", "first_250_gate", "first_500_gate",
-                "daily_shadow_coverage", "exact_identity_daily_coverage"))
+    return (all(report.get(key, {}).get("stage_eligible") is True for key in
+                ("first_100_gate", "first_250_gate", "first_500_gate"))
+            and phase4_quality(report.get("exact_identity_daily_coverage", {}))["minimum_met"]
+            and report.get("daily_shadow_coverage") == report.get("exact_identity_daily_coverage"))
 
 
 def main():
@@ -115,6 +129,7 @@ def main():
     report["counts"], report["status"] = summarize(report["stocks"], completed=report["completed"], target=750)
     report["pre_identity_daily_shadow_coverage"] = report.get("daily_shadow_coverage")
     report["daily_shadow_coverage"] = report["exact_identity_daily_coverage"]
+    report["phase4_quality"] = phase4_quality(report["exact_identity_daily_coverage"])
     if len(report["stocks"]) == 750:
         for n in (100,250,500):
             first = dict(list(report["stocks"].items())[:n])
