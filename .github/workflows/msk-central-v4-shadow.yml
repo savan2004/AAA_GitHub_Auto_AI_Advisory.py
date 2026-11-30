@@ -9,6 +9,7 @@ on:
       - 'scripts/msk_central_10_pilot.py'
       - 'scripts/msk_central_100_pilot.py'
       - 'scripts/msk_central_250_pilot.py'
+      - 'scripts/msk_central_500_pilot.py'
       - '.github/workflows/msk-central-v4-shadow.yml'
 permissions:
   contents: read
@@ -20,11 +21,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run dependency-free isolated contracts
         run: python3 -m unittest discover -s tests -p 'test_msk_central_*_v4.py' -v
-  phase-two-daily-shadow-pilot:
+  phase-three-daily-shadow-pilot:
     if: github.event.pull_request.number == 300
     needs: offline
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       MSK_RESEARCH_ONLY: '1'
       PYTHONPATH: .
@@ -35,15 +36,15 @@ jobs:
           python-version: '3.11'
       - name: Install existing public data dependencies
         run: python -m pip install numpy==1.26.4 pandas==2.2.2 requests==2.32.3 yfinance==0.2.61 curl_cffi==0.7.4 "pypdf>=5.0,<7.0"
-      - name: Test Nifty 100 then Midcap 150 in bounded batches (daily shadow only)
-        run: python -m scripts.msk_central_250_pilot --session 2026-11-27
+      - name: Test 100 then 250 then 500 official-roster stocks in bounded batches (daily shadow only)
+        run: python -m scripts.msk_central_500_pilot --session 2026-11-27
       - name: Retain missing-data recovery bank even on incomplete pilot
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: msk-phase2-250-shadow-evidence
+          name: msk-phase3-500-shadow-evidence
           path: |
-            msk_250_missing_data.json
-            msk_250_pilot_report.json
+            msk_500_missing_data.json
+            msk_500_pilot_report.json
           if-no-files-found: warn
           retention-days: 7
