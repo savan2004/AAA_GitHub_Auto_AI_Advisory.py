@@ -157,7 +157,7 @@ jobs:
               "Full 20-company latest-quarter match not met; see SOURCE_FAILURE_DIAGNOSTIC and attached report")
           # Keep already verified latest observations; exercise seven missing
           # historical periods per company without approving or writing production.
-          from msk_ai_builder_discovery import discover_legacy_quarter
+          from msk_ai_builder_discovery import discover_legacy_quarter, fetch_legacy_listing
           from msk_ai_builder_legacy_xml import verify_legacy_quarter
           legacy_audit = {}
           def record_legacy(symbol,period,kind,value):
@@ -170,7 +170,8 @@ jobs:
                   audit=lambda value:record_legacy(member.symbol,period_end,"metadata",value))
           def verify_with_audit(member,evidence,*,period_end,discovery):
               return verify_legacy_quarter(member,evidence,period_end=period_end,discovery=discovery,
-                  audit=lambda value:record_legacy(member.symbol,period_end,"xml_schema",value))
+                  audit=lambda value:record_legacy(member.symbol,period_end,"xml_schema",value),
+                  exchange_listing=fetch_legacy_listing)
           history = audit_quarter_history(staged_companies, primary_checks,
               deadline_seconds=420, checkpoint=lambda result:persist(quarter_history=result),
               legacy_discover=discover_with_audit,legacy_verify=verify_with_audit)
