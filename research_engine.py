@@ -80,24 +80,13 @@ def is_financial_sector(sector: Optional[str]) -> bool:
 # TECHNICALS
 # ══════════════════════════════════════════════════════════════════════════
 def _swing_levels(h: pd.Series, l: pd.Series, window: int = 5, lookback: int = 180):
-    hh, ll = h.iloc[-lookback:], l.iloc[-lookback:]
-    highs, lows = [], []
-    for i in range(window, len(hh) - window):
-        if hh.iloc[i] == hh.iloc[i - window:i + window + 1].max():
-            highs.append(float(hh.iloc[i]))
-        if ll.iloc[i] == ll.iloc[i - window:i + window + 1].min():
-            lows.append(float(ll.iloc[i]))
-    return highs, lows
+    from msk_indicator_math import confirmed_swing_levels
+    return confirmed_swing_levels(h,l,window=window,lookback=lookback)
 
 
 def _cluster(levels: List[float], tol: float = 0.012) -> List[float]:
-    out: List[List[float]] = []
-    for lv in sorted(levels):
-        if out and abs(lv / (sum(out[-1]) / len(out[-1])) - 1) <= tol:
-            out[-1].append(lv)
-        else:
-            out.append([lv])
-    return [sum(g) / len(g) for g in out]
+    from msk_indicator_math import cluster_levels
+    return cluster_levels(levels,tol=tol)
 
 
 def _date_aligned_returns(stock_close, index_close, sessions):
