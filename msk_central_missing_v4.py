@@ -15,11 +15,11 @@ from msk_central_data_v4 import normalize_symbol
 MAX_SYMBOLS = 700
 
 
-def build_recovery_bank(report, session):
+def build_recovery_bank(report, session, *, shadow_750=False):
     if type(session) is not date:
         raise ValueError("session date required")
     stocks = report.get("stocks", {})
-    if not isinstance(stocks, dict) or len(stocks) > MAX_SYMBOLS:
+    if not isinstance(stocks, dict) or len(stocks) > (750 if shadow_750 is True and report.get("target") == 750 else MAX_SYMBOLS):
         raise ValueError("invalid stock report")
     tasks = {}
     def add(symbol, isin, dataset, reason, period):
