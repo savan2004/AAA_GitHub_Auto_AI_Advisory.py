@@ -353,6 +353,62 @@ def discover_history_sources(member, period, scope, *, environ=None, issuer_disc
     return result
 
 
+def verify_history_source_leads(member,evidence,period,leads,*,verify,legacy_discover=None,legacy_verify=None):
+    """Corroborate leads using existing official metadata and strict parsers.
+
+    Never directly download AI-proposed URLs. An exact source must be returned
+    by the independently executed verifier. Unsupported sources remain leads.
+    """
+    from msk_ai_builder_filings import check_url
+    from msk_ai_builder_legacy_xml import check_diagnostic_url
+    result={"status":"NO_SUPPORTED_SOURCE","verified":False,"publication_status":"WITHHELD"}
+    urls=leads.get("urls",[]) if isinstance(leads,dict) else []
+    if not isinstance(urls,list) or len(urls)>3:
+        return result,None
+    integrated,legacy=set(),set()
+    for url in urls:
+        if not _safe_history_source_url(url,member):
+            continue
+        try:
+            integrated.add(check_url(url))
+            continue
+        except EvidenceError:
+            pass
+        try:
+            legacy.add(check_diagnostic_url(url))
+        except EvidenceError:
+            pass
+    obs=None
+    try:
+        if period<date(2025,3,31) and legacy and legacy_discover and legacy_verify:
+            discovery=legacy_discover(member,evidence,period_end=period)
+            refs=discovery.get("references",[]) if isinstance(discovery,dict) else []
+            if (not isinstance(refs,list) or len(refs)!=1 or not isinstance(refs[0],dict)
+                    or refs[0].get("url") not in legacy):
+                return dict(result,status="OFFICIAL_REFERENCE_NOT_CORROBORATED"),None
+            obs=legacy_verify(member,evidence,period_end=period,discovery=discovery)
+            allowed=legacy
+        elif integrated:
+            obs=verify(member,evidence,period_end=period)
+            allowed=integrated
+        else:
+            return result,None
+    except EvidenceError as exc:
+        return dict(result,status="SOURCE_VERIFICATION_FAILED",reason_code=classify_failure(exc)["reason_code"]),None
+    except Exception:
+        return dict(result,status="SOURCE_VERIFICATION_UNAVAILABLE"),None
+    if (not isinstance(obs,dict) or obs.get("filing_url") not in allowed
+        or (obs.get("symbol"),obs.get("isin"),obs.get("period"),obs.get("scope"),
+            obs.get("status"),obs.get("publication_status"))!=(
+            member.symbol,member.isin,period.isoformat(),evidence.scope,
+            "HISTORICAL_QUARTER_MATCHED_ONLY","WITHHELD")
+        or not isinstance(obs.get("document_sha256"),str)
+        or not re.fullmatch(r"[0-9a-f]{64}",obs["document_sha256"])):
+        return dict(result,status="OFFICIAL_REFERENCE_NOT_CORROBORATED"),None
+    return dict(result,status="OFFICIAL_SOURCE_MATCHED_ONLY",verified=True,
+                filing_url=obs["filing_url"],document_sha256=obs["document_sha256"]),obs
+
+
 def build_historical_recovery_queue(rows):
     """Deterministic unresolved work bank; never changes a financial observation."""
     pending=[]
@@ -503,7 +559,17 @@ def audit_quarter_history(companies, latest_checks, *, verify=None,
         obs=rows[c.member.symbol]["periods"][item["period"]]
         leads=discover_history_sources(c.member,period,c.evidence.scope,environ=environ,
                                       issuer_discover=issuer_discover,ai_discover=ai_discover)
-        rows[c.member.symbol]["periods"][item["period"]]={**obs,"source_recovery":leads}
+        verification={"status":"NOT_ATTEMPTED","verified":False,"publication_status":"WITHHELD"}
+        recovered=None
+        if leads["urls"] and clock()-started<deadline_seconds:
+            verification,recovered=verify_history_source_leads(c.member,c.evidence,period,leads,
+                verify=verify,legacy_discover=legacy_discover,legacy_verify=legacy_verify)
+        trace={**leads,"verification":verification}
+        if recovered is not None and matched(recovered,c,period,"HISTORICAL_QUARTER_MATCHED_ONLY"):
+            rows[c.member.symbol]["periods"][item["period"]]={**recovered,
+                "source_recovery":trace,"prior_source_failure":obs}
+        else:
+            rows[c.member.symbol]["periods"][item["period"]]={**obs,"source_recovery":trace}
         if checkpoint:
             checkpoint(snapshot())
     return snapshot()

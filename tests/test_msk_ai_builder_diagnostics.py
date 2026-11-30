@@ -171,6 +171,61 @@ class ResearchFailureDiagnostics(unittest.TestCase):
         self.assertEqual(result["publication_status"],"WITHHELD")
         self.assertFalse(result["verified"])
 
+
+    def test_discovered_source_requires_exact_independent_receipt(self):
+        from msk_ai_builder_diagnostics import verify_history_source_leads
+        snap,listing,download=self.inputs()
+        period=snap.quarterly[-2].end
+        observation={"symbol":MEMBER.symbol,"isin":MEMBER.isin,"period":period.isoformat(),
+            "scope":snap.scope,"status":"HISTORICAL_QUARTER_MATCHED_ONLY",
+            "publication_status":"WITHHELD","filing_url":URL,"document_sha256":"a"*64}
+        leads={"urls":[URL]}
+        verify=Mock(return_value=observation)
+        trace,recovered=verify_history_source_leads(MEMBER,snap,period,leads,verify=verify)
+        self.assertEqual(recovered,observation)
+        self.assertTrue(trace["verified"])
+        verify.assert_called_once_with(MEMBER,snap,period_end=period)
+        for change in ({"isin":"WRONG"},{"period":"2000-01-01"},{"scope":"wrong"},
+                       {"publication_status":"APPROVED"},{"filing_url":URL.replace("nsearchives","archives")},
+                       {"document_sha256":"invalid"},{"status":"LATEST_QUARTER_MATCHED_ONLY"}):
+            trace,recovered=verify_history_source_leads(MEMBER,snap,period,leads,
+                verify=Mock(return_value=dict(observation,**change)))
+            self.assertIsNone(recovered)
+            self.assertFalse(trace["verified"])
+        bad=Mock()
+        trace,recovered=verify_history_source_leads(MEMBER,snap,period,
+            {"urls":["https://evil.example/filing.xml","https://www.bseindia.com/XBRLFILES/fixture.xml"]},verify=bad)
+        bad.assert_not_called()
+        self.assertIsNone(recovered)
+        self.assertEqual(trace["status"],"NO_SUPPORTED_SOURCE")
+
+    def test_history_source_retry_integration_preserves_prior_failure(self):
+        from types import SimpleNamespace
+        from collections import Counter
+        from msk_ai_builder_diagnostics import audit_quarter_history
+        snap,listing,download=self.inputs()
+        latest=diagnose_quarter(MEMBER,snap,listing=listing,download=download,clock=lambda:NOW)
+        company=SimpleNamespace(member=MEMBER,evidence=snap)
+        period=snap.quarterly[-2].end
+        attempts=Counter()
+        def verify(member,evidence,*,period_end):
+            attempts[period_end]+=1
+            if period_end==period and attempts[period_end]==1:
+                raise EvidenceError("FILING_METADATA_COVERAGE")
+            return dict(latest,period=period_end.isoformat(),status="HISTORICAL_QUARTER_MATCHED_ONLY")
+        ai=Mock(return_value={"urls":[URL]})
+        env={"MSK_BUILDER_AI_SOURCE_HINTS":"1","MSK_AI_RECOVERY_FREE_CONFIRMED":"1"}
+        report=audit_quarter_history([company],[latest],verify=verify,clock=lambda:0,
+            environ=env,ai_discover=ai)
+        self.assertEqual(report["matched"],8)
+        self.assertEqual(report["recovery_queue"]["pending_count"],0)
+        obs=report["companies"][0]["periods"][period.isoformat()]
+        self.assertEqual(obs["prior_source_failure"]["status"],"FILING_METADATA_COVERAGE")
+        self.assertTrue(obs["source_recovery"]["verification"]["verified"])
+        self.assertEqual(obs["publication_status"],"WITHHELD")
+        self.assertEqual(attempts[period],2)
+        self.assertEqual(attempts[snap.quarterly[-1].end],0)
+
     def inputs(self):
         return QuarterCheckTests().setup_inputs()
 
