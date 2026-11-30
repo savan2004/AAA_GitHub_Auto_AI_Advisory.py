@@ -75,7 +75,7 @@ class SyntheticLedger:
         self.claimed_users.pop(update_id)
 
 
-def webhook_harness(ledger):
+def webhook_harness(ledger, *, failover_enabled=False):
     source = MAIN_FILE.read_text(encoding="utf-8")
     names = {"_process_webhook", "_complete_durable_webhook", "webhook"}
     nodes = []
@@ -90,6 +90,8 @@ def webhook_harness(ledger):
     executor = ImmediateExecutor()
     ns = {
         "hmac": hmac, "json": json, "WEBHOOK_SECRET": SECRET,
+        "os": SimpleNamespace(getenv=lambda key, default=None: (
+            "1" if failover_enabled else "0") if key == "MSK_FAILOVER_ENABLED" else default),
         "logger": logging.getLogger("msk-durable-test"),
         "bot": bot,
         "telebot": SimpleNamespace(types=SimpleNamespace(
@@ -178,6 +180,25 @@ class WebhookReplayTests(unittest.TestCase):
         executor.reject = False
         self.assertEqual(send(update_id=1230), ("ok", 200))
         self.assertEqual(bot.received, [1230])
+
+    def test_failover_without_durable_ledger_never_dispatches(self):
+        ns, bot, _, send = webhook_harness(None, failover_enabled=True)
+        for _ in range(2):
+            self.assertEqual(send(), ("durable queue required", 503))
+            self.assertEqual(bot.received, [])
+            self.assertTrue(ns["_webhook_slots"].acquire(blocking=False))
+            ns["_webhook_slots"].release()
+        self.assertEqual(ns["_processed_updates_set"], set())
+
+    def test_failover_with_durable_ledger_keeps_restart_idempotency(self):
+        ledger = SyntheticLedger()
+        _, first, _, send = webhook_harness(ledger, failover_enabled=True)
+        self.assertEqual(send(), ("ok", 200))
+        _, second, _, retry = webhook_harness(ledger, failover_enabled=True)
+        self.assertEqual(retry(), ("ok", 200))
+        self.assertEqual(first.received, [1200])
+        self.assertEqual(second.received, [])
+        self.assertEqual(ledger.statuses[1200], "dispatched")
 
     def test_invalid_header_or_update_id_cannot_create_claim(self):
         ledger = SyntheticLedger()
