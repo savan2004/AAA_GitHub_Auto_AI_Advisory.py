@@ -90,13 +90,20 @@ class RecoveryQueue:
             db.executemany("INSERT INTO recovery(id,project,symbol,isin,dataset,period,session,priority) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET priority=min(priority,excluded.priority)",rows)
         return len(rows)
 
-    def reserve(self, session):
+    def reserve(self, session, *, dataset=None):
         """Atomic claim; attempts survive failures and process restarts."""
         if date.fromisoformat(session).isoformat()!=session:
             raise ValueError("explicit session required")
+        if dataset is not None and dataset not in DATASETS:
+            raise ValueError("unknown recovery dataset")
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT * FROM recovery WHERE project=? AND session=? AND attempts<? AND receipt IS NULL ORDER BY priority,attempts,id LIMIT 1",(self.project,session,MAX_ATTEMPTS)).fetchone()
+            sql = "SELECT * FROM recovery WHERE project=? AND session=? AND attempts<? AND receipt IS NULL"
+            args = (self.project,session,MAX_ATTEMPTS)
+            if dataset is not None:
+                sql += " AND dataset=?"
+                args += (dataset,)
+            row = db.execute(sql+" ORDER BY priority,attempts,id LIMIT 1",args).fetchone()
             if row is None:
                 return None
             db.execute("UPDATE recovery SET attempts=attempts+1 WHERE id=?",(row["id"],))
