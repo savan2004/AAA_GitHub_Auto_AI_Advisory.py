@@ -968,13 +968,13 @@ def cmd_start(m):
               "setups; no trade if feeds are stale or NSE is closed.\n"              "🏦 Large / ⚖️ Mid / 🚀 Small Cap Top 5: NSE index-based bullish shortlists.\n"
               "📄 <code>/report SYMBOL</code> builds an institutional-style research PDF.\n"
               "🏭 <b>Sector Report</b> = Index &amp; sectoral update PDF (rotation, breadth, Nifty levels).\n"
-              "Use menu buttons below.\n"
+              "Use menu buttons below. For 🆕 New Version, open Stock Research or type /version.\n"
               "🔒 Usage count records Telegram ID, public name, feature and time; not message text.",
 
               reply_markup=main_keyboard())
 
 
-@bot.message_handler(commands=["menu"])
+@bot.message_handler(commands=["menu", "version"])
 @bot.message_handler(func=lambda m: (m.text or "").strip() == "🆕 New Version")
 def cmd_menu(m):
     """Refresh the menu and show the running build version."""
