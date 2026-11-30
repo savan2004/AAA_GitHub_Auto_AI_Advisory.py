@@ -9,7 +9,42 @@ from msk_central_evidence_v4 import official_url
 from portfolio_doctor_bhavcopy import official_daily_bar_matches
 from msk_chart_release import validated_daily_history
 
-def recover_non_eq(session,observed_on,symbols,*,get=fetch,history=None):
+def alternate_histories(symbol,session):
+    """At most two alternate retrieval routes; no guessed aliases or series."""
+    from smart_chart_eod_recovery import yahoo_host_history
+    from overnight_index_sources import fetch_tej_history
+    from datetime import timedelta
+    import requests
+    class YearWindow:
+        def get(self,url,*,params,**kwargs):
+            return requests.get(url,params={**params,"from":(session-timedelta(days=365)).isoformat()},**kwargs)
+    return (
+        ("yahoo_direct",lambda:yahoo_host_history(symbol+".NS",str(session))),
+        ("tejhq_raw",lambda:fetch_tej_history(symbol,session,http=YearWindow())),
+    )
+
+
+def choose_matched_history(symbol,session,values,primary,*,alternates=alternate_histories):
+    """Only a complete exact-session raw history matching all official fields."""
+    def match(raw):
+        if raw is None:
+            return None
+        frame=validated_daily_history(raw,str(session))
+        return frame if frame is not None and official_daily_bar_matches(frame.iloc[-1],values) else None
+    frame=match(primary)
+    if frame is not None:
+        return frame,"bulk_raw"
+    for source,load in alternates(symbol,session):
+        try:
+            frame=match(load())
+            if frame is not None:
+                return frame,source
+        except Exception:
+            continue
+    return None,None
+
+
+def recover_non_eq(session,observed_on,symbols,*,get=fetch,history=None,alternates=alternate_histories):
     if not 1<=len(symbols)<=10 or len(set(symbols))!=len(symbols):
         raise ValueError("bounded unique public symbols required")
     if history is None:
@@ -60,11 +95,28 @@ def recover_non_eq(session,observed_on,symbols,*,get=fetch,history=None):
             row["document_sha256"]=results[0].receipts[0].document_sha256
             row["source_url"]=results[0].receipts[0].source_url
             values=dict(zip(("Open","High","Low","Close","Volume"),(r.value for r in results)))
-            frame=validated_daily_history(histories.get(symbol),str(session))
+            frame,route=choose_matched_history(symbol,session,values,histories.get(symbol),alternates=alternates)
             if frame is not None:
                 row["history_shape_valid"]=True
                 row["history_bars"]=len(frame)
-                row["independent_latest_match"]=official_daily_bar_matches(frame.iloc[-1],values)
+                row["independent_latest_match"]=True
+                row["history_source_route"]=route
+                # Raw secondary retrieval can share the exchange's underlying
+                # data; the latest match is corroboration, not a second origin.
+                row["full_history_verified"]=False
+                changes=frame.Close.pct_change(fill_method=None).dropna()
+                row["corporate_action_suspected"]=bool((changes.abs()>=.40).any())
+                if not row["corporate_action_suspected"]:
+                    from scripts.msk_central_10_pilot import technical_values
+                    from msk_central_technical_v4 import assess
+                    checks=assess(frame.High,frame.Low,frame.Close,technical_values(frame))
+                    row["indicator_checks"]=checks
+                    row["technical_calculated"]=len(frame)>=200 and all(v=="reference_match" for v in checks.values())
+                    row["technical_status"]=("calculated" if row["technical_calculated"] else
+                        "insufficient_bars_for_sma200" if len(frame)<200 else "indicator_validation_failed")
+                else:
+                    row["technical_calculated"]=False
+                    row["technical_status"]="corporate_action_review"
         rows[symbol]=row
     return {"status":"observed_only","stocks":rows,"production_ready":False,
             "session":session.isoformat(),"roster_sha256":roster_digest}

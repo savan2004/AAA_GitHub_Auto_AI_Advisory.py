@@ -143,11 +143,47 @@ def apply_non_eq_recovery(report, session, *, recover=None):
                        history_bars=receipt["history_bars"],
                        history_recovery="non_eq_exact_series_independent_latest_match",
                        non_eq_daily_receipt=receipt)
-            # No promotion of technicals, financials or full-history checks.
+            # Technical checks are separately validated; no financial or
+            # independently verified full-history promotion is permitted.
+            if receipt.get("corporate_action_suspected") is True:
+                row.update(corporate_action_suspected=True,technical_calculated=False,
+                           technical_status="corporate_action_review")
+            elif receipt.get("corporate_action_suspected") is False:
+                from msk_central_technical_v4 import MIN_BARS
+                checks=receipt.get("indicator_checks")
+                if (isinstance(checks,dict) and set(checks)==set(MIN_BARS)
+                    and all(v in ("reference_match","insufficient_bars","reference_unavailable",
+                                  "primary_unavailable","reference_mismatch") for v in checks.values())):
+                    bars=receipt["history_bars"]
+                    all_match=bars>=200 and all(v=="reference_match" for v in checks.values())
+                    row.update(corporate_action_suspected=False,indicator_checks=checks,
+                               technical_calculated=all_match,
+                               technical_status=("calculated" if all_match else
+                                   "insufficient_bars_for_sma200" if bars<200 else "indicator_validation_failed"))
             recovered.append(s)
     return {"attempted":missing,"recovered":sorted(recovered),
             "remaining":sorted(set(missing)-set(recovered)),
             "production_ready":False}
+
+
+def operating_700_status(report):
+    """Exact ordered operational subset of the shadow roster, no promotion."""
+    rows=report.get("stocks",{})
+    if len(rows)!=750 or report.get("exact_identity_daily_coverage",{}).get("exact_identity_audit_consistent") is not True:
+        return {"target":700,"status":"withheld_roster","production_ready":False}
+    chosen=dict(list(rows.items())[:700])
+    counts,_=summarize(chosen,completed=sum(r.get("batch_status")=="observed" for r in chosen.values()),target=700)
+    pending={k:sorted(s for s,r in chosen.items() if r.get(k) is not True) for k in
+             ("latest_raw_ohlcv_match","history_shape_valid","technical_calculated")}
+    fresh_or_primary=sum(r.get("financial_status")=="fresh_secondary_candidate" or
+        r.get("primary_quarter_recovery",{}).get("status")=="reviewed_primary_quarter_matched"
+        for r in chosen.values())
+    return {"target":700,"status":"shadow_only","production_ready":False,
+            "counts":counts,"latest_quarter_candidate_or_reviewed_primary":fresh_or_primary,
+            "full_fundamentals_independently_verified":False,
+            "full_history_independently_verified":False,"pending":pending,
+            "membership_sha256":hashlib.sha256(json.dumps(list((s,r.get("isin")) for s,r in chosen.items()),
+                  separators=(",",":")).encode()).hexdigest()}
 
 
 def recovery_bank(report, session):
@@ -192,6 +228,7 @@ def main():
             first = dict(list(report["stocks"].items())[:n])
             report[f"pre_identity_first_{n}_gate"] = report.get(f"first_{n}_gate")
             report[f"first_{n}_gate"] = daily_shadow_coverage(first, completed=sum(r.get("batch_status") == "observed" for r in first.values()), target=n)
+    report["operating_700_status"] = operating_700_status(report)
     report["ai_daily_recovery"] = discover_priority(report, discover=free_ai_discover,
         free_confirmed=os.environ.get("MSK_AI_RECOVERY_FREE_CONFIRMED") == "1")
     checkpoint(report)
