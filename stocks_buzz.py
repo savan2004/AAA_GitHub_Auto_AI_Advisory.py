@@ -101,11 +101,18 @@ def _clamp(x, lo, hi):
 
 
 def analyze_stock(sym: str, df: pd.DataFrame, nifty_close: Optional[pd.Series] = None,
-                  delivery_pct: Optional[float] = None) -> Optional[dict]:
+                  delivery_pct: Optional[float] = None, *, central_gate=None, session=None) -> Optional[dict]:
     """
     Returns None if the stock fails the data/liquidity gate, otherwise a dict
     with kind in {"BREAKOUT", "WATCH", "EXTENDED", "NONE"} plus all the numbers.
     """
+    if central_gate is not None:
+        from msk_central_scan_adapter_v4 import ScanCentralGate
+        if not isinstance(central_gate,ScanCentralGate) or session is None:
+            return None
+        df = _completed_session_frame(df,session)
+        if not central_gate.matches("stocks_buzz",sym,df,session=session):
+            return None
     if df is None or len(df) < MIN_BARS:
         return None
     df = df[["Open", "High", "Low", "Close", "Volume"]].dropna(subset=["Close", "High", "Low"])

@@ -179,6 +179,58 @@ class PublicPDFActualEvidence(unittest.TestCase):
         fetch.assert_called_once_with(day, ("SBIN", "DMART"))
         archive.assert_called_once_with(day, ["DMART.NS"])
 
+    def test_historical_reference_recovers_only_remaining_exact_symbols(self):
+        from datetime import date
+        from unittest.mock import Mock
+        from research_pdf_price_guard import public_pdf_reference
+        day = date(2026, 11, 30)
+        first = {"SBIN": {"Close": 100}}
+        archive = Mock(return_value={"DMART.NS": {"Close": 200}})
+        history = Mock(return_value={"APLAPOLLO": {"Close": 300}, "SBIN": {"Close": 999}})
+        self.assertEqual(public_pdf_reference(day, ["SBIN", "DMART", "APLAPOLLO"],
+                         fetch=Mock(return_value=first), archive=archive, historical=history),
+                         {"SBIN": {"Close": 100}, "DMART": {"Close": 200}, "APLAPOLLO": {"Close": 300}})
+        history.assert_called_once_with(day, ["APLAPOLLO"])
+
+    def test_historical_exact_row_fails_closed(self):
+        from datetime import date
+        from research_pdf_nse_reference import parse_exact_row
+        day = date(2026, 11, 30)
+        header = b"Symbol,Series,Date,Open Price,High Price,Low Price,Close Price,Prev Close,TTL TRD QNTY\n"
+        row = b"SBIN,EQ,30-Nov-2026,98,102,97,100,99,1000\n"
+        self.assertEqual(parse_exact_row(header + row, "SBIN", day),
+                         dict(Open=98., High=102., Low=97., Close=100., PreviousClose=99., Volume=1000.))
+        for bad in (header + row.replace(b"SBIN", b"TCS"),
+                    header + row.replace(b",EQ,", b",BE,"),
+                    header + row.replace(b"30-Nov", b"27-Nov"),
+                    header + row.replace(b",102,", b",96,"),
+                    header + row.replace(b",1000", b",1000.5"),
+                    header + row.replace(b",99,", b",NaN,"),
+                    header + row + row, b"<html>blocked</html>"):
+            self.assertIsNone(parse_exact_row(bad, "SBIN", day))
+
+    def test_historical_transport_bounded_and_no_wrong_session(self):
+        from datetime import date
+        from unittest.mock import MagicMock, Mock
+        from research_pdf_nse_reference import historical_reference_rows
+        day = date(2026, 11, 30)
+        factory = MagicMock()
+        browser = factory.return_value.__enter__.return_value
+        response = browser.get.return_value.__enter__.return_value
+        response.status_code = 403
+        symbols = ["SBIN", "DMART", "TCS", "INFY", "LT"]
+        self.assertEqual(historical_reference_rows(day, symbols, session_factory=factory,
+                                                  completed_check=lambda _: True), {})
+        self.assertEqual(browser.get.call_count, 4)
+        for call in browser.get.call_args_list:
+            self.assertEqual(call.kwargs["params"]["from"], "30-11-2026")
+            self.assertEqual(call.kwargs["params"]["to"], "30-11-2026")
+            self.assertFalse(call.kwargs["allow_redirects"])
+        factory.reset_mock()
+        self.assertEqual(historical_reference_rows(day, symbols, session_factory=factory,
+                                                  completed_check=lambda _: False), {})
+        factory.assert_not_called()
+
     def test_real_report_price_requires_exact_session_and_ohlcv(self):
         from datetime import date
         from research_pdf_price_guard import verify_public_pdf_price, PublicPDFEvidenceError
