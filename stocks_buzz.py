@@ -387,6 +387,17 @@ def run_scan(progress_cb: Optional[Callable[[int, int], None]] = None, *,
 
     completed = _last_completed_session()
     nifty = _completed_session_frame(index_history("^NSEI", "1y"), completed)
+    benchmark_source = "Yahoo EOD"
+    if nifty is None and os.getenv("MSK_BUZZ_ALLOW_SECONDARY_EOD", "").lower() == "true":
+        from stocks_buzz_benchmark import recover_nifty
+        rows = recover_nifty(completed)
+        if rows:
+            nifty = _completed_session_frame(
+                pd.DataFrame(rows, columns=["Date", "Open", "High", "Low", "Close"])
+                  .set_index("Date"), completed)
+            if nifty is not None:
+                benchmark_source = "NSE Indices official history + daily index archive"
+                logger.info("MSK_BUZZ_BENCHMARK_RECOVERED session=%s", completed)
     if nifty is None or len(nifty) < 65:
         raise ValueError("Nifty benchmark has no verified completed-session candles")
     nifty_close = nifty["Close"]
@@ -509,7 +520,7 @@ def run_scan(progress_cb: Optional[Callable[[int, int], None]] = None, *,
                          + (" + TejHQ verified raw NSE EOD" if secondary_count else ""),
         "breakouts": breakouts, "watch": watch, "extended": extended,
         "extended_setups": extended_setups,
-        "regime": market_regime(nifty),
+        "regime": market_regime(nifty), "benchmark_source": benchmark_source,
     }
     with _state_lock:
         _state["result"] = result
@@ -644,94 +655,150 @@ def _watch_card(i: int, r: dict) -> str:
         f"   Research watch only — possible trigger above ₹{r['entry']:,.2f}; no trade signal"
     )
 
+def _quality_shortlist(result: dict, n: int = 10) -> List[dict]:
+    """Strict fresh-session conditional long setups; never fill with research."""
+    if _buzz_data_status(result)[0] != "FRESH" or result.get("degraded"):
+        return []
+    try:
+        size, count = int(result["universe_size"]), int(result["downloaded"])
+        if size < 800 or not 0 <= count <= size or count / size < 0.8:
+            return []
+    except (KeyError, ValueError, TypeError, ZeroDivisionError):
+        return []
+    _, ready, _ = _partition_breakouts(result)
+    eligible = []
+    for row in ready:
+        score = _safe_float(row.get("score"))
+        age = _safe_float(row.get("age"))
+        entry, stop, t1, risk_pct = (_safe_float(row.get(k)) for k in ("entry", "sl", "t1", "risk_pct"))
+        # Conservative screening rules, not a backtested win probability.
+        if (row.get("kind") != "BREAKOUT" or row.get("side", "LONG") != "LONG"
+                or score is None or not 70 <= score <= 100 or age != 0
+                or any(v is None for v in (entry, stop, t1, risk_pct))
+                or not 0 < stop < entry < t1
+                or not 0 < (entry-stop)/entry*100 <= 8
+                or abs(risk_pct - (entry-stop)/entry*100) > .01):
+            continue
+        eligible.append(row)
+    eligible.sort(key=lambda r: (-float(r["score"]),
+                                 -(float(r["t1"])-float(r["entry"]))/(float(r["entry"])-float(r["sl"])),
+                                 str(r["sym"])))
+    unique, seen = [], set()
+    cap = max(0, min(10, int(n)))
+    for row in eligible:
+        if len(unique) >= cap:
+            break
+        symbol = str(row["sym"]).strip().upper()
+        if symbol and symbol not in seen:
+            seen.add(symbol)
+            unique.append(row)
+    return unique
+
+
+def _nearby_watchlist(result: dict, n: int = 5) -> List[dict]:
+    """Fresh, liquid, near-resistance observations, never trade permits."""
+    if _buzz_data_status(result)[0] != "FRESH" or result.get("degraded"):
+        return []
+    try:
+        size, count = int(result["universe_size"]), int(result["downloaded"])
+        if size < 800 or not 0 <= count <= size or count / size < 0.8:
+            return []
+    except (KeyError, ValueError, TypeError, ZeroDivisionError):
+        return []
+    candidates = []
+    for row in result.get("watch") or []:
+        if row.get("kind") != "WATCH":
+            continue
+        score, close, resistance, rsi, extension, turnover = (
+            _safe_float(row.get(k)) for k in ("score", "ltp", "level", "rsi", "ext_pct", "tv_cr"))
+        if (any(v is None for v in (score, close, resistance, rsi, extension, turnover))
+                or not 60 <= score <= 100 or close < 20 or resistance <= close
+                or not 48 <= rsi <= 72 or not 0 <= extension < 8 or turnover < 2):
+            continue
+        distance = (resistance / close - 1) * 100
+        if not 0 < distance <= 2:
+            continue
+        candidates.append(dict(row, observation_distance=distance))
+    candidates.sort(key=lambda r: (-float(r["score"]), r["observation_distance"], str(r["sym"])))
+    selected, seen = [], set()
+    cap = max(0, min(10, int(n)))
+    for row in candidates:
+        if len(selected) >= cap:
+            break
+        symbol = str(row["sym"]).strip().upper()
+        if symbol and symbol not in seen:
+            seen.add(symbol)
+            selected.append(row)
+    return selected
+
+
 def top_symbols(result: dict, n: int = 5) -> List[str]:
-    confirmed, ready, _ = _partition_breakouts(result)
-    return [r["sym"] for r in (ready or confirmed)[:n]]
+    return [r["sym"] for r in _quality_shortlist(result, n)]
 
 
 def format_buzz(result: dict, top_n: int = 10, watch_n: int = 5) -> List[str]:
-    """Honest, bounded research-only Telegram messages with status on every part."""
-    sep = "━━━━━━━━━━━━━━━━━━━━"
-    ts = result["ts"].astimezone(IST).strftime("%d-%b-%Y %H:%M") + " IST"
-    scan_day = result["ts"].astimezone(IST).date()
+    """Compact conditional trade plans with explicit session and source provenance."""
     status, lag = _buzz_data_status(result)
-    coverage = 100 * float(result.get("coverage") or (
-        result["downloaded"] / result["universe_size"]))
-    confirmed, ready, extended = _partition_breakouts(result)
+    downloaded = int(result.get("downloaded") or 0)
+    universe_size = int(result.get("universe_size") or 0)
+    coverage_text = (
+        f"{downloaded}/{universe_size} ({downloaded / universe_size * 100:.1f}%)"
+        if universe_size > 0 else "unavailable (0/0)"
+    )
+    generated_at = result.get("ts")
+    if isinstance(generated_at, datetime) and generated_at.tzinfo:
+        generated_text = generated_at.astimezone(IST).strftime("%d-%b-%Y %H:%M IST")
+    else:
+        generated_text = "unknown"
+    confirmed, _, extended = _partition_breakouts(result)
     saved_extended = result.get("extended_setups") or []
-    # Older verified Neon scans already counted excluded names but lacked
-    # their details. Add newly reclassified >10% legacy ranked names.
     extended_count = (max(int(result.get("extended") or 0), len(saved_extended))
                       + max(0, len(extended) - len(saved_extended)))
-    head = [
+    chosen = _quality_shortlist(result, top_n)
+    lines = [
         "🔥 <b>STOCKS BUZZ — Breakout Radar</b>",
-        f"📅 Scan date: {scan_day} | Generated {ts}",
-        f"📈 Candle session: {result['data_session']}",
-        f"📊 Coverage: {coverage:.1f}% ({result['downloaded']}/{result['universe_size']})",
-        f"🕒 DATA STATUS: <b>{status}</b> (completed trading sessions behind: {lag if lag is not None else 'unknown'})",
+        f"📅 EOD session: {result.get('data_session', 'unknown')} | DATA STATUS: <b>{status}</b>",
+        f"Generated: {generated_text} | Completed sessions behind: {lag if lag is not None else 'unknown'}",
+        f"Scanned: {coverage_text}",
+        f"Universe: {_e(result.get('source', 'not recorded'))}",
+        f"Benchmark source: {_e(result.get('benchmark_source', 'not recorded'))}",
+        f"EOD price sources: {_e(result.get('price_sources', 'not recorded'))}",
+        f"{len(confirmed)} confirmed breakouts · {extended_count} extended excluded",
+        "✅ <b>TRADE-READY BREAKOUTS — CONDITIONAL LONG SETUPS</b>",
+        f"Shortlist: {len(chosen)}/10 maximum unique stocks",
     ]
-    if status == "STALE":
-        head.append("⚠️ <b>STALE DATA — informational only, not a fresh signal</b>")
-    head += [
-        sep,
-        f"🔎 Scanned <b>{result['downloaded']}</b> of {result['universe_size']} stocks "
-        f"→ <b>{result['liquid']}</b> passed liquidity filter",
-        f"🚀 <b>{len(confirmed)}</b> confirmed breakouts · "
-        f"✅ <b>{len(ready) if status == 'FRESH' else 0}</b> trade-ready by risk gates · "
-        f"👀 {len(result['watch'])} near-breakout · "
-        f"🚫 {extended_count} extended (do not chase)",
-        f"🧭 {_e(result['regime']['text'])}",
-        f"📚 Universe: {_e(result['source'])}",
-        f"📊 EOD candle sources: {_e(result.get('price_sources', 'not recorded'))}",
-    ]
-    if result.get("note"):
-        head.append(f"⚠️ {_e(result['note'])}")
-    if result.get("degraded"):
-        head.append("⚠️ Universe degraded — research only")
-    head.append(sep)
-    blocks: List[str] = ["\n".join(head)]
-    if confirmed:
-        blocks.append("A) 🚀 <b>CONFIRMED BREAKOUTS — RESEARCH ONLY</b>")
-        blocks += [_breakout_card(i, r) for i, r in enumerate(confirmed[:top_n], 1)]
-    else:
-        blocks.append("A) 😴 No confirmed non-extended breakouts passed the scan gates.")
-    blocks.append(sep + "\nB) ✅ <b>TRADE-READY BREAKOUTS — ALL FIVE RISK GATES</b>")
-    if status == "STALE":
-        blocks.append("⛔ No trade-ready calls on stale data. Latest completed candle required.")
-    elif ready:
-        blocks += [_breakout_card(i, r, trade_ready=True)
-                   for i, r in enumerate(ready[:top_n], 1)]
-    else:
-        blocks.append("⛔ None passed all five risk gates; no forced picks.")
-    if extended_count:
-        blocks.append(sep + "\n🚫 <b>EXTENDED / DO NOT CHASE</b>")
-        blocks += [_extended_card(i, r) for i, r in enumerate(extended[:5], 1)]
-        if not extended:
-            blocks.append(f"{extended_count} excluded in the older stored scan; names unavailable.")
-    wl = result["watch"][:watch_n]
-    if wl:
-        blocks.append(sep + "\n👀 <b>WATCHLIST — RESEARCH ONLY</b>")
-        blocks += [_watch_card(i, r) for i, r in enumerate(wl, 1)]
-    blocks.append(
-        sep + "\n"
-        "ℹ️ <i>Breakout scores are heuristic, not tested accuracy. Trade-ready means the "
-        "listed risk gates passed on the stated EOD session, not a live buy signal. "
-        "Verify current price, spread and risk before acting.</i>\n"
-        "⚠️ <i>Educational only. Not SEBI-registered advice.</i>"
-    )
-    # Telegram HTML maximum 4096 chars; carry provenance into every part.
-    msgs, cur = [], ""
-    for block in blocks:
-        if cur and len(cur) + len(block) + 2 > 3500:
-            msgs.append(cur)
-            cur = block
+    if status != "FRESH":
+        lines.append("⛔ No trade-ready calls on stale data.")
+    elif not chosen:
+        lines.append("⛔ NO QUALIFYING TRADE SETUP — WAIT.")
+        nearby = _nearby_watchlist(result, min(top_n, watch_n))
+        if nearby:
+            lines.extend(["", "👀 <b>NEAR BREAKOUT — NOT CONFIRMED TRADE</b>"])
+            for i, row in enumerate(nearby, 1):
+                lines.extend([
+                    f"<b>{i}. {_e(row['sym'])}</b> | EOD ₹{float(row['ltp']):,.2f} | Score {float(row['score']):.0f}/100",
+                    f"Resistance ₹{float(row['level']):,.2f} | {row['observation_distance']:.2f}% below",
+                ])
+            lines.append("WAIT: price breakout, volume and risk/target structure are not confirmed. No entry, stop or targets issued.")
         else:
-            cur = f"{cur}\n\n{block}" if cur else block
-    if cur:
-        msgs.append(cur)
-    status_line = (f"🔥 <b>STOCKS BUZZ</b> | Scan {scan_day} | Candle "
-                   f"{result['data_session']} | Coverage {coverage:.1f}% | <b>{status}</b>")
-    if status == "STALE":
-        status_line += "\n⚠️ STALE DATA — informational only, not a fresh signal"
-    return [msg if i == 0 else status_line + "\n" + msg
-            for i, msg in enumerate(msgs)]
+            lines.append("No verified near-breakout observations meet the watchlist rules.")
+    for i, row in enumerate(chosen, 1):
+        entry, sl, t1 = (float(row[k]) for k in ("entry", "sl", "t1"))
+        rr = (t1-entry)/(entry-sl)
+        risk = (entry-sl)/entry*100
+        t2 = f" | T2 ₹{float(row['t2']):,.2f}" if row.get("t2") is not None else ""
+        lines.extend([
+            "",
+            f"<b>{i}. {_e(row['sym'])} — LONG SETUP</b> | Score {float(row['score']):.0f}/100",
+            f"Reference Entry ₹{entry:,.2f} | SL ₹{sl:,.2f}",
+            f"T1 ₹{t1:,.2f}{t2}",
+            f"R:R 1:{rr:.1f} | Risk {risk:.1f}% | Vol {float(row['vol_ratio']):.1f}×",
+        ])
+    lines.extend([
+        "",
+        "EOD setups only. Before entry, verify the live quote and breakout, "
+        "and recalculate risk/reward. Skip if price is below trigger, gaps away, "
+        "or no longer meets the 1:1.5 minimum. No live execution confirmation.",
+        "Score is heuristic, not a win probability. Educational only; no guaranteed returns.",
+    ])
+    return ["\n".join(lines)]
