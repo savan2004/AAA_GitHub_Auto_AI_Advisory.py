@@ -104,7 +104,7 @@ jobs:
           import json
           from datetime import datetime
           import pandas as pd
-          from central_incremental_probe import run_probe, bounded_same_provider_fetch
+          from central_incremental_probe import run_probe
           from market_data import bulk_history, recover_verified_eod_frames
           from portfolio_doctor_bhavcopy import official_daily_bar_matches
           from research_pdf_price_guard import public_pdf_reference
@@ -127,8 +127,8 @@ jobs:
 
           captured = {}
           def observe(tickers, period, **kwargs):
-              frames = bounded_same_provider_fetch(tickers, period, fetch=bulk_history, **kwargs)
-              captured[period] = frames
+              frames = bulk_history(tickers, period=period, **kwargs)
+              captured.setdefault(period, {}).update(frames)
               return frames
 
           report = run_probe(symbols, prior.isoformat(), [session.isoformat()], fetch=observe)
