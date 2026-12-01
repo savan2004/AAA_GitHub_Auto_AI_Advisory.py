@@ -105,7 +105,7 @@ class MarketDataRecoveryTests(unittest.TestCase):
         for incoming in ({}, {"TCS": delta}, {"TCS": full.tail(5).iloc[:-1]}):
             with self.subTest(incoming=bool(incoming)):
                 report = run_probe(["TCS"], "2026-11-20", ["2026-11-23"],
-                                   fetch=Mock(side_effect=[{"TCS": full}, incoming]))
+                                   fetch=Mock(side_effect=[{"TCS": full}, incoming] + ([{}] if not incoming else [])))
                 self.assertEqual(report["matched"], 0)
                 self.assertEqual(report["withheld"], 1)
 
