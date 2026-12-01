@@ -97,18 +97,36 @@ def _download_chunk(tickers: List[str], period: str, retries: int = 2, adjusted:
     for attempt in range(retries + 1):
         try:
             # yfinance shares download/cache state. Serialize separate callers,
-            # but retain its internal parallelism on the initial bulk request.
+            # and disable internal parallelism to avoid SQLite cache contention.
             with _download_lock:
                 raw = yf.download(
                     tickers=pending if len(pending) > 1 else pending[0],
                     period=period, interval="1d",
                     group_by="ticker", auto_adjust=adjusted,
-                    progress=False, threads=(attempt == 0 and len(pending) > 1), timeout=timeout,
+                    progress=False, threads=False, timeout=timeout,
                 )
             result.update(_split_multi(raw, pending))
             pending = [t for t in pending if t not in result]
             if not pending:
                 return result
+            # A bulk download can swallow per-symbol SQLite errors. Retry only
+            # missing symbols serially, including in zero-retry parity probes.
+            if attempt == 0 and len(tickers) > 1 and pending:
+                for ticker in pending[:3]:
+                    try:
+                        with _download_lock:
+                            single = yf.download(
+                                tickers=ticker, period=period, interval="1d",
+                                group_by="ticker", auto_adjust=adjusted,
+                                progress=False, threads=False, timeout=min(timeout, 6),
+                            )
+                        result.update(_split_multi(single, [ticker]))
+                    except Exception as exc:
+                        logger.warning("[market_data] serial recovery failed: %s",
+                                       type(exc).__name__)
+                pending = [t for t in pending if t not in result]
+                if not pending:
+                    return result
         except Exception as e:
             last_err = e
             logger.warning(f"[market_data] chunk attempt {attempt + 1} failed: {str(e)[:120]}")
