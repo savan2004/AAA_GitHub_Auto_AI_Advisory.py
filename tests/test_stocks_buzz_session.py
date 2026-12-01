@@ -177,7 +177,7 @@ class SessionSafety(unittest.TestCase):
         """Real formatter using synthetic fixture; owner receipt recognizes final text."""
         names = ("_e", "_stars", "_safe_float", "_trade_ready_block_reasons",
                  "_partition_breakouts", "_buzz_data_status", "_breakout_card",
-                 "_extended_card", "_watch_card", "_quality_shortlist", "top_symbols", "format_buzz")
+                 "_extended_card", "_watch_card", "_quality_shortlist", "_nearby_watchlist", "top_symbols", "format_buzz")
         ns = load_functions(*names, globals_={
             "math": math, "html": html, "MIN_TRADED_VALUE": 2e7,
             "MAX_TRADE_RISK_PCT": 8., "MAX_EXTENSION_PCT": 10.,
@@ -234,6 +234,28 @@ class SessionSafety(unittest.TestCase):
         for symbol in ("LOW_SCORE", "OLD_BREAKOUT", "BAD_RISK", "BAD_LEVELS", "WATCH_ONLY"):
             self.assertNotIn(symbol, empty)
         self.assertEqual(ns["top_symbols"](dict(scan, downloaded=700)), [])
+        # Genuine near-resistance fixture is eligible for observations only.
+        near = dict(sym="NEAR", kind="WATCH", score=80., ltp=100., level=101.,
+                    rsi=60., ext_pct=3., tv_cr=10.)
+        watch = [near, dict(near, sym="NEAR"), dict(near, sym="TOO_FAR", level=103.),
+                 dict(near, sym="LOW_LIQUID", tv_cr=1.), dict(near, sym="LOW_SCORE", score=59.)]
+        fallback = dict(scan, breakouts=[], watch=watch)
+        output = ns["format_buzz"](fallback)[0]
+        self.assertIn("NEAR BREAKOUT — NOT CONFIRMED TRADE", output)
+        self.assertEqual(output.count(". NEAR</b>"), 1)
+        self.assertIn("1.00% below", output)
+        self.assertNotIn("Reference Entry", output)
+        self.assertNotIn("T1 ₹", output)
+        for symbol in ("TOO_FAR", "LOW_LIQUID", "LOW_SCORE"):
+            self.assertNotIn(symbol, output)
+        self.assertEqual(ns["top_symbols"](fallback), [])
+        self.assertNotIn("NEAR BREAKOUT — NOT CONFIRMED TRADE",
+                         ns["format_buzz"](dict(scan, watch=watch))[0])
+        self.assertNotIn(". NEAR</b>", ns["format_buzz"](dict(fallback, downloaded=700))[0])
+        self.assertNotIn(". NEAR</b>", ns["format_buzz"](dict(fallback, data_session=date(2026, 11, 12)))[0])
+        many_watch = dict(fallback, watch=[dict(near, sym=f"NEAR{i}") for i in range(15)])
+        self.assertEqual(len(ns["_nearby_watchlist"](many_watch, 50)), 10)
+        self.assertEqual(len(ns["_nearby_watchlist"](many_watch)), 5)
         # Legacy snapshot: 2 previously excluded plus 1 newly >10% extended.
         old_scan = dict(scan, breakouts=[dict(row, ext_pct=11., sym="OVER")],
                         extended=2)

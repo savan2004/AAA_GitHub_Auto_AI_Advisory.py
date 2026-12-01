@@ -688,6 +688,43 @@ def _quality_shortlist(result: dict, n: int = 10) -> List[dict]:
     return unique
 
 
+def _nearby_watchlist(result: dict, n: int = 5) -> List[dict]:
+    """Fresh, liquid, near-resistance observations, never trade permits."""
+    if _buzz_data_status(result)[0] != "FRESH" or result.get("degraded"):
+        return []
+    try:
+        size, count = int(result["universe_size"]), int(result["downloaded"])
+        if size < 800 or not 0 <= count <= size or count / size < 0.8:
+            return []
+    except (KeyError, ValueError, TypeError, ZeroDivisionError):
+        return []
+    candidates = []
+    for row in result.get("watch") or []:
+        if row.get("kind") != "WATCH":
+            continue
+        score, close, resistance, rsi, extension, turnover = (
+            _safe_float(row.get(k)) for k in ("score", "ltp", "level", "rsi", "ext_pct", "tv_cr"))
+        if (any(v is None for v in (score, close, resistance, rsi, extension, turnover))
+                or not 60 <= score <= 100 or close < 20 or resistance <= close
+                or not 48 <= rsi <= 72 or not 0 <= extension < 8 or turnover < 2):
+            continue
+        distance = (resistance / close - 1) * 100
+        if not 0 < distance <= 2:
+            continue
+        candidates.append(dict(row, observation_distance=distance))
+    candidates.sort(key=lambda r: (-float(r["score"]), r["observation_distance"], str(r["sym"])))
+    selected, seen = [], set()
+    cap = max(0, min(10, int(n)))
+    for row in candidates:
+        if len(selected) >= cap:
+            break
+        symbol = str(row["sym"]).strip().upper()
+        if symbol and symbol not in seen:
+            seen.add(symbol)
+            selected.append(row)
+    return selected
+
+
 def top_symbols(result: dict, n: int = 5) -> List[str]:
     return [r["sym"] for r in _quality_shortlist(result, n)]
 
@@ -727,6 +764,17 @@ def format_buzz(result: dict, top_n: int = 10, watch_n: int = 5) -> List[str]:
         lines.append("⛔ No trade-ready calls on stale data.")
     elif not chosen:
         lines.append("⛔ NO QUALIFYING TRADE SETUP — WAIT.")
+        nearby = _nearby_watchlist(result, min(top_n, watch_n))
+        if nearby:
+            lines.extend(["", "👀 <b>NEAR BREAKOUT — NOT CONFIRMED TRADE</b>"])
+            for i, row in enumerate(nearby, 1):
+                lines.extend([
+                    f"<b>{i}. {_e(row['sym'])}</b> | EOD ₹{float(row['ltp']):,.2f} | Score {float(row['score']):.0f}/100",
+                    f"Resistance ₹{float(row['level']):,.2f} | {row['observation_distance']:.2f}% below",
+                ])
+            lines.append("WAIT: price breakout, volume and risk/target structure are not confirmed. No entry, stop or targets issued.")
+        else:
+            lines.append("No verified near-breakout observations meet the watchlist rules.")
     for i, row in enumerate(chosen, 1):
         entry, sl, t1 = (float(row[k]) for k in ("entry", "sl", "t1"))
         rr = (t1-entry)/(entry-sl)
