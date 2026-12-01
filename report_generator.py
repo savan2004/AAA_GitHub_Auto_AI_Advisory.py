@@ -1289,7 +1289,7 @@ def build_pdf(R: dict, output_path: str, *, compact=False) -> str:
 # ══════════════════════════════════════════════════════════════════════════
 # Public entrypoint (signature unchanged)
 # ══════════════════════════════════════════════════════════════════════════
-def generate_stock_report_pdf(symbol: str, *, evidence_out=None, archive_cloud=True, official_reference=None, central_evidence=None) -> Tuple[bool, str, Optional[str]]:
+def generate_stock_report_pdf(symbol: str, *, evidence_out=None, archive_cloud=True, official_reference=None, central_evidence=None, button_request=False) -> Tuple[bool, str, Optional[str]]:
     sym = str(symbol).upper().replace(".NS", "").replace(".BO", "").strip()
     if not re.fullmatch(r"[A-Z0-9&._-]{1,30}", sym):
         return False, "Invalid research symbol.", None
@@ -1301,7 +1301,13 @@ def generate_stock_report_pdf(symbol: str, *, evidence_out=None, archive_cloud=T
     stage = "collect_inputs"
     reason = "INPUTS_UNVERIFIED"
     try:
-        if central_evidence is not None:
+        if button_request:
+            if official_reference is not None or central_evidence is not None:
+                raise ValueError("Competing button evidence")
+            from research_pdf_button_v4 import button_evidence
+            with button_evidence(sym) as central:
+                inputs = collect_inputs(sym, central_evidence=central)
+        elif central_evidence is not None:
             inputs=collect_inputs(sym,official_reference=official_reference,central_evidence=central_evidence)
         else:
             inputs=collect_inputs(sym,official_reference=official_reference) if official_reference is not None else collect_inputs(sym)
