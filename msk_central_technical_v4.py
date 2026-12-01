@@ -1,13 +1,13 @@
 """Independent scalar cross-check of the existing V4 indicator convention.
 
-Legacy EMA/MACD and ATR/ADX use first-observation seeding; RSI uses
-Wilder SMA seeding. No external data or production wiring.
+EMA/MACD retain first-observation seeds. RSI, ATR and ADX use
+arithmetic Wilder seeds; ADX starts with actual directional intervals. No external data or production wiring.
 """
 import math
 from statistics import fmean
 
 MIN_BARS = {"rsi14":15,"ema20":20,"macd":26,"macd_signal":34,
-            "sma50":50,"sma200":200,"atr14":14,"adx14":27}
+            "sma50":50,"sma200":200,"atr14":14,"adx14":28}
 
 def _smooth(values, alpha):
     out=[values[0]]
@@ -42,23 +42,24 @@ def reference(high, low, close):
             out[name]=fmean(c[-period:])
     if n>=14:
         tr=[h[0]-l[0]]
-        plus=[0.0]; minus=[0.0]
+        plus=[]; minus=[]
         for i in range(1,n):
             tr.append(max(h[i]-l[i],abs(h[i]-c[i-1]),abs(l[i]-c[i-1])))
             up=h[i]-h[i-1]; down=l[i-1]-l[i]
             plus.append(up if up>down and up>0 else 0.0)
             minus.append(down if down>up and down>0 else 0.0)
-        atr=_smooth(tr,1/14)
-        out["atr14"]=atr[-1]
-        p,m=_smooth(plus,1/14),_smooth(minus,1/14)
-        dx=[]
-        for i in range(13,n):
-            if atr[i]<=0:
-                continue
-            a,b=100*p[i]/atr[i],100*m[i]/atr[i]
-            dx.append(0.0 if a+b==0 else 100*abs(a-b)/(a+b))
-        if len(dx)>=14:
-            out["adx14"]=_smooth(dx,1/14)[-1]
+        def seeded(values):
+            return _smooth([fmean(values[:14]),*values[14:]],1/14)
+        out["atr14"]=seeded(tr)[-1]
+        if len(plus)>=14:
+            denom=seeded(tr[1:])
+            p,m=seeded(plus),seeded(minus)
+            dx=[]
+            for a,b,d in zip(p,m,denom):
+                x,y=(100*a/d,100*b/d) if d else (0.0,0.0)
+                dx.append(100*abs(x-y)/(x+y) if x+y else 0.0)
+            if len(dx)>=14:
+                out["adx14"]=seeded(dx)[-1]
     return out
 
 def assess(high,low,close,primary):

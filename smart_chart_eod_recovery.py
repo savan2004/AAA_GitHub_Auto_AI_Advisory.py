@@ -95,6 +95,9 @@ def final_archive_rows(day, wanted, *, get=None):
     wanted = set(wanted)
     if not wanted or len(wanted) > 1000:
         return {}
+    # Use the same bounded official public transport already verified by
+    # the central collector. Injected test transports stay isolated.
+    default_transport=get is None
     get = get or requests.get
     sources = (
         (ARCHIVE.format(day=day.strftime("%Y%m%d")), "udiff", MAX_ZIP),
@@ -104,10 +107,19 @@ def final_archive_rows(day, wanted, *, get=None):
     )
     for url, label, limit in sources:
         try:
-            with get(url, headers=UA, stream=True, timeout=(4, 8),
-                     allow_redirects=False) as response:
-                print(f"NSE_FINAL_ARCHIVE session={day} source={label} status={response.status_code}", flush=True)
-                payload = _response_bytes(response, limit)
+            if default_transport:
+                from scripts.msk_central_500_evidence import fetch
+                try:
+                    payload=fetch(url,limit)
+                    print(f"NSE_FINAL_ARCHIVE session={day} source={label} status=200 transport=central_public",flush=True)
+                except Exception as exc:
+                    print(f"NSE_FINAL_ARCHIVE session={day} source={label} transport=central_public unavailable={type(exc).__name__}",flush=True)
+                    continue
+            else:
+                with get(url, headers=UA, stream=True, timeout=(4, 8),
+                         allow_redirects=False) as response:
+                    print(f"NSE_FINAL_ARCHIVE session={day} source={label} status={response.status_code}", flush=True)
+                    payload = _response_bytes(response, limit)
             if not payload:
                 continue
             if label == "full-cash":

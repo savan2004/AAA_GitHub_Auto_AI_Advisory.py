@@ -30,10 +30,16 @@ class IndicatorRecoveryTests(unittest.TestCase):
         c=[100.]*200
         ref=reference(c,c,c)
         self.assertEqual(ref["rsi14"],50)
-        self.assertNotIn("adx14",ref)
-        self.assertEqual(assess(c,c,c,ref)["adx14"],"reference_unavailable")
+        self.assertEqual(ref["adx14"],0)
+        self.assertEqual(assess(c,c,c,ref)["adx14"],"reference_match")
         with self.assertRaises(ValueError):
             reference([99.]*200,c,c)
+    def test_wilder_seed_and_actual_movement_warmup(self):
+        h=[103.]*28;l=[99.]*28;c=[100.]*28
+        h[0]=101.
+        self.assertAlmostEqual(reference(h[:14],l[:14],c[:14])["atr14"],54/14)
+        self.assertNotIn("adx14",reference(h[:27],l[:27],c[:27]))
+        self.assertIn("adx14",reference(h,l,c))
     def test_canonical_wilder_rsi_and_legacy_ema(self):
         c=list(range(100,160))
         h=[x+1 for x in c]; l=[x-1 for x in c]

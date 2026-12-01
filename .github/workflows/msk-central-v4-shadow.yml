@@ -19,6 +19,8 @@ on:
       - 'tests/test_msk_builder_central_adapter.py'
       - 'tests/test_msk_doctor_central_adapter.py'
       - 'tests/test_msk_central_*_v4.py'
+      - 'tests/test_msk_central_indicator_parity.py'
+      - 'msk_indicator_math.py'
       - 'scripts/msk_central_500_evidence.py'
       - 'scripts/msk_central_10_pilot.py'
       - 'scripts/msk_central_100_pilot.py'
@@ -52,10 +54,24 @@ jobs:
           python-version: '3.11'
       - name: Install existing public data dependencies
         run: python -m pip install numpy==1.26.4 pandas==2.2.2 requests==2.32.3 yfinance==0.2.61 curl_cffi==0.7.4 "pypdf>=5.0,<7.0"
+      - name: Verify actual indicator implementation against independent scalar reference
+        run: python -m unittest discover -s tests -p 'test_msk_central_indicator_parity.py' -v
       - name: Test 100 then 250 then 500 then 750 official-roster securities (daily shadow only)
         run: |
           session="$(python -c 'from datetime import datetime; from portfolio_doctor_live import IST,expected_doctor_session; print(expected_doctor_session(datetime.now(IST)))')"
           python -m scripts.msk_central_750_pilot --session "$session"
+      - name: Enforce owner-accepted minimum of 675 complete technical cross-checks in operational 700
+        run: |
+          python - <<'PY'
+          import json
+          with open("msk_750_pilot_report.json",encoding="utf-8") as stream:
+              report=json.load(stream)
+          operating=report.get("operating_700_status",{})
+          n=operating.get("counts",{}).get("technical_calculated")
+          print(f"MSK_OPERATING_TECHNICAL_GATE matched={n}/700 minimum=675",flush=True)
+          if operating.get("target")!=700 or type(n) is not int or not 675<=n<=700:
+              raise SystemExit("Technical coverage regressed; shadow release withheld")
+          PY
       - name: Retain missing-data recovery bank even on incomplete pilot
         if: always()
         uses: actions/upload-artifact@v4
