@@ -5,6 +5,9 @@ on:
     paths:
       - 'stocks_buzz_snapshot.py'
       - 'stocks_buzz.py'
+      - 'stocks_buzz_benchmark.py'
+      - 'tests/test_stocks_buzz_benchmark.py'
+      - 'tests/test_stocks_buzz_session.py'
       - 'main.py'
       - 'tests/test_stocks_buzz_final_receipt.py'
       - 'tests/test_stocks_buzz_snapshot.py'
@@ -14,6 +17,9 @@ on:
     paths:
       - 'stocks_buzz_snapshot.py'
       - 'stocks_buzz.py'
+      - 'stocks_buzz_benchmark.py'
+      - 'tests/test_stocks_buzz_benchmark.py'
+      - 'tests/test_stocks_buzz_session.py'
       - 'main.py'
       - 'tests/test_stocks_buzz_final_receipt.py'
       - 'tests/test_stocks_buzz_snapshot.py'
@@ -35,6 +41,7 @@ jobs:
       - run: python -m py_compile stocks_buzz_snapshot.py stocks_buzz.py tests/test_stocks_buzz_snapshot.py
       - run: python -m unittest discover -s tests -p 'test_stocks_buzz_snapshot.py' -v
       - run: python -m unittest discover -s tests -p 'test_stocks_buzz_final_receipt.py' -v
+      - run: python -m unittest discover -s tests -p 'test_stocks_buzz_benchmark.py' -v
   actual-completed-session-scan:
     # Market-data provider failures must not block a tested code-only Render release.
     # They still fail the actual scheduled research job, never force-pass data.

@@ -380,6 +380,17 @@ def run_scan(progress_cb: Optional[Callable[[int, int], None]] = None, *,
 
     completed = _last_completed_session()
     nifty = _completed_session_frame(index_history("^NSEI", "1y"), completed)
+    benchmark_source = "Yahoo EOD"
+    if nifty is None and os.getenv("MSK_BUZZ_ALLOW_SECONDARY_EOD", "").lower() == "true":
+        from stocks_buzz_benchmark import recover_nifty
+        rows = recover_nifty(completed)
+        if rows:
+            nifty = _completed_session_frame(
+                pd.DataFrame(rows, columns=["Date", "Open", "High", "Low", "Close"])
+                  .set_index("Date"), completed)
+            if nifty is not None:
+                benchmark_source = "NSE Indices official history + daily index archive"
+                logger.info("MSK_BUZZ_BENCHMARK_RECOVERED session=%s", completed)
     if nifty is None or len(nifty) < 65:
         raise ValueError("Nifty benchmark has no verified completed-session candles")
     nifty_close = nifty["Close"]
@@ -502,7 +513,7 @@ def run_scan(progress_cb: Optional[Callable[[int, int], None]] = None, *,
                          + (" + TejHQ verified raw NSE EOD" if secondary_count else ""),
         "breakouts": breakouts, "watch": watch, "extended": extended,
         "extended_setups": extended_setups,
-        "regime": market_regime(nifty),
+        "regime": market_regime(nifty), "benchmark_source": benchmark_source,
     }
     with _state_lock:
         _state["result"] = result
@@ -676,6 +687,7 @@ def format_buzz(result: dict, top_n: int = 10, watch_n: int = 5) -> List[str]:
         f"🧭 {_e(result['regime']['text'])}",
         f"📚 Universe: {_e(result['source'])}",
         f"📊 EOD candle sources: {_e(result.get('price_sources', 'not recorded'))}",
+        f"🧭 Benchmark: {_e(result.get('benchmark_source', 'not recorded'))}",
     ]
     if result.get("note"):
         head.append(f"⚠️ {_e(result['note'])}")
@@ -683,28 +695,45 @@ def format_buzz(result: dict, top_n: int = 10, watch_n: int = 5) -> List[str]:
         head.append("⚠️ Universe degraded — research only")
     head.append(sep)
     blocks: List[str] = ["\n".join(head)]
-    if confirmed:
-        blocks.append("A) 🚀 <b>CONFIRMED BREAKOUTS — RESEARCH ONLY</b>")
-        blocks += [_breakout_card(i, r) for i, r in enumerate(confirmed[:top_n], 1)]
-    else:
-        blocks.append("A) 😴 No confirmed non-extended breakouts passed the scan gates.")
-    blocks.append(sep + "\nB) ✅ <b>TRADE-READY BREAKOUTS — ALL FIVE RISK GATES</b>")
+    # Ten UNIQUE names total; prioritize verified trade-ready setups, then
+    # research breakouts and finally the watchlist. Extended names are counts
+    # only, and never consume the customer shortlist. No forced picks.
+    cap = max(0, min(10, int(top_n)))
+    selected = set()
+    def take(rows, limit):
+        picked = []
+        for row in rows:
+            if len(picked) >= limit or len(selected) >= cap:
+                break
+            symbol = str(row["sym"]).upper()
+            if symbol not in selected:
+                selected.add(symbol)
+                picked.append(row)
+        return picked
+    ready_rows = take(ready, cap) if status == "FRESH" else []
+    research_rows = take(confirmed, cap)
+    wl = take(result["watch"], max(0, min(10, int(watch_n))))
+    blocks.append(sep + "\nA) ✅ <b>TRADE-READY BREAKOUTS — ALL FIVE RISK GATES</b>")
     if status == "STALE":
         blocks.append("⛔ No trade-ready calls on stale data. Latest completed candle required.")
-    elif ready:
+    elif ready_rows:
         blocks += [_breakout_card(i, r, trade_ready=True)
-                   for i, r in enumerate(ready[:top_n], 1)]
+                   for i, r in enumerate(ready_rows, 1)]
     else:
         blocks.append("⛔ None passed all five risk gates; no forced picks.")
+    blocks.append(sep + "\nB) 🚀 <b>CONFIRMED BREAKOUTS — RESEARCH ONLY</b>")
+    if research_rows:
+        blocks += [_breakout_card(i, r) for i, r in enumerate(research_rows, len(ready_rows) + 1)]
+    elif confirmed:
+        blocks.append("Additional research names not shown in the ten-stock shortlist.")
+    else:
+        blocks.append("No confirmed non-extended breakouts passed the scan gates.")
     if extended_count:
-        blocks.append(sep + "\n🚫 <b>EXTENDED / DO NOT CHASE</b>")
-        blocks += [_extended_card(i, r) for i, r in enumerate(extended[:5], 1)]
-        if not extended:
-            blocks.append(f"{extended_count} excluded in the older stored scan; names unavailable.")
-    wl = result["watch"][:watch_n]
+        blocks.append(f"🚫 <b>EXTENDED / DO NOT CHASE:</b> {extended_count} excluded.")
     if wl:
         blocks.append(sep + "\n👀 <b>WATCHLIST — RESEARCH ONLY</b>")
-        blocks += [_watch_card(i, r) for i, r in enumerate(wl, 1)]
+        blocks += [_watch_card(i, r) for i, r in enumerate(wl, len(ready_rows) + len(research_rows) + 1)]
+    blocks.append(f"Shortlist: {len(selected)}/10 maximum unique stocks. Quality gates unchanged.")
     blocks.append(
         sep + "\n"
         "ℹ️ <i>Breakout scores are heuristic, not tested accuracy. Trade-ready means the "

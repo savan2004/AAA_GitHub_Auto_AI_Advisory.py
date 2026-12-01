@@ -205,6 +205,14 @@ class SessionSafety(unittest.TestCase):
         self.assertIn("CONFIRMED BREAKOUTS", "\\n".join(fresh))
         self.assertIn("TRADE-READY BREAKOUTS", "\\n".join(fresh))
         self.assertIn("Reference Entry", "\\n".join(fresh))
+        # At most ten unique stock cards, even when both lists overlap.
+        names = [dict(row, sym=f"TEST{i}") for i in range(15)]
+        many = dict(scan, breakouts=names, watch=names)
+        output = "\n".join(ns["format_buzz"](many, top_n=20, watch_n=20))
+        self.assertIn("Shortlist: 10/10 maximum unique stocks", output)
+        for i in range(10):
+            self.assertEqual(output.count(f". TEST{i}</b>"), 1)
+        self.assertNotIn(". TEST10</b>", output)
         # Legacy snapshot: 2 previously excluded plus 1 newly >10% extended.
         old_scan = dict(scan, breakouts=[dict(row, ext_pct=11., sym="OVER")],
                         extended=2)
