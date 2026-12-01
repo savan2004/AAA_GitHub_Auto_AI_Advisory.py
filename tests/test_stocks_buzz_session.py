@@ -177,14 +177,14 @@ class SessionSafety(unittest.TestCase):
         """Real formatter using synthetic fixture; owner receipt recognizes final text."""
         names = ("_e", "_stars", "_safe_float", "_trade_ready_block_reasons",
                  "_partition_breakouts", "_buzz_data_status", "_breakout_card",
-                 "_extended_card", "_watch_card", "format_buzz")
+                 "_extended_card", "_watch_card", "_quality_shortlist", "top_symbols", "format_buzz")
         ns = load_functions(*names, globals_={
             "math": math, "html": html, "MIN_TRADED_VALUE": 2e7,
             "MAX_TRADE_RISK_PCT": 8., "MAX_EXTENSION_PCT": 10.,
             "_last_completed_session": lambda now=None: date(2026, 11, 13),
         })
         row = dict(sym="CLEAN", kind="BREAKOUT", ltp=100., chg=2.,
-                   score=84., rsi=63., ext_pct=5., risk_pct=6.,
+                   score=84., age=0, rsi=63., ext_pct=5., risk_pct=6.,
                    vol_ratio=3., tv_cr=10., atr_pct=3., reasons=["breakout"],
                    flags=[], entry=100., sl=94., t1=109., t2=118.,
                    target_model="structure-v2", t1_basis="resistance", t2_basis="resistance",
@@ -202,7 +202,7 @@ class SessionSafety(unittest.TestCase):
         self.assertIn("Scanned", fresh[0])
         self.assertIn("confirmed breakouts", fresh[0])
         self.assertIn("DATA STATUS: <b>FRESH</b>", fresh[0])
-        self.assertIn("CONFIRMED BREAKOUTS", "\\n".join(fresh))
+        self.assertNotIn("RESEARCH ONLY", "\\n".join(fresh))
         self.assertIn("TRADE-READY BREAKOUTS", "\\n".join(fresh))
         self.assertIn("Reference Entry", "\\n".join(fresh))
         # At most ten unique stock cards, even when both lists overlap.
@@ -210,9 +210,21 @@ class SessionSafety(unittest.TestCase):
         many = dict(scan, breakouts=names, watch=names)
         output = "\n".join(ns["format_buzz"](many, top_n=20, watch_n=20))
         self.assertIn("Shortlist: 10/10 maximum unique stocks", output)
-        for i in range(10):
-            self.assertEqual(output.count(f". TEST{i}</b>"), 1)
-        self.assertNotIn(". TEST10</b>", output)
+        for symbol in ns["top_symbols"](many, 10):
+            self.assertEqual(output.count(f". {symbol} — LONG SETUP</b>"), 1)
+        self.assertEqual(output.count("— LONG SETUP</b>"), 10)
+        self.assertEqual(len(ns["top_symbols"](many, 10)), 10)
+        excluded = dict(scan, breakouts=[dict(row, sym="LOW_SCORE", score=69),
+                          dict(row, sym="OLD_BREAKOUT", age=1),
+                          dict(row, sym="BAD_RISK", risk_pct=2),
+                          dict(row, sym="BAD_LEVELS", sl=101)],
+                        watch=[dict(row, sym="WATCH_ONLY")])
+        self.assertEqual(ns["top_symbols"](excluded), [])
+        empty = "\n".join(ns["format_buzz"](excluded))
+        self.assertIn("NO QUALIFYING TRADE SETUP", empty)
+        for symbol in ("LOW_SCORE", "OLD_BREAKOUT", "BAD_RISK", "BAD_LEVELS", "WATCH_ONLY"):
+            self.assertNotIn(symbol, empty)
+        self.assertEqual(ns["top_symbols"](dict(scan, downloaded=700)), [])
         # Legacy snapshot: 2 previously excluded plus 1 newly >10% extended.
         old_scan = dict(scan, breakouts=[dict(row, ext_pct=11., sym="OVER")],
                         extended=2)
