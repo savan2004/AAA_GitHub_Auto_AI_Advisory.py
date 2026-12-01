@@ -9,15 +9,9 @@ on:
       - 'test_market_breadth.py'
       - 'scripts/collect_market_breadth.py'
       - '.github/workflows/msk-breadth-daily-snapshot.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'market_breadth.py'
-      - 'scripts/collect_market_breadth.py'
-      - '.github/workflows/msk-breadth-daily-snapshot.yml'
   workflow_dispatch:
   schedule:
-    - cron: '45 12 * * 1-5'  # 18:15 IST weekdays, after daily candle publication
+    - cron: '30 11 * * 1-5'  # 17:00 IST weekdays; retain completed-session validation
 
 permissions:
   contents: read
@@ -44,7 +38,7 @@ jobs:
         run: python -m unittest test_market_breadth -v
 
   collect-and-store:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:

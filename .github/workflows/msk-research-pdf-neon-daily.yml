@@ -23,29 +23,8 @@ on:
       - 'tests/test_research_pdf_snapshot.py'
       - 'tests/test_live_pdf_symbol_choice.py'
       - '.github/workflows/msk-research-pdf-neon-daily.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'research_pdf_snapshot.py'
-      - 'research_pdf_drive.py'
-      - 'research_cloud_daily.py'
-      - 'sector_report_drive.py'
-      - 'tests/test_research_pdf_drive.py'
-      - 'tests/test_research_cloud_extensions.py'
-      - 'scripts/publish_research_pdf.py'
-      - 'research_pdf_price_guard.py'
-      - 'research_pdf_fresh_history.py'
-      - 'msk_public_incremental_history.py'
-      - 'tests/test_public_incremental_history.py'
-      - 'tests/test_research_pdf_fresh_history.py'
-      - 'report_generator.py'
-      - 'tests/test_report_market_session_guard.py'
-      - 'tests/test_research_pdf_snapshot.py'
-      - 'tests/test_live_pdf_symbol_choice.py'
-      - '.github/workflows/msk-research-pdf-neon-daily.yml'
   workflow_dispatch:
-  schedule:
-    - cron: '15 13 * * 1-5'  # 18:45 IST weekdays, completed NSE daily session
+  # Owner-requested only: no automatic daily PDF pre-generation.
 
 permissions:
   contents: read
@@ -84,7 +63,7 @@ jobs:
         run: python -m unittest discover -s tests -p test_live_pdf_symbol_choice.py -v
 
   real-public-report:
-    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -125,7 +104,7 @@ jobs:
           key: msk-public-raw-history-v1-SBIN-${{ github.run_id }}
 
   real-dlf-report:
-    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:

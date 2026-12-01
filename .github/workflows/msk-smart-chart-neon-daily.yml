@@ -14,22 +14,9 @@ on:
       - 'scripts/publish_smart_chart.py'
       - 'test_smart_chart_snapshot.py'
       - '.github/workflows/msk-smart-chart-neon-daily.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'smart_chart_snapshot.py'
-      - 'chart_integration.py'
-      - 'gen_smart_stock_chart.py'
-      - 'smart_chart_fast_scan.py'
-      - 'smart_chart_universe.py'
-      - 'test_smart_chart_universe.py'
-      - 'test_smart_chart_fast_scan.py'
-      - 'scripts/publish_smart_chart.py'
-      - 'test_smart_chart_snapshot.py'
-      - '.github/workflows/msk-smart-chart-neon-daily.yml'
   workflow_dispatch:
   schedule:
-    - cron: '50 12 * * 1-5'  # 18:20 IST after completed NSE daily candles
+    - cron: '0 12 * * 1-5'  # 17:30 IST weekdays; retain completed-session validation
 
 permissions:
   contents: read
@@ -56,7 +43,7 @@ jobs:
         run: python -m unittest -v test_smart_chart_snapshot test_chart_real_error_diagnostics
 
   genuine-chart-publish:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
