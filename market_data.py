@@ -291,7 +291,8 @@ def recover_missing_public_histories(symbols, frames, *, session):
     """
     import re
     from msk_chart_release import validated_daily_history
-    from smart_chart_eod_recovery import yahoo_host_history
+    from smart_chart_eod_recovery import yahoo_host_history, ArchiveRecovery
+    from overnight_index_sources import _verified_full_history_alternate
     wanted = list(dict.fromkeys(symbols))
     if not 1 <= len(wanted) <= 10 or not all(
         isinstance(s, str) and re.fullmatch(r"[A-Z0-9&-]{2,25}", s) for s in wanted
@@ -299,14 +300,21 @@ def recover_missing_public_histories(symbols, frames, *, session):
         return {}
     absent = [s for s in wanted if frames.get(s) is None or frames[s].empty][:3]
     result = {}
+    if not absent:
+        return result
+    recovery = ArchiveRecovery([to_yahoo(s) for s in absent], session)
     for symbol in absent:
         ticker = to_yahoo(symbol)
         frame = _download_chunk([ticker], "1y", retries=0, adjusted=False,
                                 timeout=6).get(ticker)
         verified = validated_daily_history(frame, str(session))
+        if verified is None and frame is not None:
+            verified = validated_daily_history(recovery(ticker,frame),str(session))
         if verified is None:
-            verified = validated_daily_history(yahoo_host_history(ticker, str(session)),
+            verified = validated_daily_history(yahoo_host_history(ticker, str(session),recover=recovery),
                                                str(session))
+        if verified is None:
+            verified = _verified_full_history_alternate(symbol,session,recovery)
         if verified is not None:
             result[symbol] = verified
     return result

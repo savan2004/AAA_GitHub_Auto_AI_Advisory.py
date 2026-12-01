@@ -117,9 +117,19 @@ def recover_non_eq(session,observed_on,symbols,*,get=fetch,history=None,alternat
 if __name__=="__main__":
     import json
     from datetime import datetime,timezone
-    session=date(2026,11,27)
-    out=recover_non_eq(session,datetime.now(timezone.utc).date(),
-        ["BAGMANE","BIRET","EMBASSY","HEGRAPHITE","HFCL","OMNI","SIGMAADV","STLTECH"])
+    from portfolio_doctor_live import IST,expected_doctor_session
+    from msk_central_non_eq_roster_v4 import current_non_eq_sample
+    session=expected_doctor_session(datetime.now(IST))
+    symbols,roster_url,raw=current_non_eq_sample(get=fetch,parse=parse_total,urls=ROSTERS)
+    def pinned_get(url,limit):
+        if url in ROSTERS:
+            if url!=roster_url:
+                raise ValueError("single frozen roster required")
+            return raw
+        return fetch(url,limit)
+    out=recover_non_eq(session,datetime.now(timezone.utc).date(),symbols,get=pinned_get)
+    out["expected_symbols"]=list(symbols)
+    out["expected_count"]=len(symbols)
     print("MSK_NON_EQ_RECOVERY "+json.dumps(out,sort_keys=True),flush=True)
-    if len(out["stocks"])!=8 or not all(r["official_daily_receipt"] for r in out["stocks"].values()):
-        raise SystemExit(1)
+    if set(out["stocks"])!=set(symbols) or not all(r["official_daily_receipt"] for r in out["stocks"].values()):
+        raise SystemExit("Current non-EQ official receipt coverage incomplete")

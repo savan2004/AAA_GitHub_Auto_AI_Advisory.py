@@ -22,3 +22,17 @@ def select_non_eq_roster(symbols, *, get, parse, urls):
         except Exception as exc:
             diagnostics.append({'source_url':url,'status':'source_unavailable','error_type':type(exc).__name__})
     return (*best, diagnostics)
+
+def current_non_eq_sample(*,get,parse,urls):
+    """Freeze one complete current roster; never silently drop a non-EQ member."""
+    for url in urls:
+        try:
+            raw=get(url,2_000_000)
+            members,kinds,_=parse(raw)
+            selected=tuple(sorted(s for s in members if kinds.get(s) in NON_EQ_SERIES))
+            if not 1<=len(selected)<=10:
+                continue
+            return selected,url,raw
+        except Exception:
+            continue
+    raise ValueError("current bounded non-EQ roster unavailable")

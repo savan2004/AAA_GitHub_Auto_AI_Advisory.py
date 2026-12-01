@@ -105,10 +105,13 @@ def _verified_full_history_alternate(symbol, session, recovery, *, providers=Non
     current=recovery.archives[day].get(ticker)
     previous=recovery.archives[prior_day].get(ticker)
     if not current or not previous:
+        print(f"TOP5_FULL_HISTORY_REJECT symbol={symbol} reason=missing_official_two_session_rows",flush=True)
         return None
     if not _matches(previous["Close"],current["PreviousClose"]):
+        print(f"TOP5_FULL_HISTORY_REJECT symbol={symbol} reason=official_previous_close_discontinuity",flush=True)
         return None
     if abs(current["Open"]/current["PreviousClose"]-1)>.40:
+        print(f"TOP5_FULL_HISTORY_REJECT symbol={symbol} reason=possible_corporate_action",flush=True)
         return None
     for label,provider in providers:
         try:
@@ -142,6 +145,7 @@ def collect_completed_index_histories(symbols, session, *, batch_size=20,
     from smart_chart_fast_scan import _ticker_frame
     from smart_chart_eod_recovery import ArchiveRecovery, yahoo_host_history
     from msk_chart_release import validated_daily_history
+    live_download = download is None
     if download is None:
         import yfinance as yf
         download = yf.download
@@ -195,6 +199,20 @@ def collect_completed_index_histories(symbols, session, *, batch_size=20,
                 print(f"TOP5_BATCH_RECOVERY_UNAVAILABLE symbol={symbol} type={type(exc).__name__}",flush=True)
         print(f"TOP5_HISTORY_BATCH attempted={min(offset+size,len(symbols))}/{len(symbols)} "
               f"verified={len(completed)}",flush=True)
+    # Retry only unresolved live downloads serially, avoiding cache-lock contention.
+    for symbol in (symbols if live_download else ()):
+        if symbol in completed or time.monotonic()-started >= max_seconds:
+            continue
+        ticker=symbol+".NS"
+        try:
+            raw=download(tickers=ticker,period="1y",interval="1d",
+                         auto_adjust=False,group_by="ticker",progress=False,
+                         threads=False,timeout=6)
+            frame=_ticker_frame(raw,ticker,1)
+            if not accept(symbol,frame,"Yahoo serial retry") and frame is not None:
+                accept(symbol,recovery(ticker,frame),"Yahoo serial retry + NSE final archive")
+        except Exception as exc:
+            print(f"TOP5_SERIAL_RETRY_UNAVAILABLE symbol={symbol} type={type(exc).__name__}",flush=True)
     # Direct Yahoo v8 uses both hosts and the same official archive cache.
     # Never repeat successful histories and stop starting requests at deadline.
     for symbol in symbols:
