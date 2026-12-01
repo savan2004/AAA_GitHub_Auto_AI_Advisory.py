@@ -19,6 +19,28 @@ from msk_chart_release import validated_daily_history
 from msk_history_incremental_pilot import merge_verified_history
 
 
+def bounded_same_provider_fetch(symbols,period,*,fetch=bulk_history,**options):
+    """Retry at most three absent batch results serially; preserve source parity.
+
+    No alternative provider or adjusted prices. Never replace a valid response.
+    The downstream probe still requires exact full/delta and official overlaps.
+    """
+    if (period not in ("1y","5d") or options.get("adjusted") is not False
+            or options.get("max_fallbacks")!=0 or options.get("cache_ttl")!=0):
+        raise ValueError("raw uncached same-provider probe required")
+    symbols=list(symbols)
+    if not 1<=len(symbols)<=10 or len(set(symbols))!=len(symbols):
+        raise ValueError("bounded unique sample required")
+    frames=dict(fetch(symbols,period=period,**options) or {})
+    absent=[s for s in symbols if frames.get(s) is None or frames[s].empty][:3]
+    for symbol in absent:
+        single=fetch([symbol],period=period,**{**options,"chunk_size":1,"retries":0})
+        frame=(single or {}).get(symbol)
+        if frame is not None and not frame.empty:
+            frames[symbol]=frame
+    return frames
+
+
 def run_probe(symbols, previous_session, new_sessions, fetch=bulk_history):
     symbols = list(dict.fromkeys(str(s).strip().upper() for s in symbols))
     if not 1 <= len(symbols) <= 10 or any(
