@@ -11,6 +11,7 @@ import json
 import logging
 import threading
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -120,7 +121,8 @@ def webhook_harness(ledger, *, failover_enabled=False):
             content_length=len(json.dumps(payload)),
             get_json=lambda silent=True: payload,
         )
-        return ns["webhook"]()
+        with patch.dict("os.environ", {"MSK_FAILOVER_ENABLED": "1" if failover_enabled else "0"}):
+            return ns["webhook"]()
 
     return ns, bot, executor, send
 
