@@ -14,7 +14,7 @@ from scripts.msk_central_500_evidence import ARCHIVES,fetch
 
 
 class CentralPDFEvidence:
-    def __init__(self,symbols,*,workdir,as_of,completed_session,get=fetch,master=None):
+    def __init__(self,symbols,*,workdir,as_of,completed_session,get=fetch,master=None,archive_cache=None):
         symbols=tuple(symbols)
         if not 1<=len(symbols)<=10 or len(set(symbols))!=len(symbols):
             raise ValueError("unique bounded public sample required")
@@ -23,6 +23,7 @@ class CentralPDFEvidence:
         self.symbols=symbols
         self.as_of,self.completed_session,self.get=as_of,completed_session,get
         self.store=ShadowEvidenceStore(Path(workdir)/"central-pdf.sqlite")
+        self._archive_cache = archive_cache
         self._documents={}
         self._attempted=set()
         rows,receipt=(master or load_master)(fetch=get)
@@ -41,7 +42,9 @@ class CentralPDFEvidence:
         for template in ARCHIVES:
             url=template.format(day=session.strftime("%Y%m%d"))
             try:
-                raw=self.get(url,4_000_000)
+                raw = self._archive_cache.get(url) if self._archive_cache is not None else None
+                if raw is None:
+                    raw = self.get(url,4_000_000)
                 doc=OfficialDailyDocument(raw,url,session=session,observed_on=self.as_of,
                         identities=identities,series={s:"EQ" for s in identities})
             except Exception as exc:
@@ -49,6 +52,8 @@ class CentralPDFEvidence:
                 continue
             # A parsed official document with missing/rejected rows is evidence
             # of a gap, not grounds to silently replace identities or dates.
+            if self._archive_cache is not None and any(doc.previous_close(s) for s in identities):
+                self._archive_cache[url] = raw
             self._documents[session]=doc
             keys=tuple(k for s,i in identities.items() for k in daily_keys(s,i,session))
             collect_batch(self.store,keys,revision="daily-shadow:"+session.isoformat(),
