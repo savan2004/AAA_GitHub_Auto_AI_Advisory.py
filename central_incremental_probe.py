@@ -55,10 +55,10 @@ def run_probe(symbols, previous_session, new_sessions, fetch=bulk_history):
     options = dict(chunk_size=len(symbols), retries=0, max_fallbacks=0,
                    cache_ttl=0, adjusted=False, download_timeout=12)
     start = perf_counter()
-    full = fetch(symbols, period="1y", **options)
+    full = bounded_same_provider_fetch(symbols, "1y", fetch=fetch, **options)
     full_seconds = perf_counter() - start
     start = perf_counter()
-    delta = fetch(symbols, period="5d", **options)
+    delta = bounded_same_provider_fetch(symbols, "5d", fetch=fetch, **options)
     delta_seconds = perf_counter() - start
     results = {}
     for symbol in symbols:
