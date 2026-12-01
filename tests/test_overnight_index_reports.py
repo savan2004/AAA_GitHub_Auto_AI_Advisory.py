@@ -608,6 +608,36 @@ class OvernightLedgerTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in alternate.call_args_list],["TWO.NS","THREE.NS"])
         self.assertEqual([c.args[0] for c in independent.call_args_list],["THREE"])
 
+    def test_rejected_partial_final_open_reconciles_only_with_exact_prior(self):
+        import pandas as pd
+        from overnight_index_sources import _reconcile_rejected_final_observation
+        from smart_chart_eod_recovery import ArchiveRecovery
+        from portfolio_doctor_live import previous_doctor_session
+        prior=previous_doctor_session(self.day)
+        dates=pd.bdate_range(end=prior,periods=100)
+        prefix=pd.DataFrame(dict(Open=100.,High=101.,Low=99.,Close=100.,Volume=1000.),index=dates)
+        target=pd.DataFrame({"Open":[103.],"High":[float("nan")],"Low":[float("nan")],
+                             "Close":[float("nan")],"Volume":[0.]},index=[pd.Timestamp(self.day)])
+        raw=pd.concat([prefix,target])
+        original=raw.copy()
+        old=dict(Open=100.,High=101.,Low=99.,Close=100.,Volume=1000.,PreviousClose=100.)
+        latest=dict(Open=100.,High=104.,Low=98.,Close=102.,Volume=1200.,PreviousClose=100.)
+        for prior_row,latest_row,allowed in (
+            (old,latest,True),(dict(old,Volume=999.),latest,False),
+            (old,dict(latest,PreviousClose=90.),False),(old,None,False)):
+            fetch=Mock(side_effect=lambda day,symbols:{"ONE.NS":latest_row if day==self.day else prior_row})
+            recovery=ArchiveRecovery(["ONE.NS"],self.day,fetch=fetch)
+            result=_reconcile_rejected_final_observation("ONE.NS",raw,recovery)
+            if allowed:
+                self.assertIsNotNone(result)
+                self.assertEqual(result.iloc[-1].Close,102.)
+                pd.testing.assert_frame_equal(result.iloc[:-1],prefix,check_freq=False,check_dtype=False)
+                self.assertIsNotNone(_reconcile_rejected_final_observation("ONE.NS",raw,recovery))
+                self.assertEqual(fetch.call_count,2)
+            else:
+                self.assertIsNone(result)
+        pd.testing.assert_frame_equal(raw,original)
+
     def test_independent_full_history_requires_two_official_overlaps(self):
         import pandas as pd
         from overnight_index_sources import _verified_full_history_alternate
