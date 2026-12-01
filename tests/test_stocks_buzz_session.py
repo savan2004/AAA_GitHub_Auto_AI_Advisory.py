@@ -196,12 +196,17 @@ class SessionSafety(unittest.TestCase):
             "breakouts": [row], "watch": [], "extended": 0,
             "regime": {"text": "Synthetic market regime"},
             "source": "Synthetic test only",
+            "benchmark_source": "Synthetic official benchmark",
+            "price_sources": "Synthetic completed EOD",
         }
         fresh = ns["format_buzz"](scan)
         self.assertIn("STOCKS BUZZ — Breakout Radar", fresh[0])
         self.assertIn("Scanned", fresh[0])
         self.assertIn("confirmed breakouts", fresh[0])
         self.assertIn("DATA STATUS: <b>FRESH</b>", fresh[0])
+        self.assertIn("Benchmark source: Synthetic official benchmark", fresh[0])
+        self.assertIn("EOD price sources: Synthetic completed EOD", fresh[0])
+        self.assertIn("Generated: 14-Nov-2026 12:00 IST", fresh[0])
         self.assertNotIn("RESEARCH ONLY", "\\n".join(fresh))
         self.assertIn("TRADE-READY BREAKOUTS", "\\n".join(fresh))
         self.assertIn("Reference Entry", "\\n".join(fresh))
@@ -220,6 +225,10 @@ class SessionSafety(unittest.TestCase):
                           dict(row, sym="BAD_LEVELS", sl=101)],
                         watch=[dict(row, sym="WATCH_ONLY")])
         self.assertEqual(ns["top_symbols"](excluded), [])
+        zero_coverage = dict(scan, downloaded=0, universe_size=0, breakouts=[])
+        zero_text = ns["format_buzz"](zero_coverage)[0]
+        self.assertIn("Scanned: unavailable (0/0)", zero_text)
+        self.assertIn("NO QUALIFYING TRADE SETUP", zero_text)
         empty = "\n".join(ns["format_buzz"](excluded))
         self.assertIn("NO QUALIFYING TRADE SETUP", empty)
         for symbol in ("LOW_SCORE", "OLD_BREAKOUT", "BAD_RISK", "BAD_LEVELS", "WATCH_ONLY"):
