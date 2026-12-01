@@ -397,7 +397,7 @@ def _require_latest_completed_eod(market: dict, expected_session) -> str:
         raise ValueError("Research report withheld: latest completed NSE EOD session not verified")
     return observed
 
-def collect_inputs(sym: str, *, official_reference=None) -> dict:
+def collect_inputs(sym: str, *, official_reference=None, central_evidence=None) -> dict:
     from data_engine import get_hist, get_info
     from fundamentals import get_fundamentals
     from market_data import index_history
@@ -408,7 +408,17 @@ def collect_inputs(sym: str, *, official_reference=None) -> dict:
     from research_pdf_fresh_history import verified_pdf_history
     from market_breadth import expected_completed_session
     expected_session = expected_completed_session()
-    df = verified_pdf_history(sym, get_hist, str(expected_session), official_reference=official_reference) if official_reference is not None else verified_pdf_history(sym, get_hist, str(expected_session))
+    if central_evidence is not None:
+        from msk_central_pdf_evidence_v4 import CentralPDFEvidence
+        if not isinstance(central_evidence,CentralPDFEvidence) or official_reference is not None:
+            raise ValueError("explicit central evidence required without competing reference")
+        official_reference=central_evidence.reference(expected_session,[sym])
+        df=verified_pdf_history(sym,get_hist,str(expected_session),
+            official_reference=official_reference,prior_fetch=central_evidence.reference)
+    elif official_reference is not None:
+        df=verified_pdf_history(sym,get_hist,str(expected_session),official_reference=official_reference)
+    else:
+        df=verified_pdf_history(sym,get_hist,str(expected_session))
     if df is None or df.empty or len(df) < 60:
         raise ValueError(f"Not enough price history for {sym} (need at least 60 sessions).")
     # A complete-looking but year-old chart must never publish current
@@ -1276,7 +1286,7 @@ def build_pdf(R: dict, output_path: str, *, compact=False) -> str:
 # ══════════════════════════════════════════════════════════════════════════
 # Public entrypoint (signature unchanged)
 # ══════════════════════════════════════════════════════════════════════════
-def generate_stock_report_pdf(symbol: str, *, evidence_out=None, archive_cloud=True, official_reference=None) -> Tuple[bool, str, Optional[str]]:
+def generate_stock_report_pdf(symbol: str, *, evidence_out=None, archive_cloud=True, official_reference=None, central_evidence=None) -> Tuple[bool, str, Optional[str]]:
     sym = str(symbol).upper().replace(".NS", "").replace(".BO", "").strip()
     if not re.fullmatch(r"[A-Z0-9&._-]{1,30}", sym):
         return False, "Invalid research symbol.", None
@@ -1288,7 +1298,10 @@ def generate_stock_report_pdf(symbol: str, *, evidence_out=None, archive_cloud=T
     stage = "collect_inputs"
     reason = "INPUTS_UNVERIFIED"
     try:
-        inputs = collect_inputs(sym, official_reference=official_reference) if official_reference is not None else collect_inputs(sym)
+        if central_evidence is not None:
+            inputs=collect_inputs(sym,official_reference=official_reference,central_evidence=central_evidence)
+        else:
+            inputs=collect_inputs(sym,official_reference=official_reference) if official_reference is not None else collect_inputs(sym)
         stage = "assemble"
         reason = "ASSEMBLY_FAILED"
         R = assemble(inputs)

@@ -33,6 +33,7 @@ class OfficialDailyDocument:
         # The complete archive parser above rejects malformed dates, identity,
         # duplicate rows and invalid OHLCV. Extract only accepted exact rows.
         receipts={}
+        previous_closes={}
         digest=sha256(raw).hexdigest()
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
             member=next(m for m in archive.infolist()
@@ -43,12 +44,25 @@ class OfficialDailyDocument:
                     symbol=row["TCKRSYMB"].upper()
                     if symbol not in accepted or row["SCTYSRS"].upper()!=series[symbol]:
                         continue
+                    # Prior close is part of the same exact official row.
+                    # It is required for price-basis continuity when repairing PDFs.
+                    try:
+                        previous=Decimal(row.get("PRVSCLSGPRIC",""))
+                        if previous.is_finite() and previous>0:
+                            previous_closes[symbol]=previous
+                    except (ArithmeticError,ValueError,TypeError):
+                        pass
                     locator=f"{member.filename}:row:{line}"
                     for key,column in zip(daily_keys(symbol,identities[symbol],session),COLUMNS):
                         receipts[key]=Receipt(key,Decimal(row[column]),url,digest,observed_on,locator)
         self._receipts=MappingProxyType(receipts)
+        self._previous_closes=MappingProxyType(previous_closes)
         self.rejected=tuple(sorted(bad))
         self.missing=tuple(sorted(set(identities)-accepted))
+
+    def previous_close(self,symbol):
+        """Exact source-row prior close, never derived from a secondary series."""
+        return self._previous_closes.get(symbol)
 
     def resolve(self,key):
         receipt=self._receipts.get(key)

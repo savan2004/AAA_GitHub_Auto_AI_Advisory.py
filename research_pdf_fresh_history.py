@@ -147,7 +147,7 @@ def reconcile_pdf_history(symbol,history,expected_session,official,*,prior_fetch
         return None
 
 
-def verified_pdf_history(symbol, base_fetch, expected_session, alternate_fetch=None, *, central_gate=None, official_reference=None):
+def verified_pdf_history(symbol, base_fetch, expected_session, alternate_fetch=None, *, central_gate=None, official_reference=None, prior_fetch=None):
     """Latest confirmed full-year issuer OHLCV; recover only if base is stale."""
     # Keep the existing publisher's full-year minimum. Other research reports
     # previously accepted 60 sessions; do not silently increase their minimum.
@@ -160,7 +160,7 @@ def verified_pdf_history(symbol, base_fetch, expected_session, alternate_fetch=N
     if strict and (not isinstance(official_reference,dict) or symbol not in official_reference):
         raise ValueError("Research report withheld: official daily reference missing")
     def normalize_candidate(frame):
-        return (reconcile_pdf_history(symbol,frame,expected_session,official_reference[symbol])
+        return (reconcile_pdf_history(symbol,frame,expected_session,official_reference[symbol],prior_fetch=prior_fetch)
                 if strict else normalize_real_history(frame,expected_session,minimum=minimum))
     def accepted(frame):
         return frame is not None and (central_gate is None or central_gate.matches(
