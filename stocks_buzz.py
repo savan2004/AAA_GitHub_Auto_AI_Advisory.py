@@ -693,9 +693,19 @@ def top_symbols(result: dict, n: int = 5) -> List[str]:
 
 
 def format_buzz(result: dict, top_n: int = 10, watch_n: int = 5) -> List[str]:
-    """Compact conditional trade plans only. Keep legacy arguments compatible."""
+    """Compact conditional trade plans with explicit session and source provenance."""
     status, lag = _buzz_data_status(result)
-    coverage = 100 * float(result["downloaded"]) / float(result["universe_size"])
+    downloaded = int(result.get("downloaded") or 0)
+    universe_size = int(result.get("universe_size") or 0)
+    coverage_text = (
+        f"{downloaded}/{universe_size} ({downloaded / universe_size * 100:.1f}%)"
+        if universe_size > 0 else "unavailable (0/0)"
+    )
+    generated_at = result.get("ts")
+    if isinstance(generated_at, datetime) and generated_at.tzinfo:
+        generated_text = generated_at.astimezone(IST).strftime("%d-%b-%Y %H:%M IST")
+    else:
+        generated_text = "unknown"
     confirmed, _, extended = _partition_breakouts(result)
     saved_extended = result.get("extended_setups") or []
     extended_count = (max(int(result.get("extended") or 0), len(saved_extended))
@@ -703,10 +713,14 @@ def format_buzz(result: dict, top_n: int = 10, watch_n: int = 5) -> List[str]:
     chosen = _quality_shortlist(result, top_n)
     lines = [
         "🔥 <b>STOCKS BUZZ — Breakout Radar</b>",
-        f"📅 EOD session: {result['data_session']} | DATA STATUS: <b>{status}</b>",
-        f"Scanned {result['downloaded']}/{result['universe_size']} ({coverage:.1f}%)",
+        f"📅 EOD session: {result.get('data_session', 'unknown')} | DATA STATUS: <b>{status}</b>",
+        f"Generated: {generated_text} | Completed sessions behind: {lag if lag is not None else 'unknown'}",
+        f"Scanned: {coverage_text}",
+        f"Universe: {_e(result.get('source', 'not recorded'))}",
+        f"Benchmark source: {_e(result.get('benchmark_source', 'not recorded'))}",
+        f"EOD price sources: {_e(result.get('price_sources', 'not recorded'))}",
         f"{len(confirmed)} confirmed breakouts · {extended_count} extended excluded",
-        f"✅ <b>TRADE-READY BREAKOUTS — CONDITIONAL LONG SETUPS</b>",
+        "✅ <b>TRADE-READY BREAKOUTS — CONDITIONAL LONG SETUPS</b>",
         f"Shortlist: {len(chosen)}/10 maximum unique stocks",
     ]
     if status != "FRESH":
