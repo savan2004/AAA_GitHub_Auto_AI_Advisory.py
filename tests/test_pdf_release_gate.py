@@ -97,6 +97,30 @@ class PDFReleaseGateTests(unittest.TestCase):
                     if isinstance(f, str):
                         Path(f).unlink(missing_ok=True)
 
+    def test_appendix_overflow_keeps_sources_and_disclosure_on_final_page(self):
+        from io import BytesIO
+        from pypdf import PdfReader
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.units import mm
+        from reportlab.platypus import SimpleDocTemplate, Spacer
+
+        report = dict(stm=None, fv={}, t={"bars": 0}, sh=[], peers=[], ai_note=False)
+        output = BytesIO()
+        doc = SimpleDocTemplate(output, pagesize=A4, topMargin=13 * mm,
+                                bottomMargin=15 * mm, leftMargin=14 * mm,
+                                rightMargin=14 * mm)
+        # Leave enough space to start the appendix, but not to finish it.
+        story = [Spacer(1, 165 * mm)]
+        rg._appendix(report, story)
+        doc.build(story)
+        pages = PdfReader(output).pages
+        self.assertEqual(len(pages), 2)
+        final = pages[-1].extract_text()
+        self.assertIn("Data sources & completeness", final)
+        self.assertIn("Glossary", final)
+        self.assertIn("Disclaimer.", final)
+        self.assertGreaterEqual(len(final.strip()), 1100)
+
     def test_orphan_last_page_is_reflowed_once_then_fully_rechecked(self):
         built = []
         def pdf_build(R, path, *, compact=False):

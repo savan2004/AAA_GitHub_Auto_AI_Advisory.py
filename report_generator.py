@@ -1213,7 +1213,7 @@ def _appendix(R, story):
                    "Trend below 35 vetoes a constructive stance. "
                    "This rule model is not a forecast or backtested win rate.", "tiny"))
 
-    story += [Spacer(1, 8), P("Data sources & completeness", "h2")]
+    disclosures = [Spacer(1, 8), P("Data sources & completeness", "h2")]
     stm = R["stm"]
     n_core = sum(1 for k in ("pe", "roe", "eps", "pb", "de", "mcap") if R["fv"].get(k) is not None)
     # Compact publisher's appendix: preserve source/basis and the entire
@@ -1241,20 +1241,23 @@ def _appendix(R, story):
          "to stock-exchange filings; verify consolidated/standalone scope, "
          "fiscal period and restatements before any client use."),
     ]
-    story += bullets(items)
-    story += [Spacer(1, 3), P("Glossary", "h2"),
+    disclosures += bullets(items)
+    disclosures += [Spacer(1, 3), P("Glossary", "h2"),
               P("<b>ATR</b> average true range; <b>ADX</b> trend strength; "
                 "<b>RSI</b> momentum; <b>EMA</b> exponential moving average; "
                 "<b>OPM</b> operating profit margin; <b>ROCE/ROE</b> returns "
                 "on capital/equity; <b>PEG</b> price/earnings to growth; "
                 "<b>R-multiple</b> reward/risk; <b>VaR</b> value at risk.",
                 "tiny")]
-    story += [Spacer(1, 5), HRFlowable(width="100%", thickness=0.5, color=BORDER, spaceAfter=3),
+    disclosures += [Spacer(1, 5), HRFlowable(width="100%", thickness=0.5, color=BORDER, spaceAfter=3),
               P("<b>Disclaimer.</b> This report is generated automatically from public market data and, where indicated, AI-assisted text. "
                 "It is for educational and informational purposes only and does not constitute investment advice, a recommendation, or an offer to buy or sell any security. "
                 "The author is not a SEBI-registered Research Analyst or Investment Adviser. Data may be delayed, incomplete or inaccurate. "
                 "Past performance and technical signals do not guarantee future results. Equity investments are subject to market risk, including loss of capital. "
                 "Consult a SEBI-registered adviser before making investment decisions.", "disc")]
+    # If the remaining frame is too short, move the sources and their
+    # qualifications together instead of leaving only legal text on a new page.
+    story.append(KeepTogether(disclosures))
 
 
 def build_pdf(R: dict, output_path: str, *, compact=False) -> str:
