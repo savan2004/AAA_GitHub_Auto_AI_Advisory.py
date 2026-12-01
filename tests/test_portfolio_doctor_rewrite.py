@@ -158,10 +158,10 @@ class RewritePDFTests(unittest.TestCase):
         page_text = [page.extract_text() or "" for page in pages]
         self.assertTrue(all("STOCK{:02d}".format(i) in page_text[1] for i in range(5)))
         self.assertTrue(all("STOCK{:02d}".format(i) in page_text[2] for i in range(5, 10)))
-        self.assertIn("HOLDING-WISE VERIFIED RESULTS", page_text[1])
+        self.assertIn("YOUR STOCKS, ONE BY ONE", page_text[1])
         self.assertIn("Your stocks, one by one", page_text[1])
         self.assertIn("EMA20 Rs", page_text[1])
-        self.assertIn("RSI14", page_text[1])
+        self.assertIn("RSI (momentum)", page_text[1])
         overflow = []
         for page in pages:
             def visit(text, cm, tm, font, size):

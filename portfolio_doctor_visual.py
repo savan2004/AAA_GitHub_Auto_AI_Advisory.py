@@ -12,14 +12,14 @@ from portfolio_doctor_diagnostics import (diagnose_portfolio, industry_exposure,
                                           weighted_secondary_portfolio_ratios)
 
 IST = timezone(timedelta(hours=5, minutes=30))
-NAVY = HexColor('#132338')
+NAVY = HexColor('#0B2545')
 BLUE = HexColor('#1769A9')
-INK = HexColor('#233346')
-MUTED = HexColor('#637489')
-PANEL = HexColor('#F1F5F9')
-BORDER = HexColor('#DDE5ED')
-GREEN = HexColor('#168257')
-RED = HexColor('#BD4040')
+INK = HexColor('#1A1F27')
+MUTED = HexColor('#5A6472')
+PANEL = HexColor('#F2F4F7')
+BORDER = HexColor('#D6DBE3')
+GREEN = HexColor('#1B8A5A')
+RED = HexColor('#C62828')
 WHITE = HexColor('#FFFFFF')
 
 
@@ -145,7 +145,9 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
             pdf.showPage()
         page_no += 1
         pdf.setFillColor(NAVY)
-        pdf.roundRect(33, h - 114, w - 66, 78, 9, stroke=0, fill=1)
+        # Same navy masthead and square institutional section styling as Stock Research.
+        pdf.rect(0, h - 13, w, 13, stroke=0, fill=1)
+        pdf.rect(left, h - 114, right - left, 78, stroke=0, fill=1)
         text_fit('MSK | PORTFOLIO DOCTOR', left + 5, h - 68, w - 112, 17, True, WHITE)
         text_fit(title.upper(), left + 5, h - 92, w - 112, 10, True, HexColor('#90D7FF'))
         y = h - 140
@@ -179,9 +181,10 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
     def subhead(value):
         nonlocal y
         y -= 7
-        pdf.setFillColor(BLUE)
-        pdf.roundRect(left, y - 6, 4, 17, 2, stroke=0, fill=1)
-        text_fit(value, left + 12, y, right - left - 14, 11, True, NAVY)
+        text_fit(value, left, y, right - left, 11, True, NAVY)
+        pdf.setStrokeColor(NAVY)
+        pdf.setLineWidth(0.8)
+        pdf.line(left, y - 5, right, y - 5)
         y -= 23
 
     def money(value):
@@ -350,26 +353,22 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
 
     # PAGE 1: meaningful quantitative summary; all source data is verified.
     new_page('01 / PORTFOLIO DASHBOARD', 'Generated {} | As-of: completed daily closing prices'.format(stamp))
-    width = (right - left - 20) / 3
-    for index, (label, metric, color) in enumerate((
-        ('INVESTED', compact_money(invested), NAVY),
-        ('LAST-CLOSE VALUE', compact_money(value), NAVY),
-        ('UNREALISED P/L', compact_money(pnl), GREEN if pnl >= 0 else RED),
+    # Research-style full-width financial table; amounts are never abbreviated.
+    subhead('YOUR MONEY AT A GLANCE | PORTFOLIO SUMMARY')
+    for i, (label, amount, accent) in enumerate((
+        ('You invested', money(invested), INK),
+        ('Value at last close', money(value), INK),
+        ('Change in value', 'Rs {:+,.2f} ({:+.2f}%)'.format(pnl, 100 * pnl / invested),
+         GREEN if pnl >= 0 else RED),
     )):
-        x = left + index * (width + 10)
-        pdf.setFillColor(PANEL)
-        pdf.roundRect(x, y - 66, width, 70, 6, stroke=0, fill=1)
-        text_fit(label, x + 10, y - 16, width - 20, 7.6, True, MUTED)
-        text_fit(metric, x + 10, y - 44, width - 20, 13, True, color)
-    y -= 91
-    # Readable dashboard from #299, with full-precision totals (no ellipsis)
-    # and stable labels for the existing independent financial QA.
-    line('YOUR MONEY AT A GLANCE | PORTFOLIO SUMMARY', 10, True, 16, NAVY)
-    line('Invested: {}'.format(money(invested)), 9, True, 15)
-    line('Last-close value: {}'.format(money(value)), 9, True, 15)
-    line('Unrealised P/L: Rs {:+,.2f} ({:+.2f}%)'.format(pnl, 100 * pnl / invested), 9, True, 15,
-         GREEN if pnl >= 0 else RED)
+        pdf.setFillColor(PANEL if i % 2 == 0 else WHITE)
+        pdf.rect(left, y - 9, right - left, 22, stroke=0, fill=1)
+        line(label + ' ' + amount, 9, True, 22, accent)
+        pdf.setStrokeColor(BORDER)
+        pdf.setLineWidth(0.4)
+        pdf.line(left, y + 13, right, y + 13)
     line('This is a paper gain/loss, not money received from selling.', 8, leading=12, color=MUTED)
+    line('This report describes evidence; it does not choose investments for you.', 8, leading=12, color=MUTED)
     if companies:
         subhead('VALUE-WEIGHTED PORTFOLIO FUNDAMENTALS (SECONDARY)')
         pe_ratio, roe_ratio = ratios.get('pe'), ratios.get('roe')
@@ -422,13 +421,20 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
 
     # Five holding cards per page, no omitted stocks.
     for part in range(holding_pages):
-        new_page('{:02d} / HOLDING-WISE VERIFIED RESULTS{}'.format(
+        new_page('{:02d} / YOUR STOCKS, ONE BY ONE{}'.format(
             2 + part, ' (CONTINUED)' if part else ''),
             'Your stocks, one by one. Technicals use verified completed daily closing prices.')
         for row in holdings[part * 5:(part + 1) * 5]:
             card_top = y
             pdf.setFillColor(PANEL)
-            pdf.roundRect(left - 2, card_top - 110, right - left + 4, 114, 7, stroke=0, fill=1)
+            # Flat, ruled research rows instead of rounded portfolio cards.
+            pdf.setFillColor(WHITE)
+            pdf.rect(left - 2, card_top - 110, right - left + 4, 114, stroke=0, fill=1)
+            pdf.setFillColor(PANEL)
+            pdf.rect(left - 2, card_top - 6, right - left + 4, 10, stroke=0, fill=1)
+            pdf.setStrokeColor(BORDER)
+            pdf.setLineWidth(0.5)
+            pdf.line(left, card_top - 110, right, card_top - 110)
             # Print the exact share count; no scientific notation or
             # rounded compact quantity. BSE must be visibly distinguished.
             holding_symbol = ('BSE:' if row.get('exchange') == 'BSE' else '') + row['symbol']
@@ -437,14 +443,14 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
             line(label, 10, True, 17, NAVY)
             line('Last close Rs {:,.2f} ({}) | Value {}'.format(
                 row['close'], row['date'], money(row['value'])), 9, leading=14)
-            line('P/L Rs {:+,.2f} ({:+.2f}%) | Portfolio weight {:.1f}%'.format(
+            line('Gain/loss Rs {:+,.2f} ({:+.2f}%) | Weight {:.1f}%'.format(
                 row['pnl'], row['pnl_pct'], row['weight']), 9, leading=14,
                 color=GREEN if row['pnl'] >= 0 else RED)
             ema50 = row.get('ema50')
             ema200 = (by_company.get(row['symbol']) or {}).get('ema200')
             trend = _trend_label(row['close'], row['ema20'], ema50, ema200)
             rsi = 'N/A' if row['rsi14'] is None else '{:.1f}'.format(row['rsi14'])
-            line('EMA20 Rs {:.2f} | EMA50 {} | RSI14 {}'.format(
+            line('EMA20 Rs {:.2f} | EMA50 {} | RSI (momentum): {}'.format(
                 row['ema20'], 'Rs {:.2f}'.format(ema50) if ema50 is not None else 'N/A',
                 rsi), 8, leading=13)
             line('Trend: ' + trend, 7.8, leading=12)
@@ -456,6 +462,8 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
                 line('Source: BSE exact ticker; INR completed daily OHLCV.', 7.5, leading=12)
             elif str(row.get('price_source') or '').startswith('NSE EOD'):
                 line('Source: NSE official daily file; historical OHLC cross-checked.', 7.5, leading=12)
+            else:
+                line('Source: ' + str(row.get('price_source') or 'verified completed daily prices'), 7.5, leading=12)
             # Colored review flag communicates *which rule fired*, not a trade.
             diagnostic = insights['by_symbol'][row['symbol']]
             priority = diagnostic['priority']
@@ -464,7 +472,7 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
             text_fit(_flag_reason(row, diagnostic), left + 3, card_top - 103,
                      right - left - 139, 7.8, True, label_color)
             pdf.setFillColor(label_color)
-            pdf.roundRect(right - 120, card_top - 107, 111, 16, 4, stroke=0, fill=1)
+            pdf.rect(right - 120, card_top - 107, 111, 16, stroke=0, fill=1)
             text_fit(priority, right - 115, card_top - 103, 100, 7, True, WHITE)
             y = min(card_top - 118, y - 7)
 

@@ -46,8 +46,8 @@ def main():
     manifest = [write_sample(folder, "01-synthetic-ten-holdings.pdf", raw,
         ["YOUR MONEY AT A GLANCE", "BSE:SAMPLE09 | Qty 0.125",
          "CURRENT AND PROPOSED ALLOCATION", "Unknown / unclassified",
-         "Invested: Rs 866.88", "Last-close value: Rs 1,975.96",
-         "Unrealised P/L: Rs +1,109.08", "P/L Rs +29.98",
+         "You invested Rs 866.88", "Value at last close Rs 1,975.96",
+         "Change in value Rs +1,109.08", "Gain/loss Rs +29.98",
          "Unavailable: no approved research"], 17)]
     # Test model rendering only; the injected fixture is NOT an approval.
     rec = stock_record("SAMPLE01", candles(0))

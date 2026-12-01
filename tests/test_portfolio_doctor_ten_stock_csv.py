@@ -102,6 +102,17 @@ class TenStocksAcceptance(unittest.TestCase):
                 with self.assertRaises(doctor.PortfolioDoctorError):
                     doctor.run_isolated_memory("p.csv", payload, preferences=profile)
 
+    def test_small_standard_report_rejects_wrong_holding_identity(self):
+        import portfolio_doctor_live as doctor
+        row = stock_record("SAMPLE01", candles(0))
+        report = build_pdf_bytes([row])
+        child = SimpleNamespace(returncode=0, stdout=report, stderr=b"")
+        with patch.object(doctor.subprocess, "run", return_value=child):
+            self.assertEqual(doctor.run_isolated_memory("p.csv", b"SAMPLE01,1,95"), report)
+            for payload in (b"AMPLE01,1,95", b"SAMPLE01,2,95", b"BSE:SAMPLE01,1,95"):
+                with self.assertRaises(doctor.PortfolioDoctorError):
+                    doctor.run_isolated_memory("p.csv", payload)
+
     def test_fractional_share_paisa_totals_reconcile(self):
         from decimal import Decimal as D
         from portfolio_doctor_report import _report_records
@@ -121,10 +132,10 @@ class TenStocksAcceptance(unittest.TestCase):
         for row in normalized:
             self.assertEqual(row["value"] - row["invested"], row["pnl"])
         page_text = texts(build_pdf_bytes(rows))
-        self.assertIn("Invested: Rs 866.88", page_text[0])
-        self.assertIn("Last-close value: Rs 1,975.96", page_text[0])
-        self.assertIn("Unrealised P/L: Rs +1,109.08", page_text[0])
-        self.assertIn("P/L Rs +29.98", page_text[2])
+        self.assertIn("You invested Rs 866.88", page_text[0])
+        self.assertIn("Value at last close Rs 1,975.96", page_text[0])
+        self.assertIn("Change in value Rs +1,109.08", page_text[0])
+        self.assertIn("Gain/loss Rs +29.98", page_text[2])
         from portfolio_doctor_report import PdfRejected
         with self.assertRaises(PdfRejected):
             _report_records([dict(rows[0], qty=0.000001)])
@@ -245,9 +256,9 @@ class TenStocksAcceptance(unittest.TestCase):
         self.assertIn("CURRENT HOLDING ALLOCATION", pages[0])
         self.assertIn("Your stocks, one by one", pages[1])
         self.assertIn("EMA20 Rs", pages[1])
-        self.assertIn("RSI14", pages[1])
-        self.assertIn("02 / HOLDING-WISE VERIFIED RESULTS", pages[1])
-        self.assertIn("03 / HOLDING-WISE VERIFIED RESULTS", pages[2])
+        self.assertIn("RSI (momentum)", pages[1])
+        self.assertIn("02 / YOUR STOCKS, ONE BY ONE", pages[1])
+        self.assertIn("03 / YOUR STOCKS, ONE BY ONE", pages[2])
         self.assertIn("04 / NIFTY 500 INDUSTRY-PEER WATCHLIST", pages[3])
         self.assertIn("05 / RISK, SOURCES AND LIMITS", pages[4])
         self.assertIn("06 / HISTORICAL RISK", pages[5])
@@ -267,7 +278,7 @@ class TenStocksAcceptance(unittest.TestCase):
             records, frames, now=NOW), risk=calculate_historical_risk(
             records, frames, now=NOW)))
         self.assertEqual(len(pages), 10)
-        self.assertEqual(sum("HOLDING-WISE VERIFIED RESULTS" in p for p in pages), 1)
+        self.assertEqual(sum("YOUR STOCKS, ONE BY ONE" in p for p in pages), 1)
         self.assertIn("Page 10 of 10", pages[-1])
 
     def test_private_bot_sends_downloadable_template_without_holdings(self):

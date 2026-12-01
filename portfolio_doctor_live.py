@@ -499,29 +499,16 @@ def run_isolated_memory(filename, payload, timeout=150, *, audit=False, preferen
         if appendix_at is not None:
             count = appendix_at
         titles = all_titles[:count]
-        if len(submitted) > 5:
-            holding_count = len(submitted)
-            if not 5 <= count <= 6 + holding_count:
-                raise PortfolioDoctorError("PDF_FAILED")
-            required = (
-                "01 / PORTFOLIO DASHBOARD",
-                "02 / HOLDING-WISE VERIFIED RESULTS",
-                "03 / HOLDING-WISE VERIFIED RESULTS",
-                "04 / NIFTY 500 INDUSTRY-PEER WATCHLIST",
-                "05 / RISK, SOURCES AND LIMITS",
-            )
-            if (any("MSK | PORTFOLIO DOCTOR" not in t for t in titles)
-                    or any(title not in titles[i] for i, title in enumerate(required))
-                    or any("Page {} of {}".format(i + 1, full_count) not in t
-                           for i, t in enumerate(titles))):
-                raise PortfolioDoctorError("PDF_FAILED")
+        # Verify exact exchange/symbol/quantity for every standard research report.
+        standard = bool(len(titles) > 1 and "02 / YOUR STOCKS, ONE BY ONE" in titles[1])
+        if standard:
             # Bind the visible holding cards to the exact submitted request.
             # Substring matching can accept a different stock or quantity.
             from decimal import Decimal
             import re
             card_pattern = re.compile(
                 r"(?:(NSE|BSE):)?([A-Z0-9&-]{2,20}) \| Qty ([0-9]+(?:\.[0-9]+)?) \| Average purchase .+")
-            for page_index in range(2):
+            for page_index in range((len(submitted) + 4) // 5):
                 found = []
                 for line in titles[1 + page_index].splitlines():
                     match = card_pattern.fullmatch(line.strip())
@@ -532,6 +519,22 @@ def run_isolated_memory(filename, payload, timeout=150, *, audit=False, preferen
                             for row in submitted[page_index * 5:(page_index + 1) * 5]]
                 if found != expected:
                     raise PortfolioDoctorError("PDF_FAILED")
+        if len(submitted) > 5:
+            holding_count = len(submitted)
+            if not standard or not 5 <= count <= 6 + holding_count:
+                raise PortfolioDoctorError("PDF_FAILED")
+            required = (
+                "01 / PORTFOLIO DASHBOARD",
+                "02 / YOUR STOCKS, ONE BY ONE",
+                "03 / YOUR STOCKS, ONE BY ONE",
+                "04 / NIFTY 500 INDUSTRY-PEER WATCHLIST",
+                "05 / RISK, SOURCES AND LIMITS",
+            )
+            if (any("MSK | PORTFOLIO DOCTOR" not in t for t in titles)
+                    or any(title not in titles[i] for i, title in enumerate(required))
+                    or any("Page {} of {}".format(i + 1, full_count) not in t
+                           for i, t in enumerate(titles))):
+                raise PortfolioDoctorError("PDF_FAILED")
             symbols = [row["symbol"] for row in submitted]
             first_dossier = 5
             if count > 5 and "06 / HISTORICAL RISK" in titles[5]:
@@ -546,6 +549,8 @@ def run_isolated_memory(filename, payload, timeout=150, *, audit=False, preferen
                 seen.add(matches[0])
             return raw
         # Preserve the original basic/advanced gate for up to five holdings.
+        if preferences is not None and not standard:
+            raise PortfolioDoctorError("PDF_FAILED")
         if not 1 <= count <= 10:
             raise PortfolioDoctorError("PDF_FAILED")
         if env.get("MSK_PORTFOLIO_DOCTOR_ADVANCED_ENABLED") != "1" and count > 5:
