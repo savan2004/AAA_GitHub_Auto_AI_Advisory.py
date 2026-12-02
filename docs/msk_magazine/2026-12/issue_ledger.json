@@ -23,7 +23,17 @@
       ],
       "visually_inspected": true,
       "exact_package_parity_verified": false
-    }
+    },
+    "source_package_library_entry_found": true,
+    "source_package_file_id": "file_0000000026908211b5bb51da7c5c2ed1",
+    "source_package_version": 3,
+    "source_package_size_bytes": 1291882,
+    "source_package_raw_bytes_accessible": false,
+    "source_package_materialization_blocker": "This Project file does not have an authorized raw-byte materialization path.",
+    "reference_pdf_library_file_id": "file_000000009d7482118ef5167f43b52315",
+    "reference_pdf_page_count": 16,
+    "reference_pdf_cover_page_visually_inspected": true,
+    "reference_pdf_full_page_visual_review_completed": false
   },
   "handoff": {
     "status": "BLOCKED_MSK5",
