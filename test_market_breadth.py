@@ -291,6 +291,29 @@ class BreadthTests(unittest.TestCase):
         self.assertEqual(index.call_count,1)
         b._cache = None
 
+    def test_breadth_retries_small_missing_set_once(self):
+        import market_breadth as b
+        import market_data as md
+        b._cache = None
+        syms = ['SYM'+str(i) for i in range(501)]
+        missing = ['SYM17', 'SYM34']
+        partial = {sym: frame() for sym in syms if sym not in missing}
+        additional = {'SYM17': frame()}
+        valid = {'session': '2026-12-02', 'expected_session': '2026-12-02',
+                 'stale': False, 'coverage': 99.8, 'valid': 500,
+                 'interpretation': 'Verified'}
+        with patch.object(b,'load_universe',return_value=(syms, {}, 'Official CSV', False)), \
+             patch.object(md,'bulk_history',side_effect=[partial, additional]) as bulk, \
+             patch.object(md,'index_history',return_value=frame()) as index, \
+             patch.object(b,'calculate_breadth',return_value=valid):
+            report=b._collect_breadth()
+        self.assertEqual(report['coverage'],99.8)
+        self.assertEqual(bulk.call_count,2)
+        self.assertEqual(bulk.call_args_list[1].args[0],missing)
+        self.assertEqual(bulk.call_args_list[1].kwargs['max_fallbacks'],0)
+        self.assertEqual(index.call_count,1)
+        b._cache = None
+
 
     def test_nonblocking_request_and_verified_daily_cache(self):
         import market_breadth as b
