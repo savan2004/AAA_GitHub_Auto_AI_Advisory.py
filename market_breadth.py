@@ -284,7 +284,7 @@ def _collect_breadth():
     hist = bulk_history(syms, '2y', chunk_size=250, cache_ttl=900,
                         adjusted=True, retries=0, max_fallbacks=0,
                         download_timeout=20)
-    if len(hist) < len(syms) * 0.8:
+    if len(hist) < len(syms):
         missing = [sym for sym in syms if sym not in hist]
         LOG.warning("MSK_BREADTH_RETRY missing=%d retrieved=%d total=%d",
                     len(missing),len(hist),len(syms))
