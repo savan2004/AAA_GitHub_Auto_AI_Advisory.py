@@ -254,7 +254,7 @@ def reconcile_rejected_current_day(frame, *, prior, latest, previous_day, expect
         return None
 
 
-def crosscheck_completed_doctor_frames(frames, symbols, *, now):
+def crosscheck_completed_doctor_frames(frames, symbols, *, now, reference=None):
     """One batched official check, then one prior file only for conflicts.
 
     Missing public evidence does not change the existing completed-provider
@@ -268,7 +268,7 @@ def crosscheck_completed_doctor_frames(frames, symbols, *, now):
     expected = expected_doctor_session(now)
     previous = previous_doctor_session(expected)
     try:
-        current = fetch_nse_bhavcopy_rows(expected, symbols)
+        current = (reference or fetch_nse_bhavcopy_rows)(expected, symbols)
     except Exception:
         current = {}
     confirmed, repaired, conflicts = set(), {}, {}
@@ -285,7 +285,7 @@ def crosscheck_completed_doctor_frames(frames, symbols, *, now):
     if not conflicts:
         return confirmed, repaired, conflicts
     try:
-        prior = fetch_nse_bhavcopy_rows(previous, list(conflicts))
+        prior = (reference or fetch_nse_bhavcopy_rows)(previous, list(conflicts))
     except Exception:
         prior = {}
     for sym in list(conflicts):
@@ -302,7 +302,7 @@ def crosscheck_completed_doctor_frames(frames, symbols, *, now):
     return confirmed, repaired, conflicts
 
 
-def recover_from_public_bhavcopy(primary_frames, symbols, *, now):
+def recover_from_public_bhavcopy(primary_frames, symbols, *, now, reference=None):
     """Fetch 2 exchange sessions for 1–10 symbols; do not cache or persist."""
     symbols = list(dict.fromkeys(symbols))
     if not 1 <= len(symbols) <= MAX_STOCKS:
@@ -311,10 +311,10 @@ def recover_from_public_bhavcopy(primary_frames, symbols, *, now):
     expected = expected_doctor_session(now)
     previous = previous_doctor_session(expected)
     # Expected/prior dates skip reviewed exchange holidays, include special sessions.
-    current_rows = fetch_nse_bhavcopy_rows(expected, symbols)
+    current_rows = (reference or fetch_nse_bhavcopy_rows)(expected, symbols)
     if not current_rows:
         return {}
-    prior_rows = fetch_nse_bhavcopy_rows(previous, symbols)
+    prior_rows = (reference or fetch_nse_bhavcopy_rows)(previous, symbols)
     if not prior_rows:
         return {}
     found = {}
