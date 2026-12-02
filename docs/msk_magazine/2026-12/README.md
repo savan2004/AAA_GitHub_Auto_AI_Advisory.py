@@ -49,3 +49,7 @@ AiAutoUpdate main was inspected read-only at `def4ea3a3b1f129d798c8031b77a3d02b6
 - These are read-only audit observations, **not an approved edition handoff**. No source-message receipt, owner approval, original source bytes/SHA transfer or independent reviewer receipt is available. No data was copied into the magazine pages; Page 04 remains withheld.
 
 AiAutoUpdate was not modified and no database credentials were accessed or shared.
+
+## 2 Dec 2026 — locked Design 3 package access check
+
+The exact Library entry was located at `/AiAutoUpdate Channel/MSK_Magazine_Design3_MONTHLY_MASTER.zip` (version 3, 1,291,882 bytes; file ID `file_0000000026908211b5bb51da7c5c2ed1`). Raw-byte materialization was denied by the Project file access policy. The separate 16-page November Design C PDF is also listed in Library; page 1 (diagonal cover and MSK logo) was visually inspected, but page 4 and page 16 reads were denied. Therefore exact interior-layout parity, original logo bytes and page-by-page reference QA remain unverified. No substitute logo or invented Design 3 assets were used.
