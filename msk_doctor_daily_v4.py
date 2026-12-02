@@ -30,6 +30,10 @@ class DoctorDailyRows:
         identities = {s: isin for s, (isin, listed) in self.listings.items() if listed <= session}
         if not identities or len(set(identities.values())) != len(identities):
             return {}
+        # Mirrors can contain different partial snapshots. Prefer one archive
+        # with the greatest complete identity coverage; never combine rows from
+        # separate files. Continue to the next mirror when a valid file is partial.
+        best_rows = {}
         for template in ARCHIVES:
             url = template.format(day=session.strftime("%Y%m%d"))
             try:
@@ -45,5 +49,8 @@ class DoctorDailyRows:
                 if bar is not None and previous is not None:
                     rows[sym] = dict(Open=bar.open, High=bar.high, Low=bar.low, Close=bar.close,
                                      Volume=bar.volume, PreviousClose=previous)
-            return rows
-        return {}
+            if len(rows) > len(best_rows):
+                best_rows = rows
+            if len(rows) == len(identities):
+                return rows
+        return best_rows
