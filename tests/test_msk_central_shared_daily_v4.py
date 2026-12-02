@@ -25,6 +25,18 @@ def gateway(store, identities=IDENTITIES):
 
 
 class SharedDailyTests(unittest.TestCase):
+    def test_later_complete_mirror_wins_before_immutable_retention(self):
+        store = MemoryStore()
+        full = archive()
+        get = Mock(side_effect=[archive(isin="INE000A01021"), full])
+        writer = gateway(store, {**IDENTITIES, "FIXTURE000": "IN0000000000"})
+        result = writer.collect(DAY, observed_on=OBSERVED, fetch=get)
+        self.assertEqual(result["status"], "stored")
+        self.assertEqual(result["matched"], 2)
+        self.assertEqual(store.load(DAY).digest, sha256(full).hexdigest())
+        self.assertIsNotNone(writer.read("doctor", ["INFY"], session=DAY, as_of=OBSERVED)["INFY"].bar)
+        self.assertEqual(get.call_count, 2)
+
     def test_eight_products_reuse_same_exact_original_bytes(self):
         store = MemoryStore()
         get = Mock(return_value=archive())
