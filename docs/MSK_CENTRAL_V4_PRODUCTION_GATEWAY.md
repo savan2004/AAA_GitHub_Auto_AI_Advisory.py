@@ -48,3 +48,17 @@ The eight roles do not automatically switch production data paths.
   scan is not changed to the 500/700 collection cap here. Its coherent
   versioned migration, shared full OHLCV history, index history, fundamentals
   and remaining product activation are still pending.
+
+## Doctor durable reader candidate
+- Independent default-off flag `MSK_DOCTOR_V4_DURABLE_ENABLED=1`.
+- Parent reads at most the expected completed session and its reviewed previous
+  session from the public archive store with read-only transactions. It does not
+  use holdings to query the store. Only original public bytes and metadata
+  cross the bounded in-memory stdin envelope; the disposable worker receives
+  no database credentials. Missing or invalid retained documents withhold
+  rather than downloading mirrors when enabled. Audit and default-off paths
+  retain existing behavior. The private worker still verifies identity,
+  OHLCV, prior close and independent history before any report.
+- Before activation, verify read-only DB connectivity, fixture and live
+  acceptance, writer timing, two-session availability, memory and parent/worker
+  deadline behavior. No production flags changed by this candidate.
