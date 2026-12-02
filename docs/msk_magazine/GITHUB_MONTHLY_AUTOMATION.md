@@ -14,6 +14,7 @@ The monthly runner automatically tries the NSE official daily index CSV around t
 https://archives.nseindia.com/content/indices/ind_close_all_DDMMYYYY.csv
 
 It keeps original bytes, source URL, SHA-256, source date and exact data rows. It accepts all four valid indices (Nifty 50, Nifty Bank, Nifty Midcap 150, Nifty Smallcap 250), valid closing values and correctly matching archive dates. It explicitly blocks 403/404, timeouts, wrong dates, duplicate or missing indices. Missing input means withholding all figures, never inserting zero.
+Before each refresh, an existing `source_pack.json` is moved byte-for-byte into `stale_source_packs/` under its SHA-256 and the active file is removed. If both official archive hosts fail, the failure receipt records the archived hash and no stale pack is passed to the renderer.
 
 The PDF generator rechecks the numerical value in its matching official-source text excerpt, original source bytes, checksum, URL and observation date. Conflicting same-day values are withheld. All checks are structural byte consistency, not independent authentication or proof of financial correctness.
 
