@@ -397,15 +397,6 @@ def _require_latest_completed_eod(market: dict, expected_session) -> str:
         raise ValueError("Research report withheld: latest completed NSE EOD session not verified")
     return observed
 
-def _expected_research_pdf_session(*, central_evidence=None, now=None):
-    """Use the Doctor's 17:00 IST EOD buffer for the shared central evidence path."""
-    if central_evidence is not None:
-        from portfolio_doctor_live import IST, expected_doctor_session
-        return expected_doctor_session(now or datetime.now(IST))
-    from market_breadth import expected_completed_session
-    return expected_completed_session()
-
-
 def collect_inputs(sym: str, *, official_reference=None, central_evidence=None) -> dict:
     from data_engine import get_hist, get_info
     from fundamentals import get_fundamentals
@@ -414,8 +405,8 @@ def collect_inputs(sym: str, *, official_reference=None, central_evidence=None) 
 
     # Apply the existing completed-session recovery to every NSE report.
     # It removes current incomplete bars and never splices separate sources.
-    from research_pdf_fresh_history import verified_pdf_history
-    expected_session = _expected_research_pdf_session(central_evidence=central_evidence)
+    from research_pdf_fresh_history import verified_pdf_history, expected_research_pdf_session
+    expected_session = expected_research_pdf_session(central_evidence=central_evidence)
     if central_evidence is not None:
         from msk_central_pdf_evidence_v4 import CentralPDFEvidence
         if not isinstance(central_evidence,CentralPDFEvidence) or official_reference is not None:
