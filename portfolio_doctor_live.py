@@ -226,7 +226,7 @@ def bse_daily_for_doctor(symbol, *, now=None, explicit=False, get=None):
         return None
 
 
-def price_holdings(holdings, *, include_frames=False):
+def price_holdings(holdings, *, include_frames=False, central_daily=False):
     """Use verified OHLC only, not an assumed live quote or fabricated tick."""
     from market_data import bulk_history
     symbols = [h["symbol"] for h in holdings]
@@ -234,6 +234,10 @@ def price_holdings(holdings, *, include_frames=False):
     frames = bulk_history(nse_symbols, "1y", chunk_size=5, retries=0,
                           max_fallbacks=0, download_timeout=12)
     now = datetime.now(IST)
+    reference = None
+    if central_daily and nse_symbols:
+        from msk_doctor_daily_v4 import DoctorDailyRows
+        reference = DoctorDailyRows(nse_symbols, now)
     today = now.date()
     # The shared bulk provider retries only MISSING tickers. It treats a valid
     # but OLD Yahoo frame as success; the Doctor must retry those stale frames.
@@ -254,8 +258,12 @@ def price_holdings(holdings, *, include_frames=False):
         # agrees with the original full historical series.
         try:
             from market_data import recover_verified_eod_frames
-            official = recover_verified_eod_frames(
-                frames, [sym for sym in stale_symbols if sym in nse_symbols], now=now)
+            wanted = [sym for sym in stale_symbols if sym in nse_symbols]
+            if reference is None:
+                official = recover_verified_eod_frames(frames, wanted, now=now)
+            else:
+                from portfolio_doctor_bhavcopy import recover_from_public_bhavcopy
+                official = recover_from_public_bhavcopy(frames, wanted, now=now, reference=reference)
             for sym, fresh in official.items():
                 frames[sym] = fresh
                 failures.pop(sym, None)
@@ -290,9 +298,17 @@ def price_holdings(holdings, *, include_frames=False):
             from market_data import crosscheck_doctor_current_frames
         except ImportError:
             crosscheck_doctor_current_frames = None
+        if reference is not None and crosscheck_doctor_current_frames is None:
+            raise PortfolioDoctorError("NO_PRICES")
         if crosscheck_doctor_current_frames is not None:
-            confirmed, repaired, conflicts = crosscheck_doctor_current_frames(
-                frames, current, now=now)
+            if reference is None:
+                confirmed, repaired, conflicts = crosscheck_doctor_current_frames(frames, current, now=now)
+            else:
+                from portfolio_doctor_bhavcopy import crosscheck_completed_doctor_frames
+                confirmed, repaired, conflicts = crosscheck_completed_doctor_frames(
+                    frames, current, now=now, reference=reference)
+                for sym in set(current).difference(confirmed, repaired, conflicts):
+                    conflicts[sym] = (None, None)
             for sym in current:
                 if sym in confirmed:
                     price_sources[sym] = "NSE EOD bhavcopy matched completed OHLCV"
@@ -676,7 +692,7 @@ def worker_main(filename):
                                           budget_seconds=remaining)
         elif (advanced and len(holdings) <= 5
               and not any(h.get("exchange") == "BSE" for h in holdings)):
-            recs, frames = price_holdings(holdings, include_frames=True)
+            recs, frames = price_holdings(holdings, include_frames=True, central_daily=True)
             peers = _safe_peer_watchlist(recs)
             try:
                 # Reserve time for the basic PDF before the parent's hard kill.
@@ -691,7 +707,7 @@ def worker_main(filename):
         else:
             # Keep the verified in-memory historical frames for the same
             # limited private report. No new holdings database or cache.
-            recs, frames = price_holdings(holdings, include_frames=True)
+            recs, frames = price_holdings(holdings, include_frames=True, central_daily=True)
             risk = _safe_historical_risk(recs, frames)
             peers = _safe_peer_watchlist(recs)
             # Reserve space in the hard worker deadline for PDF creation.
