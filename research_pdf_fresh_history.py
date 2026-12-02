@@ -9,12 +9,22 @@ import pandas as pd
 
 LOG = logging.getLogger("msk_research_pdf_prices")
 
-def expected_research_pdf_session(*, central_evidence=None, now=None):
-    """Match the central evidence calendar to the Doctor's completed-EOD cutoff."""
+def expected_research_pdf_session(*, central_evidence=None):
+    """Use the exact frozen completed-session contract admitted by central evidence."""
     if central_evidence is not None:
-        from datetime import datetime
-        from portfolio_doctor_live import IST, expected_doctor_session
-        return expected_doctor_session(now or datetime.now(IST))
+        from datetime import date, timedelta
+        as_of = getattr(central_evidence, "as_of", None)
+        completed = getattr(central_evidence, "completed_session", None)
+        if type(as_of) is not date or not callable(completed):
+            raise ValueError("central evidence session contract required")
+        for offset in range(15):
+            candidate = as_of - timedelta(days=offset)
+            try:
+                if completed(candidate) is True:
+                    return candidate
+            except Exception:
+                continue
+        raise ValueError("no completed session admitted by central evidence")
     from market_breadth import expected_completed_session
     return expected_completed_session()
 
