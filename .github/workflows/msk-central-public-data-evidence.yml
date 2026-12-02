@@ -60,6 +60,8 @@ jobs:
           print(f"PUBLIC_EOD_INDIVIDUAL_RECOVERED={len(individual)}")
           matched = 0
           raw_matched = 0
+          alternate_matched = 0
+          official_recovered_matched = 0
           previous = previous_doctor_session(expected)
           prior = public_pdf_reference(previous, symbols)
           recovered = {}
@@ -98,13 +100,17 @@ jobs:
               prices = official_daily_bar_matches(row, ref)
               volume = float(row["Volume"]) == ref["Volume"]
               rsi = wilder_rsi_values(frame["Close"])[-1]
-              source = "official_recovery" if sym in recovered else "raw_yahoo"
+              source = ("official_recovery" if sym in recovered else
+                        "alternate_history" if sym in individual else "raw_yahoo")
               print(f"PUBLIC_EOD symbol={sym} session={expected} source={source} accepted_close={float(row['Close']):.2f} nse_close={ref['Close']:.2f} ohlcv_match={prices} volume_match={volume} rows={len(frame)} rsi={rsi}")
               if prices and volume and rsi is not None and 0 <= rsi <= 100:
                   matched += 1
-                  raw_matched += int(sym not in recovered)
+                  raw_matched += int(source == "raw_yahoo")
+                  alternate_matched += int(source == "alternate_history")
+                  official_recovered_matched += int(source == "official_recovery")
           print(f"PUBLIC_EOD_RAW_MATCHED={raw_matched}/{len(symbols)}")
-          print(f"PUBLIC_EOD_OFFICIAL_RECOVERED={len(recovered)}")
+          print(f"PUBLIC_EOD_ALTERNATE_MATCHED={alternate_matched}/{len(symbols)}")
+          print(f"PUBLIC_EOD_OFFICIAL_RECOVERED={official_recovered_matched}/{len(symbols)}")
           print(f"PUBLIC_EOD_MATCHED={matched}/{len(symbols)}")
           if matched != len(symbols):
               raise SystemExit("Public sample incomplete or mismatched; no release approval")
