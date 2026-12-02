@@ -45,27 +45,34 @@ def acquire(store, session, *, observed_on, completed, role, get=fetch):
     if role!="writer":
         return None
     from msk_final_cash_evidence import rows_from_archive
+    best = None
+    best_count = 0
     for template in ARCHIVES:
         url=template.format(day=session.strftime("%Y%m%d"))
         if not official_url(url):
             continue
         try:
             raw=get(url,MAX_ARCHIVE)
-            if not rows_from_archive(raw,session):
+            count = len(rows_from_archive(raw,session))
+            if count <= best_count:
                 continue
-            source=SourceArchive(session,observed_on,url,sha256(raw).hexdigest(),raw)
+            candidate=SourceArchive(session,observed_on,url,sha256(raw).hexdigest(),raw)
         except Exception:
             continue
-        state=store.retain(source)
-        if state not in ("stored","reused"):
-            LOG.warning("MSK_V4_ARCHIVE_WITHHELD session=%s state=%s",session,state)
-            return None
-        saved=store.load(session)
-        if saved is None or saved.digest!=source.digest:
-            return None
-        LOG.info("MSK_V4_ARCHIVE_READY session=%s sha=%s state=%s",session,saved.digest[:12],state)
-        return saved
-    return None
+        best, best_count = candidate, count
+    if best is None:
+        return None
+    # Select one original document before the immutable retention boundary.
+    # Never merge rows across mirrors or overwrite an already retained session.
+    state=store.retain(best)
+    if state not in ("stored","reused"):
+        LOG.warning("MSK_V4_ARCHIVE_WITHHELD session=%s state=%s",session,state)
+        return None
+    saved=store.load(session)
+    if saved is None or saved.digest!=best.digest:
+        return None
+    LOG.info("MSK_V4_ARCHIVE_READY session=%s sha=%s state=%s",session,saved.digest[:12],state)
+    return saved
 
 
 def scheduled_archive(session):
