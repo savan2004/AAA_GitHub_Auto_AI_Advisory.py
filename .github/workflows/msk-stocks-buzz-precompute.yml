@@ -6,6 +6,9 @@ on:
       - 'stocks_buzz_snapshot.py'
       - 'stocks_buzz.py'
       - 'stocks_buzz_benchmark.py'
+      - 'universe.py'
+      - 'msk_final_cash_evidence.py'
+      - 'tests/test_msk_final_cash_evidence.py'
       - 'tests/test_stocks_buzz_benchmark.py'
       - 'tests/test_stocks_buzz_session.py'
       - 'main.py'
@@ -15,6 +18,8 @@ on:
   push:
     branches: [main]
     paths:
+      - 'universe.py'
+      - 'msk_final_cash_evidence.py'
       - 'stocks_buzz_snapshot.py'
       - 'stocks_buzz.py'
       - 'stocks_buzz_benchmark.py'
@@ -27,6 +32,8 @@ on:
   schedule:
     # Monday-Friday 17:00 IST; safe after 15:30 NSE close.
     - cron: '30 11 * * 1-5'
+    # One inexpensive morning catch-up; worker returns on an exact verified hit.
+    - cron: '35 2 * * 1-5'
 permissions:
   contents: read
 jobs:
@@ -42,10 +49,11 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_stocks_buzz_snapshot.py' -v
       - run: python -m unittest discover -s tests -p 'test_stocks_buzz_final_receipt.py' -v
       - run: python -m unittest discover -s tests -p 'test_stocks_buzz_benchmark.py' -v
+      - run: python -m unittest discover -s tests -p 'test_msk_final_cash_evidence.py' -v
   actual-completed-session-scan:
     # Market-data provider failures must not block a tested code-only Render release.
     # They still fail the actual scheduled research job, never force-pass data.
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, 'MSK daily data recovery'))
     needs: snapshot-contract
     runs-on: ubuntu-24.04
     timeout-minutes: 35
