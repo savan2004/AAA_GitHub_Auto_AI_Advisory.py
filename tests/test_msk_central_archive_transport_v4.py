@@ -4,6 +4,11 @@ from unittest.mock import Mock, patch
 from test_msk_final_cash_evidence import archive, DAY
 from msk_central_archive_transport_v4 import ARCHIVES, acquire, mode
 from msk_central_shared_daily_v4 import SourceArchive
+from msk_central_evidence_v4 import official_url
+
+
+ALLOWED_URLS = tuple(url for template in ARCHIVES
+                     if official_url(url := template.format(day=DAY.strftime("%Y%m%d"))))
 from msk_final_cash_evidence import liquidity_universe, load_final_rows
 from test_msk_central_shared_daily_v4 import MemoryStore
 
@@ -26,25 +31,38 @@ class SharedTransportTests(unittest.TestCase):
         self.assertEqual(self.get("reader"),first)
         self.assertEqual(self.get("reader"),first)
         self.assertEqual(self.get("writer"),first)
-        self.assertEqual(self.fetch.call_count,len(ARCHIVES))
+        self.assertEqual(self.fetch.call_count,len(ALLOWED_URLS))
 
     def test_writer_selects_best_single_original_before_retaining(self):
-        partial, full, later_partial = archive(750), archive(1000), archive(850)
-        self.fetch.side_effect = [partial, full, later_partial]
+        partial, full = archive(750), archive(1000)
+        self.fetch.side_effect = [partial, full]
         retained = self.get("writer")
         self.assertEqual(retained.raw,full)
-        self.assertEqual(retained.url,ARCHIVES[1].format(day=DAY.strftime("%Y%m%d")))
+        self.assertEqual(retained.url,ALLOWED_URLS[1])
         self.assertEqual(self.get("reader"),retained)
         self.assertEqual(self.get("writer"),retained)
-        self.assertEqual(self.fetch.call_count,len(ARCHIVES))
+        self.assertEqual(self.fetch.call_count,len(ALLOWED_URLS))
 
-    def test_writer_rejects_wrong_session_and_keeps_first_valid_tie(self):
-        first, second = archive(750), archive(750)
-        self.fetch.side_effect = [archive(wrong=True),first,second]
+    def test_writer_rejects_wrong_session(self):
+        first = archive(750)
+        self.fetch.side_effect = [archive(wrong=True),first]
         retained = self.get("writer")
         self.assertEqual(retained.raw,first)
-        self.assertEqual(retained.url,ARCHIVES[1].format(day=DAY.strftime("%Y%m%d")))
-        self.assertEqual(self.fetch.call_count,len(ARCHIVES))
+        self.assertEqual(retained.url,ALLOWED_URLS[1])
+        self.assertEqual(self.fetch.call_count,len(ALLOWED_URLS))
+
+    def test_equal_coverage_keeps_first_allowed_original(self):
+        first, second = archive(750), archive(750)
+        self.fetch.side_effect = [first, second]
+        retained = self.get("writer")
+        self.assertEqual(retained.raw, first)
+        self.assertEqual(retained.url, ALLOWED_URLS[0])
+        self.assertEqual(self.fetch.call_count, len(ALLOWED_URLS))
+
+    def test_disallowed_mirror_never_downloaded(self):
+        self.get("writer")
+        self.assertEqual([call.args[0] for call in self.fetch.call_args_list],
+                         list(ALLOWED_URLS))
 
     def test_actual_buzz_and_breadth_entrypoints_reuse_source(self):
         first=self.get("writer")
@@ -54,7 +72,7 @@ class SharedTransportTests(unittest.TestCase):
             self.assertEqual(len(rows),1000)
             self.assertEqual(url,first.url)
             self.assertEqual(source.call_count,2)
-        self.assertEqual(self.fetch.call_count,len(ARCHIVES))
+        self.assertEqual(self.fetch.call_count,len(ALLOWED_URLS))
 
     def test_missing_and_future_fail_closed_without_direct_fallback(self):
         self.assertIsNone(self.get("writer",DAY+timedelta(days=1)))
