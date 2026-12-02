@@ -4,6 +4,8 @@ on:
     branches: ['chatgpt/msk-v4-archive-transport-20261202']
     paths:
       - '.github/workflows/msk-central-durable-daily.yml'
+      - 'msk_central_shared_daily_v4.py'
+      - 'tests/test_msk_central_shared_daily_v4.py'
   pull_request:
     branches: [main]
     paths:

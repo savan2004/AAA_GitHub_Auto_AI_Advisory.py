@@ -52,6 +52,31 @@ class SharedDailyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             writer.read("doctor",["PRIVATE"],session=DAY,as_of=OBSERVED)
 
+    def test_partial_first_mirror_does_not_poison_immutable_gateway(self):
+        store = MemoryStore()
+        identities = {**IDENTITIES, "FIXTURE000": "IN0000000000"}
+        partial = archive(isin="INE000A01021")
+        full = archive()
+        get = Mock(side_effect=[partial, full])
+        writer = gateway(store, identities)
+        report = writer.collect(DAY, observed_on=OBSERVED, fetch=get)
+        self.assertEqual(report["matched"], 2)
+        self.assertEqual(report["missing"], [])
+        self.assertEqual(store.load(DAY).raw, full)
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(writer.collect(DAY, observed_on=OBSERVED, fetch=get)["status"], "reused")
+        self.assertEqual(get.call_count, 2)
+
+    def test_ambiguous_store_failure_does_not_try_another_write(self):
+        store = MemoryStore()
+        store.retain = Mock(side_effect=RuntimeError("fixture write failure"))
+        get = Mock(return_value=archive())
+        report = gateway(store).collect(DAY, observed_on=OBSERVED, fetch=get)
+        self.assertEqual(report["status"], "withheld_store_failure")
+        self.assertFalse(report["publication_allowed"])
+        get.assert_called_once()
+        store.retain.assert_called_once()
+
     def test_cap_and_future_observation(self):
         with self.assertRaises(ValueError):
             gateway(MemoryStore(),{f"S{i}":f"IN{i:010d}" for i in range(701)})

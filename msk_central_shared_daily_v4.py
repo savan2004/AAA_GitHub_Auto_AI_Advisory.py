@@ -163,6 +163,7 @@ class SharedDailyGateway:
                         yield url, fetch(url, MAX_ARCHIVE), observed_on
                     except Exception:
                         continue
+        best = None
         for url, raw, observed in sources():
             try:
                 item = SourceArchive(session, observed, url, sha256(raw).hexdigest(), raw)
@@ -172,15 +173,32 @@ class SharedDailyGateway:
                     series=self.series, total_shadow=True)
                 if not accepted:
                     continue
-                state = "reused" if source else self.store.retain(item)
-                return {"status":state,"session":session.isoformat(),
-                        "matched":len(accepted),"requested":len(self.identities),
-                        "missing":sorted(set(self.identities)-set(accepted)),
-                        "rejected":sorted(rejected),"sha256":item.digest,
-                        "publication_allowed":False}
+                if best is None or len(accepted) > len(best[1]):
+                    best = (item, accepted, rejected)
+                # Full coverage cannot be improved; ties retain the first
+                # original. Otherwise inspect the remaining allowed mirrors
+                # before crossing the immutable retention boundary.
+                if source or len(accepted) == len(self.identities):
+                    break
             except Exception:
                 continue
-        return {"status":"withheld_archive_unavailable","publication_allowed":False}
+        if best is None:
+            return {"status":"withheld_archive_unavailable","publication_allowed":False}
+        item, accepted, rejected = best
+        try:
+            state = "reused" if source else self.store.retain(item)
+        except Exception:
+            # Never try another write after an ambiguous store failure.
+            return {"status":"withheld_store_failure","publication_allowed":False}
+        if state not in ("stored", "reused"):
+            return {"status":state,"session":session.isoformat(),
+                    "matched":0,"requested":len(self.identities),
+                    "missing":sorted(self.identities),"publication_allowed":False}
+        return {"status":state,"session":session.isoformat(),
+                "matched":len(accepted),"requested":len(self.identities),
+                "missing":sorted(set(self.identities)-set(accepted)),
+                "rejected":sorted(rejected),"sha256":item.digest,
+                "publication_allowed":False}
 
     def read(self, product, symbols, *, session, as_of):
         """Read-only, bounded; never fetches or approves missing data."""
