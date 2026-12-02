@@ -173,18 +173,27 @@ class PdfCurrentEodRecovery(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"reference missing"):
             verified_pdf_history("SBIN",lambda *a:bars(),SESSION,official_reference={})
 
-    def test_central_pdf_uses_doctor_1700_eod_buffer(self):
-        from datetime import date, datetime
-        from portfolio_doctor_live import IST
+    def test_central_pdf_uses_frozen_completed_session_contract(self):
+        from datetime import date
+        from types import SimpleNamespace
 
-        now = datetime(2026, 12, 2, 16, 50, tzinfo=IST)
         expected = date(2026, 12, 1)
-        with patch("portfolio_doctor_live.expected_doctor_session", return_value=expected) as session:
-            self.assertEqual(
-                expected_research_pdf_session(central_evidence=object(), now=now),
-                expected,
-            )
-        session.assert_called_once_with(now)
+        central = SimpleNamespace(
+            as_of=date(2026, 12, 2),
+            completed_session=lambda day: day == expected,
+        )
+        self.assertEqual(expected_research_pdf_session(central_evidence=central), expected)
+
+    def test_central_pdf_without_completed_session_fails_closed(self):
+        from datetime import date
+        from types import SimpleNamespace
+
+        central = SimpleNamespace(
+            as_of=date(2026, 12, 2),
+            completed_session=lambda day: False,
+        )
+        with self.assertRaisesRegex(ValueError, "no completed session"):
+            expected_research_pdf_session(central_evidence=central)
 
 if __name__ == "__main__":
     unittest.main()
