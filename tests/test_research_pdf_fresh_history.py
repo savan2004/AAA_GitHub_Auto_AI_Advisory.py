@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 from research_pdf_fresh_history import (
     normalize_real_history, verified_pdf_history, _alternate_history, _recover_official_day,
+    expected_research_pdf_session,
 )
 
 SESSION = "2026-11-13"
@@ -175,13 +176,12 @@ class PdfCurrentEodRecovery(unittest.TestCase):
     def test_central_pdf_uses_doctor_1700_eod_buffer(self):
         from datetime import date, datetime
         from portfolio_doctor_live import IST
-        from report_generator import _expected_research_pdf_session
 
         now = datetime(2026, 12, 2, 16, 50, tzinfo=IST)
         expected = date(2026, 12, 1)
         with patch("portfolio_doctor_live.expected_doctor_session", return_value=expected) as session:
             self.assertEqual(
-                _expected_research_pdf_session(central_evidence=object(), now=now),
+                expected_research_pdf_session(central_evidence=object(), now=now),
                 expected,
             )
         session.assert_called_once_with(now)
