@@ -8,6 +8,16 @@ import math
 import pandas as pd
 
 LOG = logging.getLogger("msk_research_pdf_prices")
+
+def expected_research_pdf_session(*, central_evidence=None, now=None):
+    """Match the central evidence calendar to the Doctor's completed-EOD cutoff."""
+    if central_evidence is not None:
+        from datetime import datetime
+        from portfolio_doctor_live import IST, expected_doctor_session
+        return expected_doctor_session(now or datetime.now(IST))
+    from market_breadth import expected_completed_session
+    return expected_completed_session()
+
 REQUIRED = ("Open", "High", "Low", "Close", "Volume")
 
 
