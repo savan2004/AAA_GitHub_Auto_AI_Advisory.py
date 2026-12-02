@@ -34,13 +34,14 @@ class DoctorDailyTests(unittest.TestCase):
                                get=get, master=Mock(return_value=(rows, {"source": "fixture"})))
 
     def test_later_mirror_repairs_partial_first_archive_and_reuses_session_cache(self):
-        get = Mock(side_effect=[archive(DAY, wrong=True), archive(DAY)])
+        # The middle mirror is not on the V4 host allowlist; the third is valid.
+        get = Mock(side_effect=[archive(DAY, wrong=True), archive(DAY, wrong=True), archive(DAY)])
         source = self.make_source(get)
         self.assertEqual(source(DAY, ["ONE"])["ONE"]["PreviousClose"], 101)
         self.assertEqual(source(DAY, ["TWO"])["TWO"]["PreviousClose"], 101)
         self.assertEqual(source(date(2026, 12, 1), ["TWO"]), {})
         self.assertEqual(source(DAY, ["UNADMITTED"]), {})
-        self.assertEqual(get.call_count, 2)
+        self.assertEqual(get.call_count, 3)
 
     def test_partial_mirrors_are_never_combined_into_a_fabricated_batch(self):
         full = archive(DAY)
