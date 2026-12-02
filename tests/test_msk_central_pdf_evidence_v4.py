@@ -23,10 +23,10 @@ def archive(day,*,wrong=False):
     return b.getvalue()
 
 class CentralPDFTests(unittest.TestCase):
-    def setup_bridge(self,get):
+    def setup_bridge(self,get,archive_cache=None):
         tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
         return CentralPDFEvidence(tuple(IDENTITIES),workdir=Path(tmp.name),as_of=DAY,
-            completed_session=lambda d:d==DAY,get=get,
+            completed_session=lambda d:d==DAY,get=get,archive_cache=archive_cache,
             master=lambda **kw:({s:(i,date(2020,1,1)) for s,i in IDENTITIES.items()},{"source":"fixture"}))
     def test_batch_reuse_no_independent_download(self):
         get=Mock(return_value=archive(DAY))
@@ -47,3 +47,13 @@ class CentralPDFTests(unittest.TestCase):
         self.assertEqual(get.call_count,len(ARCHIVES))
         self.assertEqual(b.reference(date(2026,12,1),["ONE"]),{})
         self.assertEqual(get.call_count,len(ARCHIVES))
+
+    def test_shared_archive_rechecked_for_each_request(self):
+        get = Mock(return_value=archive(DAY, wrong=True))
+        cache = {}
+        first = self.setup_bridge(get, cache)
+        self.assertIn("TWO", first.reference(DAY, ["TWO"]))
+        second = self.setup_bridge(get, cache)
+        self.assertEqual(second.reference(DAY, ["ONE"]), {})
+        self.assertIn("TWO", second.reference(DAY, ["TWO"]))
+        get.assert_called_once()

@@ -30,3 +30,21 @@ The eight roles do not automatically switch production data paths.
   from genuinely missing data. No fabricated SMA200 or guessed financials.
 - No production connection, new paid infrastructure, Telegram sends, or
   AiAutoUpdate changes in this candidate. Release only with real evidence.
+
+## Dec 2: three scheduled consumers connected at the official source boundary
+
+- Stock Buzz is the sole archive writer (existing scheduled concurrency group).
+- Market Health reads the same retained final cash archive for daily breadth.
+- Sector Report and Buzz trailing recovery read it via the existing strict
+  archive parser. Readers never issue an independent final cash download when
+  the shared mode is enabled. Missing/invalid/conflicting source withholds.
+- Explicit GitHub variable MSK_V4_SHARED_DAILY_ENABLED=1 is REQUIRED to activate
+  the new route. Default unset leaves all current production jobs unchanged.
+  Verify writer/reader timing, historical recovery dates, retention policy and
+  production Neon capacity before setting it; eight-session cap is not a
+  rolling retention policy. No customer portfolios or AiAutoUpdate involved.
+- Raw original exchange files contain the entire exchange; retaining one
+  source document does not admit every security. The legacy Buzz 1000/800
+  scan is not changed to the 500/700 collection cap here. Its coherent
+  versioned migration, shared full OHLCV history, index history, fundamentals
+  and remaining product activation are still pending.

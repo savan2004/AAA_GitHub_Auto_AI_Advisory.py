@@ -134,7 +134,8 @@ class ResearchPdfButtonGateTests(unittest.TestCase):
             file.write_bytes(b"%PDF-1.4\nfixture")
             run, send, bot, ack = _world(file)
             events = []
-            def generate(sym, *, evidence_out, archive_cloud):
+            def generate(sym, *, evidence_out, archive_cloud, button_request):
+                self.assertTrue(button_request)
                 self.assertFalse(archive_cloud)
                 evidence_out["price_session"] = "25-Nov-2026"
                 return True, str(file), "Issuer"

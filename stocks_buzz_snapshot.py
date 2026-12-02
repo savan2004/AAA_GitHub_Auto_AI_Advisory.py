@@ -185,6 +185,18 @@ def load_verified_scan():
 
 def main():
     """Run after NSE close from scheduled GitHub Actions; never send Telegram."""
+    from msk_central_archive_transport_v4 import mode, scheduled_archive
+    # Seed the shared daily source even if the Buzz report itself is cached.
+    # Only the designated scheduled writer may create/retain the source.
+    if mode()=="writer":
+        from stocks_buzz import _last_completed_session
+        if scheduled_archive(_last_completed_session()) is None:
+            raise RuntimeError("V4 exact-session archive unavailable; shared source withheld")
+    existing = load_verified_scan()
+    if existing is not None:
+        print("BUZZ_PRECOMPUTE_REUSED session=%s count=%s/%s" % (
+              existing["data_session"], existing["downloaded"], existing["universe_size"]))
+        return
     from stocks_buzz import run_scan
     # The scan calculates and validates data but must not perform a second
     # implicit save: the scheduled worker owns exactly one required Neon write.
