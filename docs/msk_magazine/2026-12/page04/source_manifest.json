@@ -1,0 +1,95 @@
+{
+  "issue": "2026-12",
+  "page": 4,
+  "locked_title": "Global & Indian Economy",
+  "locked_layout": "bar-macro",
+  "draft_status": "CONTENT_DRAFT_WITHHELD",
+  "research_cutoff_ist": "2026-12-01T18:03:27+05:30",
+  "pdf_sha256": "9fdbb0277a48b30b8068c36440d031b2ff8c3631c1b0fee340496196cb090b86",
+  "pdf_bytes": 5797,
+  "preview_sha256": "73a262307d65a6ae9883f88646911a661d9af93ff94e70dfd2074e979867d172",
+  "research_markdown_sha256": "28171488ff5c7326fda6be84103eee14cc6c9d933bcc67d0589707b8882eaa63",
+  "source_manifest_sha256": "9b8485035ef8436132b88dcf6cc077c984b0d6f5dd68f930bb8826b5e575ee3f",
+  "bundle_zip_sha256": "df009aef55944dfdd7617b37cfd9e28cf85338a357f815cd9e305e76c40aa55f",
+  "sources": [
+    {
+      "source_id": "MOSPI_GDP_Q2_FY27_2026-11-30",
+      "publisher": "MoSPI/NSO",
+      "published_date": "2026-11-30",
+      "period": "Q2 FY2026-27",
+      "url": "https://mospi.gov.in/uploads/release_calendar/1796035887893_Press_Note_on_GDP_Estimates_for_Q2_2026-27.pdf",
+      "source_bytes_downloaded": false,
+      "source_sha256": null,
+      "web_document_content_verified": true,
+      "claims": {
+        "real_gdp_yoy_pct": 7.9,
+        "nominal_gdp_yoy_pct": 12.5,
+        "real_gva_yoy_pct": 7.8,
+        "primary_real_gva_yoy_pct": 1.2,
+        "secondary_real_gva_yoy_pct": 9.6,
+        "tertiary_real_gva_yoy_pct": 8.8,
+        "finance_real_estate_it_professional_services_yoy_pct": 11.8,
+        "gfcf_real_yoy_pct": 10.4,
+        "pfce_real_yoy_pct": 7.1
+      }
+    },
+    {
+      "source_id": "MOSPI_CPI_OCT_2026_2026-11-12",
+      "publisher": "MoSPI/NSO",
+      "published_date": "2026-11-12",
+      "period": "October 2026 provisional",
+      "url": "https://www.mospi.gov.in/uploads/release_calendar/1794480152014_Press_Release_of_CPI_for_October_2026_.pdf",
+      "source_bytes_downloaded": false,
+      "source_sha256": null,
+      "web_document_content_verified": true,
+      "claims": {
+        "headline_cpi_yoy_pct": 6.09,
+        "food_cpi_yoy_pct": 8.94,
+        "rural_cpi_yoy_pct": 6.63,
+        "urban_cpi_yoy_pct": 5.41,
+        "september_cpi_yoy_pct": 5.54,
+        "september_food_cpi_yoy_pct": 7.74
+      }
+    },
+    {
+      "source_id": "MOSPI_IIP_OCT_2026_2026-11-30",
+      "publisher": "MoSPI/NSO",
+      "published_date": "2026-11-30",
+      "period": "October 2026 quick estimate",
+      "url": "https://www.mospi.gov.in/uploads/latestReleases/latest_release_1796034034695_65895831-21ce-48a0-91b9-d870b045084a_IIP_Press_Release_October_2026.pdf",
+      "source_bytes_downloaded": false,
+      "source_sha256": null,
+      "web_document_content_verified": true,
+      "claims": {
+        "iip_yoy_pct": 13.2,
+        "mining_yoy_pct": -0.6,
+        "manufacturing_yoy_pct": 14.3,
+        "electricity_gas_yoy_pct": 21,
+        "water_yoy_pct": 4.4,
+        "september_iip_yoy_pct": 6.7,
+        "april_october_iip_cumulative_yoy_pct": 7.6
+      }
+    }
+  ],
+  "verification": {
+    "primary_source_document_content_reviewed": true,
+    "original_source_bytes_downloaded": false,
+    "original_source_sha256_available": false,
+    "source_receipt_present": false,
+    "independent_reviewer": false,
+    "exact_design3_monthly_master_zip_available": false,
+    "visual_review_completed": true,
+    "visual_review_note": "Standalone A4 content draft inspected after render; no clipping or chart-label overlap. Exact Design 3 parity not reviewed.",
+    "financial_review_completed": false,
+    "editorial_review_completed": false,
+    "owner_approval": false,
+    "publication_allowed": false
+  },
+  "limitations": [
+    "Official PDF text was reviewed online, but original bytes were not downloaded; original source SHA unavailable.",
+    "October CPI is provisional.",
+    "October IIP is a quick estimate and may be revised.",
+    "The PDF is a simple A4 content draft, not the exact Design 3 interior.",
+    "No approved AiAutoUpdate handoff, independent reviewer, or owner approval."
+  ]
+}
