@@ -10,7 +10,7 @@ import os
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, time as daytime, timedelta, timezone
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -236,8 +236,11 @@ def price_holdings(holdings, *, include_frames=False, central_daily=False):
     now = datetime.now(IST)
     reference = None
     if central_daily and nse_symbols:
-        from msk_doctor_daily_v4 import DoctorDailyRows
-        reference = DoctorDailyRows(nse_symbols, now)
+        from functools import partial
+        from msk_doctor_daily_v4 import DoctorDailyRows, PUBLIC_ARCHIVE_DIR, read_retained_archive
+        directory = os.getenv(PUBLIC_ARCHIVE_DIR)
+        retained = partial(read_retained_archive, directory) if directory else None
+        reference = DoctorDailyRows(nse_symbols, now, retained=retained)
     today = now.date()
     # The shared bulk provider retries only MISSING tickers. It treats a valid
     # but OLD Yahoo frame as success; the Doctor must retry those stale frames.
@@ -433,14 +436,23 @@ def run_isolated_memory(filename, payload, timeout=150, *, audit=False):
     worker_name = "input.xlsx" if str(filename).lower().endswith(".xlsx") else "input.csv"
     command = [sys.executable, os.path.abspath(__file__),
                "--audit-worker" if audit else "--worker", worker_name]
+    archives = nullcontext()
+    if not audit and os.getenv("MSK_DOCTOR_V4_DURABLE_ENABLED") == "1":
+        from msk_doctor_daily_v4 import PUBLIC_ARCHIVE_DIR, retained_public_archives
+        archives = retained_public_archives(datetime.now(IST))
     try:
-        child = subprocess.run(command, input=payload, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, timeout=timeout,
-                               check=False, env=env)
+        with archives as directory:
+            if directory is not None:
+                env[PUBLIC_ARCHIVE_DIR] = directory
+            child = subprocess.run(command, input=payload, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, timeout=timeout,
+                                   check=False, env=env)
     except subprocess.TimeoutExpired as exc:
         raise PortfolioDoctorError("TIMEOUT") from exc
     except OSError as exc:
         raise PortfolioDoctorError("WORKER_FAILED") from exc
+    except Exception:
+        raise PortfolioDoctorError("NO_PRICES") from None
     if child.returncode != 0:
         # Ignore child library logs. Only a whitelisted last-line code is used.
         code = "WORKER_FAILED"

@@ -34,7 +34,7 @@ jobs:
           python - <<'PY'
           from datetime import datetime
           from market_data import bulk_history, recover_verified_eod_frames, recover_missing_public_histories
-          from portfolio_doctor_bhavcopy import official_daily_bar_matches
+          from portfolio_doctor_bhavcopy import crosscheck_completed_doctor_frames, official_daily_bar_matches
           from research_pdf_price_guard import public_pdf_reference
           from portfolio_doctor_live import IST, expected_doctor_session, verified_completed_daily_frame, PortfolioDoctorError
           from msk_core_data_guard import wilder_rsi_values
@@ -59,6 +59,15 @@ jobs:
               except PortfolioDoctorError:
                   stale.append(sym)
           recovered = recover_verified_eod_frames(frames, stale, now=now) if stale else {}
+          current = [sym for sym in symbols if sym not in stale]
+          def reference(session, wanted):
+              if session == expected:
+                  return {sym: official[sym] for sym in wanted if sym in official}
+              return public_pdf_reference(session, wanted)
+          _, reconciled, _ = crosscheck_completed_doctor_frames(
+              {sym: clean_daily_history(frames.get(sym)) for sym in current},
+              current, now=now, reference=reference)
+          recovered.update(reconciled)
           for sym in symbols:
               raw = recovered.get(sym, frames.get(sym))
               try:
@@ -106,7 +115,7 @@ jobs:
           import pandas as pd
           from central_incremental_probe import run_probe
           from market_data import bulk_history, recover_verified_eod_frames
-          from portfolio_doctor_bhavcopy import official_daily_bar_matches
+          from portfolio_doctor_bhavcopy import official_daily_bar_matches, reconcile_rejected_current_day
           from research_pdf_price_guard import public_pdf_reference
           from msk_history_incremental_pilot import merge_verified_history
           from portfolio_doctor_live import IST, expected_doctor_session, previous_doctor_session
@@ -148,22 +157,24 @@ jobs:
               record["official_two_session_match"] = bool(verified)
               if verified and record["status"] == "matched":
                   certified += 1
-              # Exercise the existing official one-day lag recovery only on
-              # actually incomplete histories; never count it as Yahoo parity.
-              if daily is None and full is not None:
-                  repaired = repaired_frames.get(symbol)
+              # Exercise the production reconciliation contract on an absent
+              # or rejected latest bar. Keep this separate from raw parity.
+              if not verified and full is not None:
+                  repaired = repaired_frames.get(symbol) if daily is None else reconcile_rejected_current_day(
+                      daily, prior=prior_ref, latest=latest_ref, previous_day=prior,
+                      expected_day=session, now=now)
                   strict = (repaired is not None and len(repaired) >= 60
                             and pd.Timestamp(prior) in repaired.index
                             and agrees(repaired.loc[pd.Timestamp(prior)], prior_ref)
                             and agrees(repaired.iloc[-1], latest_ref))
                   record["official_one_day_recovery"] = bool(strict)
                   # Reconstruct the incremental delta using the same exact official
-                  # candle, but only when Yahoo lacks that session and the prior
-                  # Yahoo overlap agrees. Compare every bar to the repaired full series.
+                  # candle only after the independent prior overlap agrees.
+                  # Compare every bar to the repaired full series.
                   delta = captured["5d"].get(symbol)
                   parity = False
                   if strict and delta is not None:
-                      delta = delta.loc[delta.index <= pd.Timestamp(session)].copy()
+                      delta = delta.loc[delta.index <= pd.Timestamp(prior)].copy()
                       if (not delta.empty and delta.index[-1] == pd.Timestamp(prior)
                               and agrees(delta.iloc[-1], prior_ref)):
                           cols = ["Open","High","Low","Close","Volume"]

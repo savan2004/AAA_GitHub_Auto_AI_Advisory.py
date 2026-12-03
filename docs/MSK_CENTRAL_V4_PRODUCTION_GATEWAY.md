@@ -48,3 +48,29 @@ The eight roles do not automatically switch production data paths.
   scan is not changed to the 500/700 collection cap here. Its coherent
   versioned migration, shared full OHLCV history, index history, fundamentals
   and remaining product activation are still pending.
+
+## Portfolio Doctor durable archive option
+
+The normal Doctor parent can opt in through `MSK_DOCTOR_V4_DURABLE_ENABLED=1`
+and a dedicated TLS reader DSN in `MSK_DOCTOR_V4_PUBLIC_READER_URL`. Provision
+the reader with SELECT on the public archive table and verify the scheduled
+writer retains the exact current and previous completed session first. The
+reader connection is read-only. The private worker receives temporary copies
+of the two public documents and gets no database credentials. The parent
+selects the sessions from the reviewed calendar without reading the upload.
+The worker checks the archive hash and independently resolves issuer, ISIN,
+series, session, OHLCV and prior close before the existing Doctor price gate.
+Missing or invalid retained evidence is withheld in durable mode.
+
+Before activation, verify the current and previous session on a fresh worker,
+reconcile independent market data, and run the Doctor and PostgreSQL suites.
+The public archive storage lifecycle and the other consumer release gates
+above still apply.
+
+Local public acceptance on 4 December used the completed 3 December session.
+All three EOD sample bars and all ten incremental sample histories passed
+via official NSE recovery with verified prior overlap. Raw Yahoo parity
+certified zero in each sample. A standalone Doctor subprocess consumed retained
+archives for 2 and 3 December, then produced a 15-page PDF whose ten synthetic
+holdings reconciled with the official closing prices. Six disposable
+PostgreSQL gateway tests passed. These runs used public test instruments only.
