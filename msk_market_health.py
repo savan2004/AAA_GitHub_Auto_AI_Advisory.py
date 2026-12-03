@@ -402,11 +402,14 @@ def format_market_health(breadth, factors, *, now=None):
             or fallen < 0 or rising < 0 or fallen + rising > valid
             or (unchanged is not None and (unchanged < 0 or fallen + rising + unchanged != valid))
             or (requested is not None and requested < valid)
-            or ma20 is None or not 0 <= ma20 <= 100):
+            or (ma20 is not None and not 0 <= ma20 <= 100)):
         return "⚠️ <b>Market Health unavailable</b>\nMarket participation incomplete or inconsistent."
     falling_share = fallen / valid * 100
     # Breadth is the only source of global posture when derivatives are absent.
-    posture = ("🟠 CAUTIOUS" if falling_share >= 60 and ma20 >= 50 else
+    technical_day = _nse_day(breadth.get("technical_session", breadth.get("session")))
+    current_technical = technical_day == day and ma20 is not None
+    posture = ("🟡 DAILY BREADTH ONLY" if not current_technical else
+               "🟠 CAUTIOUS" if falling_share >= 60 and ma20 >= 50 else
                "🔴 DEFENSIVE" if falling_share >= 60 and ma20 < 50 else
                "🟢 CONSTRUCTIVE" if rising / valid >= 0.6 and ma20 >= 50 else
                "🟡 MIXED")
@@ -414,7 +417,8 @@ def format_market_health(breadth, factors, *, now=None):
         "🩺 <b>MSK TOTAL MARKET HEALTH | INDIA</b>",
         f"📅 {day.strftime('%d %b %Y')} closing session",
         f"📌 <b>Verdict: {posture}</b>",
-        "Verdict based on Nifty 500 participation and its 20-day trend.",
+        ("Verdict based on Nifty 500 participation and its 20-day trend." if current_technical else
+         "Current adjusted-history trend unavailable."),
         "",
         "💰 <b>INSTITUTIONAL CASH FLOW (₹ crore)</b>",
     ]
@@ -487,7 +491,19 @@ def format_market_health(breadth, factors, *, now=None):
         lines.append(f"Nifty 50: {benchmark:+.2f}%")
     lines.append(f"Nifty 500: {falling_share:.1f}% declining | "
                  f"{100*rising/valid:.1f}% advancing")
-    lines.append(f"20-day trend breadth: {ma20:.1f}% above average")
+    if technical_day is not None and technical_day < day:
+        lines.append(f"Adjusted-history measures as of {technical_day:%d %b %Y}.")
+    for n in (20, 50, 200):
+        metric = breadth.get(f"ma{n}") or {}
+        pct = _number(metric.get("pct"))
+        count = _number(metric.get("count"))
+        if pct is not None and count is not None and 0 <= pct <= 100 and 0 < count <= valid:
+            lines.append(f"{n}-day trend breadth: {pct:.1f}% above average ({int(count)} stocks)")
+    range_count = _number(breadth.get("high_low_count"))
+    highs, lows = (_number(breadth.get(key)) for key in ("highs", "lows"))
+    if (range_count is not None and highs is not None and lows is not None
+            and 0 < range_count <= valid and 0 <= highs <= range_count and 0 <= lows <= range_count):
+        lines.append(f"252-session closing highs/lows: {int(highs)}/{int(lows)} ({int(range_count)} stocks).")
     delta = _number(breadth.get("trend_delta"))
     if delta is not None:
         lines.append(f"5-session change in advance share: {delta:+.1f} pp")
@@ -502,11 +518,36 @@ def format_market_health(breadth, factors, *, now=None):
                  "USD/INR before increasing market-wide risk.")
     lines.append(f"✅ Breadth coverage: {int(valid)}/{int(breadth.get('requested') or valid)} "
                  f"({breadth.get('coverage')}%).")
+    missing = breadth.get("missing_symbols")
+    if missing:
+        from html import escape
+        summary = ", ".join(escape(s) for s in missing[:8])
+        suffix = f" and {len(missing)-8} more" if len(missing) > 8 else ""
+        lines.append(f"Uncovered: {summary}{suffix}.")
+    basis = breadth.get("daily_price_basis")
+    if basis in ("Official NSE final close / exchange previous close", "Adjusted provider closes"):
+        lines.append(f"Daily price basis: {basis}.")
     lines.append("Dated source figures only • Educational market context.")
     output = "\n".join(lines)
     if len(output) > 3900:
         raise ValueError("market_health_over_telegram_limit")
     return output
+
+
+_FACTOR_REFRESH = None
+
+
+def _button_factors(session):
+    """Serve current cached factors; a single worker fills a cold cache."""
+    global _FACTOR_REFRESH
+    with _LOCK:
+        if _CACHED and _CACHED.get("session") == session.isoformat() and time.monotonic() - _CACHE_AT < _CACHE_TTL:
+            return dict(_CACHED)
+        if _FACTOR_REFRESH is None or not _FACTOR_REFRESH.is_alive():
+            _FACTOR_REFRESH = threading.Thread(target=get_factors, args=(session,),
+                                               name="msk-health-factor-refresh", daemon=True)
+            _FACTOR_REFRESH.start()
+    return {"session": session.isoformat()}
 
 
 def build_market_health():
@@ -517,4 +558,4 @@ def build_market_health():
     day = _nse_day(breadth.get("session"))
     if day is None:
         raise ValueError("invalid_breadth_session")
-    return format_market_health(breadth, get_factors(day))
+    return format_market_health(breadth, _button_factors(day))
