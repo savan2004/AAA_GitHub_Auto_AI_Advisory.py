@@ -2,13 +2,22 @@ import unittest
 from datetime import timedelta
 from unittest.mock import Mock, patch
 from test_msk_final_cash_evidence import archive, DAY
-from msk_central_archive_transport_v4 import acquire, mode
+from msk_central_archive_transport_v4 import _database_identity, acquire, mode
 from msk_central_shared_daily_v4 import SourceArchive
 from msk_final_cash_evidence import liquidity_universe, load_final_rows
 from test_msk_central_shared_daily_v4 import MemoryStore
 
 
 class SharedTransportTests(unittest.TestCase):
+    def test_direct_and_pooled_aliases_cannot_count_as_independent_databases(self):
+        direct = "postgresql://reader@ep-demo.example.neon.tech/hot?sslmode=require"
+        pooled = "postgresql://other@ep-demo-pooler.example.neon.tech/%68ot?sslmode=require"
+        self.assertEqual(_database_identity(direct), _database_identity(pooled))
+        self.assertNotEqual(_database_identity(direct),
+                            _database_identity(pooled.replace("%68ot", "cold")))
+        with self.assertRaises(ValueError):
+            _database_identity(pooled + "&dbname=hot")
+
     def setUp(self):
         self.store=MemoryStore()
         self.fetch=Mock(return_value=archive())

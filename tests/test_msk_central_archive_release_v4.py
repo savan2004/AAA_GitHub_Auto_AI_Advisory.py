@@ -7,7 +7,10 @@ from hashlib import sha256
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from msk_central_archive_backup_v4 import ColdArchiveDirectory, backup_restore_and_prune
+from msk_central_archive_backup_v4 import (
+    COLD_TABLE, MAX_COLD_SESSIONS, ColdArchiveDirectory, PostgresColdArchive,
+    backup_restore_and_prune,
+)
 from msk_central_archive_transport_v4 import acquire, require_completed_archive
 from msk_central_shared_daily_v4 import PostgresArchiveStore, SourceArchive, TABLE
 from scripts.msk_central_500_evidence import ARCHIVES, fetch
@@ -91,6 +94,60 @@ class PostgresRehearsal(ReadinessTests):
         self.store.initialize()
         with self.connect() as db:
             db.execute(f"TRUNCATE {TABLE}")
+
+    def test_automatic_backup_prune_and_independent_database_restore(self):
+        import psycopg
+        connect = lambda: psycopg.connect(host="127.0.0.1", port=5432,
+            dbname="msk_v4_cold_fixture", user="msk_fixture", password="fixture_only", connect_timeout=3)
+        cold = PostgresColdArchive(connect)
+        cold.initialize()
+        with connect() as db:
+            db.execute(f"TRUNCATE {COLD_TABLE}")
+        for offset in range(9, 0, -1):
+            if offset != 3:  # missed writer session
+                self.assertEqual(self.store.retain(source(DAY-timedelta(days=offset), b"fixture")), "stored")
+        oldest = DAY-timedelta(days=9)
+        get = Mock(return_value=archive())
+        newest = acquire(self.store, DAY, observed_on=DAY, completed=lambda d:d==DAY,
+                         role="writer", get=get, cold=cold)
+        self.assertIsNotNone(newest)
+        get.assert_called_once()
+        self.assertEqual(self.store.lookup(oldest), ("archived", None))
+        reader = PostgresColdArchive(connect)
+        self.assertEqual(reader.restore(oldest).raw, b"fixture")
+        self.assertEqual(reader.restore(DAY).raw, newest.raw)
+        # Rehydrate an empty hot database using only the restored original bytes.
+        with self.connect() as db:
+            db.execute(f"TRUNCATE {TABLE}")
+        self.assertEqual(self.store.retain(reader.restore(DAY)), "stored")
+        self.assertEqual(self.store.load(DAY), newest)
+        with connect() as db:
+            db.execute(f"UPDATE {COLD_TABLE} SET raw=%s WHERE session=%s", (b"altered", DAY))
+        with self.assertRaises(ValueError):
+            reader.restore(DAY)
+        with self.assertRaises(ValueError):
+            cold.backup(newest)
+        self.assertEqual(self.store.load(DAY), newest)
+
+        # Ensure the four latest usable sessions survive even with a run of
+        # newer corrupt rows. This also verifies the rolling bound.
+        with connect() as db:
+            db.execute(f"TRUNCATE {COLD_TABLE}")
+        for offset in range(MAX_COLD_SESSIONS):
+            cold.backup(source(DAY+timedelta(days=offset), b"usable"))
+        with connect() as db:
+            db.execute(f"UPDATE {COLD_TABLE} SET raw=%s WHERE session>%s",
+                       (b"damaged", DAY+timedelta(days=2)))
+        final = source(DAY+timedelta(days=MAX_COLD_SESSIONS), b"latest")
+        self.assertEqual(cold.backup(final), final)
+        self.assertIsNone(reader.restore(DAY+timedelta(days=3)))
+        for offset in (0, 1, 2, MAX_COLD_SESSIONS):
+            self.assertIsNotNone(reader.restore(DAY+timedelta(days=offset)))
+        with connect() as db:
+            count, size = db.execute(f"SELECT count(*),sum(octet_length(raw)) FROM {COLD_TABLE}").fetchone()
+        self.assertEqual(count, MAX_COLD_SESSIONS)
+        print(f"MSK_V4_COLD_STORAGE_TEST retained={count} bytes={size} restart_reconnect=true",
+              flush=True)
 
     def test_real_cold_roundtrip_and_hot_capacity(self):
         with tempfile.TemporaryDirectory() as tmp:

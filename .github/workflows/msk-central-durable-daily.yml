@@ -47,6 +47,13 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install 'psycopg[binary]>=3.2,<4'
+      - name: Create separate disposable cold database
+        run: |
+          python - <<'PY'
+          import psycopg
+          with psycopg.connect("postgresql://msk_fixture:fixture_only@127.0.0.1:5432/msk_v4_fixture", autocommit=True) as db:
+              db.execute("CREATE DATABASE msk_v4_cold_fixture")
+          PY
       - run: python -m unittest discover -s tests -p 'test_msk_central_shared_daily_v4.py' -v
       - run: python -m unittest discover -s tests -p 'test_msk_central_archive_transport_v4.py' -v
       - run: python -m unittest discover -s tests -p 'test_msk_central_archive_release_v4.py' -v

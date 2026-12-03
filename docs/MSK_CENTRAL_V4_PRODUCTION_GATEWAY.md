@@ -16,7 +16,7 @@ The eight roles do not automatically switch production data paths.
 - Perform exact-session independently cross-checked live acceptance,
   measured database size/retention, safe writer ownership, and migration
   permissions. Eight retained session documents are the hot storage cap.
-  Provision and rehearse the independent cold backup and restore workflow.
+  Verify the destination and rehearse cold backup and restore before activation.
 - Wire product-specific runtime gates behind independent default-off flags.
   Existing consumers retain their additional history, quality, trade and
   delivery rules. Market Health requires its own integration test.
@@ -76,9 +76,38 @@ reopens and validates exact bytes/digest/metadata. Explicit maintenance can
 prune only after verified restore. Disposable PostgreSQL tests exercise the
 hot cap, missed writer, cold restoration and rehydration into a clean table.
 The real-source replay uses the official Dec 3 archive (no production writes).
-Actual production independent persistent cold destination, retention budget,
-maintenance execution, scheduler observation and delivery remain unverified.
+Actual production cold destination, scheduler observation and delivery remain
+unverified.
 Do not set the enable flag until those and 500/700 admission are accepted.
+
+## Automatic PostgreSQL cold retention
+
+On the scheduled Buzz writer only, set `MSK_V4_COLD_ENABLED=1` and provide
+`MSK_V4_COLD_DATABASE_URL` for a separate database on existing free-tier
+infrastructure. Leave the flag unset until capacity and grants are verified.
+The writer backs up the latest completed source after collection, verifies
+the SHA-256 and exact metadata from durable storage, and releases an older
+hot slot only after restoring its original from cold storage. Readers keep
+their existing read-only hot path. Backup failure withholds writer readiness.
+
+The hot store retains at most eight payloads and the cold store at most
+sixteen. At four million bytes per file, the combined logical payload cap is
+96 million bytes. Database overhead, WAL and unused physical pages are
+separate. Cold retention expires older payloads, protecting the four newest
+SHA-valid sessions even when newer files are corrupt. The hot ledger retains
+source identity and conflict metadata after payload expiration. No production
+database or additional infrastructure has been provisioned by this change.
+
+For recovery, `PostgresColdArchive.restore(session)` returns the original
+verified bytes and metadata. A clean hot store can accept that object through
+its normal `retain` method. A missing, expired or corrupt cold copy cannot
+certify a restore. Keep an independent longer-term export if retention of
+every original beyond the rolling window is required.
+
+In a local PostgreSQL service stop/start rehearsal, the 3 December NSE archive
+restored from the separate cold database and rehydrated an empty hot table.
+The before/after original was 208,329 bytes with 2,792 accepted rows and
+SHA-256 `934552530dacbcbd0eda9609d648ddf0f06ca9f3ea6d52bfbf60b44a8647867a`.
 
 ## Persistent public stock admission candidate
 

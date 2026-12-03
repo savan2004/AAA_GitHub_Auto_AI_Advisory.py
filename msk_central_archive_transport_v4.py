@@ -10,7 +10,7 @@ import os
 import logging
 from datetime import date
 from hashlib import sha256
-from urllib.parse import urlsplit, parse_qs
+from urllib.parse import urlsplit, parse_qs, unquote
 from msk_central_shared_daily_v4 import PostgresArchiveStore, SourceArchive, MAX_ARCHIVE
 from msk_central_evidence_v4 import official_url
 from scripts.msk_central_500_evidence import ARCHIVES, fetch
@@ -27,7 +27,7 @@ def mode():
     return value
 
 
-def acquire(store, session, *, observed_on, completed, role, get=fetch):
+def acquire(store, session, *, observed_on, completed, role, get=fetch, cold=None):
     """Return exact original bytes or withhold. Readers never fetch or write."""
     if (role not in ("writer","reader") or type(session) is not date
             or type(observed_on) is not date or session>observed_on
@@ -40,6 +40,8 @@ def acquire(store, session, *, observed_on, completed, role, get=fetch):
         from msk_final_cash_evidence import rows_from_archive
         if not rows_from_archive(source.raw,session):
             return None
+        if role == "writer" and cold is not None:
+            cold.backup(source)
         LOG.info("MSK_V4_ARCHIVE_REUSED session=%s sha=%s role=%s",session,source.digest[:12],role)
         return source
     if role!="writer" or state!="missing":
@@ -56,6 +58,9 @@ def acquire(store, session, *, observed_on, completed, role, get=fetch):
             source=SourceArchive(session,observed_on,url,sha256(raw).hexdigest(),raw)
         except Exception:
             continue
+        if cold is not None:
+            from msk_central_archive_backup_v4 import make_hot_room
+            make_hot_room(store, cold)
         state=store.retain(source)
         if state not in ("stored","reused"):
             LOG.warning("MSK_V4_ARCHIVE_WITHHELD session=%s state=%s",session,state)
@@ -63,6 +68,8 @@ def acquire(store, session, *, observed_on, completed, role, get=fetch):
         saved=store.load(session)
         if saved is None or saved.digest!=source.digest:
             return None
+        if cold is not None:
+            cold.backup(saved)
         LOG.info("MSK_V4_ARCHIVE_READY session=%s sha=%s state=%s",session,saved.digest[:12],state)
         return saved
     return None
@@ -80,18 +87,37 @@ def scheduled_archive(session):
     if type(session) is not date or session>expected or not doctor_trading_session(session):
         return None
     dsn=os.getenv("MSK_INDEX_DATABASE_URL","")
-    parsed=urlsplit(dsn)
-    if (parsed.scheme not in ("postgres","postgresql") or not parsed.hostname
-            or not parsed.hostname.endswith(".neon.tech")
-            or parse_qs(parsed.query).get("sslmode")!=["require"]):
-        raise ValueError("dedicated TLS research Neon connection required")
+    hot_identity = _database_identity(dsn)
     import psycopg
     store=PostgresArchiveStore(lambda:psycopg.connect(dsn,connect_timeout=5))
+    cold = None
     if role=="writer":
         store.initialize()
+        if session == expected and os.getenv("MSK_V4_COLD_ENABLED") == "1":
+            from msk_central_archive_backup_v4 import PostgresColdArchive
+            cold_dsn = os.environ.get("MSK_V4_COLD_DATABASE_URL", "")
+            if _database_identity(cold_dsn) == hot_identity:
+                raise ValueError("cold archive requires a separate durable database")
+            cold = PostgresColdArchive(lambda:psycopg.connect(cold_dsn,connect_timeout=5))
+            cold.initialize()
+            store.enable_archival()
     return acquire(store,session,observed_on=now.date(),
                    completed=lambda day:day<=expected and doctor_trading_session(day),
-                   role=role)
+                   role=role,cold=cold)
+
+
+def _database_identity(dsn):
+    parsed = urlsplit(dsn)
+    query = parse_qs(parsed.query)
+    database = unquote(parsed.path.removeprefix("/"))
+    if (parsed.scheme not in ("postgres", "postgresql") or not parsed.hostname
+            or not parsed.hostname.endswith(".neon.tech")
+            or not database or "/" in database
+            or query.get("sslmode") != ["require"]
+            or set(query).intersection({"host", "hostaddr", "port", "dbname", "service"})):
+        raise ValueError("dedicated TLS research Neon connection required")
+    endpoint, separator, suffix = parsed.hostname.partition(".")
+    return endpoint.removesuffix("-pooler") + separator + suffix, database
 
 
 def require_completed_archive(product, session, *, now=None, retrieve=None):
