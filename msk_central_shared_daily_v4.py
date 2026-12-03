@@ -19,6 +19,7 @@ from scripts.msk_central_500_evidence import ARCHIVES, archive_rows, CORE_SERIES
 
 MAX_ARCHIVE = 4_000_000
 MAX_SESSIONS = 8
+PROTECTED_RECENT_SESSIONS = 4
 TABLE = "public.msk_v4_public_daily_archive"
 LOCK = 40701052
 
@@ -59,21 +60,36 @@ class PostgresArchiveStore:
             db.execute(f"""CREATE TABLE IF NOT EXISTS {TABLE} (
                 session DATE PRIMARY KEY, observed_on DATE NOT NULL,
                 source_url TEXT NOT NULL, digest CHAR(64) NOT NULL,
-                raw BYTEA NOT NULL CHECK (octet_length(raw) BETWEEN 1 AND {MAX_ARCHIVE}),
+                raw BYTEA CHECK (octet_length(raw) BETWEEN 1 AND {MAX_ARCHIVE}),
                 conflict BOOLEAN NOT NULL DEFAULT FALSE,
                 CHECK (observed_on >= session))""")
 
     def load(self, session):
+        return self.lookup(session)[1]
+
+    def lookup(self, session):
+        """Distinguish a collectable miss from immutably withheld evidence."""
         if type(session) is not date:
             raise ValueError("exact session required")
         with self.connect() as db:
             db.execute("SET TRANSACTION READ ONLY")
             db.execute("SET LOCAL statement_timeout = '5000ms'")
-            row = db.execute(f"SELECT observed_on,source_url,digest,raw,conflict FROM {TABLE} WHERE session=%s AND octet_length(raw)<=%s",
-                             (session, MAX_ARCHIVE)).fetchone()
-        if row is None or row[4]:
-            return None
-        return SourceArchive(session, row[0], row[1], str(row[2]).strip(), bytes(row[3]))
+            row = db.execute(f"""SELECT observed_on,source_url,digest,conflict,raw IS NULL,
+                CASE WHEN NOT conflict AND octet_length(raw)<=%s THEN raw END
+                FROM {TABLE} WHERE session=%s""", (MAX_ARCHIVE, session)).fetchone()
+        if row is None:
+            return "missing", None
+        observed_on, url, digest, conflict, archived, raw = row
+        if conflict:
+            return "conflict", None
+        if archived:
+            return "archived", None
+        if raw is not None:
+            try:
+                return "retained", SourceArchive(session, observed_on, url, str(digest).strip(), bytes(raw))
+            except ValueError:
+                pass
+        return "invalid_archive", None
 
     def retain(self, source):
         if not isinstance(source, SourceArchive):
@@ -81,7 +97,7 @@ class PostgresArchiveStore:
         with self.connect() as db:
             db.execute("SET LOCAL statement_timeout = '10000ms'")
             db.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK,))
-            row = db.execute(f"SELECT digest,conflict FROM {TABLE} WHERE session=%s FOR UPDATE",
+            row = db.execute(f"SELECT digest,conflict,raw IS NOT NULL FROM {TABLE} WHERE session=%s FOR UPDATE",
                              (source.session,)).fetchone()
             if row:
                 if row[1]:
@@ -89,12 +105,48 @@ class PostgresArchiveStore:
                 if str(row[0]).strip() != source.digest:
                     db.execute(f"UPDATE {TABLE} SET conflict=TRUE WHERE session=%s", (source.session,))
                     return "withheld_conflict"
-                return "reused"
-            if db.execute(f"SELECT count(*) FROM {TABLE}").fetchone()[0] >= MAX_SESSIONS:
+                return "reused" if row[2] else "withheld_archived"
+            if db.execute(f"SELECT count(*) FROM {TABLE} WHERE raw IS NOT NULL").fetchone()[0] >= MAX_SESSIONS:
                 return "withheld_capacity"
             db.execute(f"INSERT INTO {TABLE} (session,observed_on,source_url,digest,raw) VALUES (%s,%s,%s,%s,%s)",
                        (source.session,source.observed_on,source.url,source.digest,source.raw))
             return "stored"
+
+    def enable_archival(self):
+        """Explicit schema migration for an existing installation."""
+        with self.connect() as db:
+            db.execute("SET LOCAL statement_timeout = '10000ms'")
+            db.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK,))
+            db.execute(f"ALTER TABLE {TABLE} ALTER COLUMN raw DROP NOT NULL")
+
+    def prune_archived(self, restored):
+        """Release one hot slot after the operator restores a verified cold copy.
+
+        The durable digest, source, observation date and conflict marker remain.
+        Recent files are protected even when a scheduled writer misses a day.
+        """
+        if not isinstance(restored, SourceArchive):
+            raise ValueError("validated restored archive required")
+        with self.connect() as db:
+            db.execute("SET LOCAL statement_timeout = '10000ms'")
+            db.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK,))
+            row = db.execute(f"""SELECT observed_on,source_url,digest,raw IS NOT NULL,conflict
+                FROM {TABLE} WHERE session=%s FOR UPDATE""", (restored.session,)).fetchone()
+            if row is None:
+                return "withheld_missing"
+            if row[4]:
+                return "withheld_conflict"
+            if (row[0], row[1], str(row[2]).strip()) != (restored.observed_on, restored.url, restored.digest):
+                return "withheld_backup_mismatch"
+            if not row[3]:
+                return "already_archived"
+            newer = db.execute(f"""SELECT count(*) FROM {TABLE}
+                WHERE session>%s AND raw IS NOT NULL AND NOT conflict""",
+                (restored.session,)).fetchone()[0]
+            if newer < PROTECTED_RECENT_SESSIONS:
+                return "withheld_recent"
+            db.execute(f"UPDATE {TABLE} SET raw=NULL WHERE session=%s", (restored.session,))
+            return "archived"
 
 
 class _DocumentStore:
@@ -148,9 +200,11 @@ class SharedDailyGateway:
         if not self._completed(session, observed_on):
             return {"status":"withheld_uncompleted_session"}
         try:
-            source = self.store.load(session)
+            state, source = self.store.lookup(session)
         except Exception:
             return {"status":"withheld_store_failure"}
+        if state not in ("missing", "retained"):
+            return {"status":f"withheld_{state}", "publication_allowed":False}
         candidates = ((source.url, source.raw, source.observed_on),) if source else ()
         def sources():
             yield from candidates
@@ -163,6 +217,7 @@ class SharedDailyGateway:
                         yield url, fetch(url, MAX_ARCHIVE), observed_on
                     except Exception:
                         continue
+        best = None
         for url, raw, observed in sources():
             try:
                 item = SourceArchive(session, observed, url, sha256(raw).hexdigest(), raw)
@@ -172,15 +227,24 @@ class SharedDailyGateway:
                     series=self.series, total_shadow=True)
                 if not accepted:
                     continue
-                state = "reused" if source else self.store.retain(item)
-                return {"status":state,"session":session.isoformat(),
-                        "matched":len(accepted),"requested":len(self.identities),
-                        "missing":sorted(set(self.identities)-set(accepted)),
-                        "rejected":sorted(rejected),"sha256":item.digest,
-                        "publication_allowed":False}
             except Exception:
                 continue
-        return {"status":"withheld_archive_unavailable","publication_allowed":False}
+            if best is None or len(accepted) > len(best[1]):
+                best = item, accepted, rejected
+            if len(accepted) == len(self.identities):
+                break
+        if best is None:
+            return {"status":"withheld_archive_unavailable","publication_allowed":False}
+        item, accepted, rejected = best
+        try:
+            state = "reused" if source else self.store.retain(item)
+        except Exception:
+            state = "withheld_store_failure"
+        return {"status":state,"session":session.isoformat(),
+                "matched":len(accepted),"requested":len(self.identities),
+                "missing":sorted(set(self.identities)-set(accepted)),
+                "rejected":sorted(rejected),"sha256":item.digest,
+                "publication_allowed":False}
 
     def read(self, product, symbols, *, session, as_of):
         """Read-only, bounded; never fetches or approves missing data."""

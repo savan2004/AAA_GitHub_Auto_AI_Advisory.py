@@ -33,7 +33,7 @@ def acquire(store, session, *, observed_on, completed, role, get=fetch):
             or type(observed_on) is not date or session>observed_on
             or completed(session) is not True):
         return None
-    source=store.load(session)
+    state, source = store.lookup(session)
     if source is not None:
         if source.observed_on>observed_on:
             return None
@@ -42,7 +42,7 @@ def acquire(store, session, *, observed_on, completed, role, get=fetch):
             return None
         LOG.info("MSK_V4_ARCHIVE_REUSED session=%s sha=%s role=%s",session,source.digest[:12],role)
         return source
-    if role!="writer":
+    if role!="writer" or state!="missing":
         return None
     from msk_final_cash_evidence import rows_from_archive
     for template in ARCHIVES:

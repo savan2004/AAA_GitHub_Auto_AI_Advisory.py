@@ -46,6 +46,13 @@ class SharedTransportTests(unittest.TestCase):
             self.assertEqual(liquidity_universe(DAY),{})
         self.fetch.assert_not_called()
 
+    def test_writer_never_refetches_archived_or_conflicted_session(self):
+        for status in ("archived", "conflict"):
+            with self.subTest(status=status):
+                self.store.withheld[DAY] = status
+                self.assertIsNone(self.get("writer"))
+        self.fetch.assert_not_called()
+
     def test_disabled_default_and_telegram_block(self):
         with patch.dict("os.environ",{},clear=True):
             self.assertEqual(mode(),"off")

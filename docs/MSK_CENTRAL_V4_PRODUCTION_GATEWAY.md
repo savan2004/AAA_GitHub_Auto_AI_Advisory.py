@@ -15,8 +15,8 @@ The eight roles do not automatically switch production data paths.
   extras); preserve approved overflow policy and persistent quota.
 - Perform exact-session independently cross-checked live acceptance,
   measured database size/retention, safe writer ownership, and migration
-  permissions. Eight retained session documents are a safety cap, not a
-  long-term retention policy; reviewed pruning or archive migration needed.
+  permissions. Eight retained session documents are the hot storage cap.
+  Provision and rehearse the independent cold backup and restore workflow.
 - Wire product-specific runtime gates behind independent default-off flags.
   Existing consumers retain their additional history, quality, trade and
   delivery rules. Market Health requires its own integration test.
@@ -48,3 +48,17 @@ The eight roles do not automatically switch production data paths.
   scan is not changed to the 500/700 collection cap here. Its coherent
   versioned migration, shared full OHLCV history, index history, fundamentals
   and remaining product activation are still pending.
+
+## Archive capacity and recovery
+
+An existing writer schema can run `PostgresArchiveStore.enable_archival()`
+as an explicit maintenance migration. An operator restores an independent
+cold copy and passes the validated `SourceArchive` to `prune_archived`.
+The store verifies the original digest, session, source URL and observation
+date before freeing a hot slot. It protects the newest four usable sessions,
+including when a scheduled write was missed.
+
+Archived sessions retain immutable provenance and conflict records. Readers
+withhold archived, conflicted or invalid rows. Scheduled writers only fetch
+when the session has no stored record. The production cold-store destination,
+maintenance schedule and writer-before-reader verification remain release gates.
