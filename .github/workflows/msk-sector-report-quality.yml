@@ -39,3 +39,23 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_sector_report_pdf_smoke.py' -v
       - name: Verify exact-session index and equity evidence gates
         run: python -m unittest discover -s tests -p 'test_sector_report_evidence.py' -v
+  official-session-acceptance:
+    if: github.event_name == 'pull_request' && github.head_ref == 'fix/msk-sector-report-final-acceptance'
+    needs: sector-report
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      MSK_RESEARCH_ONLY: '1'
+      TZ: Asia/Kolkata
+      MPLBACKEND: Agg
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - name: Verify real completed-session coverage, calculations and render read-only
+        run: python -m scripts.sector_report_release_acceptance
