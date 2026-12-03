@@ -37,9 +37,9 @@ jobs:
           python - <<'PY'
           from datetime import datetime
           from market_data import bulk_history, recover_verified_eod_frames, recover_missing_public_histories
-          from portfolio_doctor_bhavcopy import crosscheck_completed_doctor_frames, official_daily_bar_matches
+          from portfolio_doctor_bhavcopy import official_daily_bar_matches, reconcile_rejected_current_day
           from research_pdf_price_guard import public_pdf_reference
-          from portfolio_doctor_live import IST, expected_doctor_session, verified_completed_daily_frame, PortfolioDoctorError
+          from portfolio_doctor_live import IST, expected_doctor_session, previous_doctor_session, verified_completed_daily_frame, PortfolioDoctorError
           from msk_core_data_guard import wilder_rsi_values
           from msk_history_quality import clean_daily_history
 
@@ -62,15 +62,19 @@ jobs:
               except PortfolioDoctorError:
                   stale.append(sym)
           recovered = recover_verified_eod_frames(frames, stale, now=now) if stale else {}
-          current = [sym for sym in symbols if sym not in stale]
-          def reference(session, wanted):
-              if session == expected:
-                  return {sym: official[sym] for sym in wanted if sym in official}
-              return public_pdf_reference(session, wanted)
-          _, reconciled, _ = crosscheck_completed_doctor_frames(
-              {sym: clean_daily_history(frames.get(sym)) for sym in current},
-              current, now=now, reference=reference)
-          recovered.update(reconciled)
+          current = {sym: verified_completed_daily_frame(clean_daily_history(frames[sym]), now=now)
+                     for sym in symbols if sym not in stale and sym in official}
+          mismatched = [sym for sym, frame in current.items()
+                        if not official_daily_bar_matches(frame.iloc[-1], official[sym])]
+          if mismatched:
+              previous = previous_doctor_session(expected)
+              prior = public_pdf_reference(previous, mismatched)
+              for sym in mismatched:
+                  if sym in prior:
+                      repaired = reconcile_rejected_current_day(current[sym], prior=prior[sym],
+                          latest=official[sym], previous_day=previous, expected_day=expected, now=now)
+                      if repaired is not None:
+                          recovered[sym] = repaired
           for sym in symbols:
               raw = recovered.get(sym, frames.get(sym))
               try:
