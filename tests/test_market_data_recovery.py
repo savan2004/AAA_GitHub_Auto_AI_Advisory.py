@@ -105,7 +105,7 @@ class MarketDataRecoveryTests(unittest.TestCase):
         for incoming in ({}, {"TCS": delta}, {"TCS": full.tail(5).iloc[:-1]}):
             with self.subTest(incoming=bool(incoming)):
                 report = run_probe(["TCS"], "2026-11-20", ["2026-11-23"],
-                                   fetch=Mock(side_effect=[{"TCS": full}, incoming]))
+                                   fetch=Mock(side_effect=[{"TCS": full}, incoming] + ([{}] if not incoming else [])))
                 self.assertEqual(report["matched"], 0)
                 self.assertEqual(report["withheld"], 1)
 
@@ -130,13 +130,38 @@ class MarketDataRecoveryTests(unittest.TestCase):
                                        adjusted=False, timeout=6)
             alt.assert_not_called()
         with patch.object(md, "_download_chunk", return_value={}) as dl, \
-             patch("smart_chart_eod_recovery.yahoo_host_history", return_value=self.frame.iloc[:-1]) as alt:
+             patch("smart_chart_eod_recovery.yahoo_host_history", return_value=self.frame.iloc[:-1]) as alt, \
+             patch("overnight_index_sources._verified_full_history_alternate", return_value=None) as independent:
             self.assertEqual(md.recover_missing_public_histories(
                 ["TCS","INFY","DMART","SBIN"], {}, session="2026-11-20"), {})
             self.assertEqual(dl.call_count, 3)
             self.assertEqual(alt.call_count, 3)
+            self.assertEqual(independent.call_count, 3)
         self.assertEqual(md.recover_missing_public_histories(["TCS.BO"], {},
                          session="2026-11-20"), {})
+
+    def test_incremental_retry_only_absent_with_same_provider(self):
+        from central_incremental_probe import bounded_same_provider_fetch
+        from unittest.mock import Mock
+        fetch=Mock(side_effect=[{"INFY":self.frame},{"TCS":self.frame}])
+        got=bounded_same_provider_fetch(["INFY","TCS"],"1y",fetch=fetch,
+            chunk_size=2,retries=0,max_fallbacks=0,cache_ttl=0,adjusted=False,download_timeout=12)
+        self.assertEqual(set(got),{"INFY","TCS"})
+        self.assertEqual(fetch.call_args_list[1].args[0],["TCS"])
+        self.assertEqual(fetch.call_args_list[1].kwargs["chunk_size"],1)
+        self.assertEqual(fetch.call_args_list[1].kwargs["max_fallbacks"],0)
+        self.assertIs(got["INFY"],self.frame)
+
+    def test_incremental_retry_is_bounded_and_refuses_adjusted(self):
+        from central_incremental_probe import bounded_same_provider_fetch
+        from unittest.mock import Mock
+        fetch=Mock(return_value={})
+        options=dict(chunk_size=5,retries=0,max_fallbacks=0,cache_ttl=0,adjusted=False,download_timeout=12)
+        self.assertEqual(bounded_same_provider_fetch(["ONE","TWO","THREE","FOUR","FIVE"],
+            "5d",fetch=fetch,**options),{})
+        self.assertEqual(fetch.call_count,4)
+        with self.assertRaises(ValueError):
+            bounded_same_provider_fetch(["ONE"],"1y",fetch=fetch,**{**options,"adjusted":True})
 
     def test_probe_rejects_alias_duplicates_and_bad_sessions(self):
         from unittest.mock import Mock

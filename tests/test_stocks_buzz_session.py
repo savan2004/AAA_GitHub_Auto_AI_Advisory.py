@@ -177,14 +177,14 @@ class SessionSafety(unittest.TestCase):
         """Real formatter using synthetic fixture; owner receipt recognizes final text."""
         names = ("_e", "_stars", "_safe_float", "_trade_ready_block_reasons",
                  "_partition_breakouts", "_buzz_data_status", "_breakout_card",
-                 "_extended_card", "_watch_card", "format_buzz")
+                 "_extended_card", "_watch_card", "_quality_shortlist", "_nearby_watchlist", "top_symbols", "format_buzz")
         ns = load_functions(*names, globals_={
             "math": math, "html": html, "MIN_TRADED_VALUE": 2e7,
             "MAX_TRADE_RISK_PCT": 8., "MAX_EXTENSION_PCT": 10.,
             "_last_completed_session": lambda now=None: date(2026, 11, 13),
         })
         row = dict(sym="CLEAN", kind="BREAKOUT", ltp=100., chg=2.,
-                   score=84., rsi=63., ext_pct=5., risk_pct=6.,
+                   score=84., age=0, rsi=63., ext_pct=5., risk_pct=6.,
                    vol_ratio=3., tv_cr=10., atr_pct=3., reasons=["breakout"],
                    flags=[], entry=100., sl=94., t1=109., t2=118.,
                    target_model="structure-v2", t1_basis="resistance", t2_basis="resistance",
@@ -196,15 +196,66 @@ class SessionSafety(unittest.TestCase):
             "breakouts": [row], "watch": [], "extended": 0,
             "regime": {"text": "Synthetic market regime"},
             "source": "Synthetic test only",
+            "benchmark_source": "Synthetic official benchmark",
+            "price_sources": "Synthetic completed EOD",
         }
         fresh = ns["format_buzz"](scan)
         self.assertIn("STOCKS BUZZ — Breakout Radar", fresh[0])
         self.assertIn("Scanned", fresh[0])
         self.assertIn("confirmed breakouts", fresh[0])
         self.assertIn("DATA STATUS: <b>FRESH</b>", fresh[0])
-        self.assertIn("CONFIRMED BREAKOUTS", "\\n".join(fresh))
+        self.assertIn("Benchmark source: Synthetic official benchmark", fresh[0])
+        self.assertIn("EOD price sources: Synthetic completed EOD", fresh[0])
+        self.assertIn("Generated: 14-Nov-2026 12:00 IST", fresh[0])
+        self.assertNotIn("RESEARCH ONLY", "\\n".join(fresh))
         self.assertIn("TRADE-READY BREAKOUTS", "\\n".join(fresh))
         self.assertIn("Reference Entry", "\\n".join(fresh))
+        # At most ten unique stock cards, even when both lists overlap.
+        names = [dict(row, sym=f"TEST{i}") for i in range(15)]
+        many = dict(scan, breakouts=names, watch=names)
+        output = "\n".join(ns["format_buzz"](many, top_n=20, watch_n=20))
+        self.assertIn("Shortlist: 10/10 maximum unique stocks", output)
+        for symbol in ns["top_symbols"](many, 10):
+            self.assertEqual(output.count(f". {symbol} — LONG SETUP</b>"), 1)
+        self.assertEqual(output.count("— LONG SETUP</b>"), 10)
+        self.assertEqual(len(ns["top_symbols"](many, 10)), 10)
+        excluded = dict(scan, breakouts=[dict(row, sym="LOW_SCORE", score=69),
+                          dict(row, sym="OLD_BREAKOUT", age=1),
+                          dict(row, sym="BAD_RISK", risk_pct=2),
+                          dict(row, sym="BAD_LEVELS", sl=101)],
+                        watch=[dict(row, sym="WATCH_ONLY")])
+        self.assertEqual(ns["top_symbols"](excluded), [])
+        zero_coverage = dict(scan, downloaded=0, universe_size=0, breakouts=[])
+        zero_text = ns["format_buzz"](zero_coverage)[0]
+        self.assertIn("Scanned: unavailable (0/0)", zero_text)
+        self.assertIn("NO QUALIFYING TRADE SETUP", zero_text)
+        empty = "\n".join(ns["format_buzz"](excluded))
+        self.assertIn("NO QUALIFYING TRADE SETUP", empty)
+        for symbol in ("LOW_SCORE", "OLD_BREAKOUT", "BAD_RISK", "BAD_LEVELS", "WATCH_ONLY"):
+            self.assertNotIn(symbol, empty)
+        self.assertEqual(ns["top_symbols"](dict(scan, downloaded=700)), [])
+        # Genuine near-resistance fixture is eligible for observations only.
+        near = dict(sym="NEAR", kind="WATCH", score=80., ltp=100., level=101.,
+                    rsi=60., ext_pct=3., tv_cr=10.)
+        watch = [near, dict(near, sym="NEAR"), dict(near, sym="TOO_FAR", level=103.),
+                 dict(near, sym="LOW_LIQUID", tv_cr=1.), dict(near, sym="LOW_SCORE", score=59.)]
+        fallback = dict(scan, breakouts=[], watch=watch)
+        output = ns["format_buzz"](fallback)[0]
+        self.assertIn("NEAR BREAKOUT — NOT CONFIRMED TRADE", output)
+        self.assertEqual(output.count(". NEAR</b>"), 1)
+        self.assertIn("1.00% below", output)
+        self.assertNotIn("Reference Entry", output)
+        self.assertNotIn("T1 ₹", output)
+        for symbol in ("TOO_FAR", "LOW_LIQUID", "LOW_SCORE"):
+            self.assertNotIn(symbol, output)
+        self.assertEqual(ns["top_symbols"](fallback), [])
+        self.assertNotIn("NEAR BREAKOUT — NOT CONFIRMED TRADE",
+                         ns["format_buzz"](dict(scan, watch=watch))[0])
+        self.assertNotIn(". NEAR</b>", ns["format_buzz"](dict(fallback, downloaded=700))[0])
+        self.assertNotIn(". NEAR</b>", ns["format_buzz"](dict(fallback, data_session=date(2026, 11, 12)))[0])
+        many_watch = dict(fallback, watch=[dict(near, sym=f"NEAR{i}") for i in range(15)])
+        self.assertEqual(len(ns["_nearby_watchlist"](many_watch, 50)), 10)
+        self.assertEqual(len(ns["_nearby_watchlist"](many_watch)), 5)
         # Legacy snapshot: 2 previously excluded plus 1 newly >10% extended.
         old_scan = dict(scan, breakouts=[dict(row, ext_pct=11., sym="OVER")],
                         extended=2)

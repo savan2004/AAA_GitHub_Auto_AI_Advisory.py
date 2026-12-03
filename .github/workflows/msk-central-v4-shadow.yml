@@ -1,0 +1,190 @@
+name: MSK Central V4 offline safety
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'msk_central_*_v4.py'
+      - 'market_data.py'
+      - 'scripts/msk_central_non_eq_recovery.py'
+      - 'index_constituents.py'
+      - 'overnight_index_sources.py'
+      - 'stocks_buzz.py'
+      - 'smart_chart_fast_scan.py'
+      - 'tests/test_msk_remaining_central_adapters.py'
+      - 'smart_chart_eod_recovery.py'
+      - 'tests/test_msk_chart_central_adapter.py'
+      - 'research_pdf_fresh_history.py'
+      - 'tests/test_msk_research_central_adapter.py'
+      - 'msk_ai_builder_automatic.py'
+      - 'tests/test_msk_builder_central_adapter.py'
+      - 'tests/test_msk_doctor_central_adapter.py'
+      - 'tests/test_msk_central_*_v4.py'
+      - 'tests/test_msk_central_indicator_parity.py'
+      - 'msk_indicator_math.py'
+      - 'scripts/msk_central_500_evidence.py'
+      - 'scripts/msk_central_10_pilot.py'
+      - 'scripts/msk_central_100_pilot.py'
+      - 'scripts/msk_central_250_pilot.py'
+      - 'scripts/msk_central_500_pilot.py'
+      - 'scripts/msk_central_750_pilot.py'
+      - 'scripts/msk_central_consumer_probe.py'
+      - '.github/workflows/msk-central-v4-shadow.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run dependency-free isolated contracts
+        run: python3 -m unittest discover -s tests -p 'test_msk_central_*_v4.py' -v
+  phase-four-daily-shadow-pilot:
+    if: github.event.pull_request.number == 300
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      MSK_RESEARCH_ONLY: '1'
+      PYTHONPATH: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install existing public data dependencies
+        run: python -m pip install numpy==1.26.4 pandas==2.2.2 requests==2.32.3 yfinance==0.2.61 curl_cffi==0.7.4 "pypdf>=5.0,<7.0"
+      - name: Verify actual indicator implementation against independent scalar reference
+        run: python -m unittest discover -s tests -p 'test_msk_central_indicator_parity.py' -v
+      - name: Test 100 then 250 then 500 then 750 official-roster securities (daily shadow only)
+        run: |
+          session="$(python -c 'from datetime import datetime; from portfolio_doctor_live import IST,expected_doctor_session; print(expected_doctor_session(datetime.now(IST)))')"
+          python -m scripts.msk_central_750_pilot --session "$session"
+      - name: Enforce owner-accepted minimum of 675 complete technical cross-checks in operational 700
+        run: |
+          python - <<'PY'
+          import json
+          with open("msk_750_pilot_report.json",encoding="utf-8") as stream:
+              report=json.load(stream)
+          operating=report.get("operating_700_status",{})
+          n=operating.get("counts",{}).get("technical_calculated")
+          print(f"MSK_OPERATING_TECHNICAL_GATE matched={n}/700 minimum=675",flush=True)
+          if operating.get("target")!=700 or type(n) is not int or not 675<=n<=700:
+              raise SystemExit("Technical coverage regressed; shadow release withheld")
+          PY
+      - name: Retain missing-data recovery bank even on incomplete pilot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: msk-phase4-750-shadow-evidence
+          path: |
+            msk_750_missing_data.json
+            msk_750_pilot_report.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  public-consumer-shadow:
+    if: github.event.pull_request.number == 300
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify real official INFY archive through all seven consumer contracts
+        run: python3 -m scripts.msk_central_consumer_probe --session 2026-11-27
+
+  doctor-consumer-integration:
+    if: github.event.pull_request.number == 300
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install existing data dependency
+        run: python -m pip install numpy==1.26.4 pandas==2.2.2
+      - name: Test actual Doctor market-data boundary
+        run: python -m unittest discover -s tests -p 'test_msk_doctor_central_adapter.py' -v
+
+  builder-consumer-integration:
+    if: github.event.pull_request.number == 300
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install existing report dependencies
+        run: python -m pip install 'reportlab==4.2.5' 'pypdf>=5,<7'
+      - name: Test actual Builder approval and PDF boundary
+        run: python -m unittest discover -s tests -p 'test_msk_builder_central_adapter.py' -v
+
+  research-consumer-integration:
+    if: github.event.pull_request.number == 300
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install existing data dependencies
+        run: python -m pip install numpy==1.26.4 pandas==2.2.2 requests==2.32.3
+      - name: Verify existing research recovery and central agreement
+        run: |
+          python -m unittest discover -s tests -p 'test_research_pdf_fresh_history.py' -v
+          python -m unittest discover -s tests -p 'test_msk_research_central_adapter.py' -v
+
+  chart-consumer-integration:
+    if: github.event.pull_request.number == 300
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install existing data dependencies
+        run: python -m pip install numpy==1.26.4 pandas==2.2.2 requests==2.32.3
+      - name: Verify Smart Chart central agreement
+        run: python -m unittest discover -s tests -p 'test_msk_chart_central_adapter.py' -v
+
+  remaining-consumer-integration:
+    if: github.event.pull_request.number == 300
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      MSK_RESEARCH_ONLY: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install existing data dependencies
+        run: python -m pip install numpy==1.26.4 pandas==2.2.2 requests==2.32.3 yfinance==0.2.61
+      - name: Test remaining public consumer gates
+        run: python -m unittest discover -s tests -p 'test_msk_remaining_central_adapters.py' -v
+
+  non-eq-recovery-evidence:
+    if: github.event.pull_request.number == 300
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      MSK_RESEARCH_ONLY: '1'
+      PYTHONPATH: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install numpy==1.26.4 pandas==2.2.2 requests==2.32.3 yfinance==0.2.61 curl_cffi==0.7.4
+      - run: python -m unittest discover -s tests -p 'test_msk_non_eq_alternate_history.py' -v
+      - run: python -m scripts.msk_central_non_eq_recovery

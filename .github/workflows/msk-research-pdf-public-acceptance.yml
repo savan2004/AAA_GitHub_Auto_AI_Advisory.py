@@ -4,12 +4,17 @@ on:
     branches: [main]
     paths:
       - 'report_generator.py'
+      - 'msk_central_pdf_evidence_v4.py'
+      - 'msk_central_daily_document_v4.py'
+      - 'tests/test_msk_central_pdf_evidence_v4.py'
+      - 'research_pdf_nse_reference.py'
       - 'research_pdf_fresh_history.py'
       - 'research_pdf_price_guard.py'
       - 'portfolio_doctor_bhavcopy.py'
       - 'smart_chart_eod_recovery.py'
       - 'research_filing_evidence.py'
       - 'tests/test_equity_report_client_quality.py'
+      - 'tests/test_research_pdf_fresh_history.py'
       - '.github/workflows/msk-research-pdf-public-acceptance.yml'
 permissions:
   contents: read
@@ -34,20 +39,30 @@ jobs:
       - name: Install existing research dependencies
         run: python -m pip install -r requirements.txt
       - name: Offline financial reconciliation regression
-        run: python -m unittest discover -s tests -p 'test_equity_report_client_quality.py' -v
+        run: |
+          python -m unittest discover -s tests -p 'test_equity_report_client_quality.py' -v
+          python -m unittest discover -s tests -p 'test_research_pdf_fresh_history.py' -v
+          python -m unittest discover -s tests -p 'test_msk_central_pdf_evidence_v4.py' -v
       - name: Generate and independently verify real public issuer PDFs
         run: |
           python - <<'PY'
           from datetime import datetime
           from pathlib import Path
           from market_breadth import expected_completed_session
-          from research_pdf_price_guard import public_pdf_reference, verify_public_pdf_price, PublicPDFEvidenceError
+          from research_pdf_price_guard import verify_public_pdf_price, PublicPDFEvidenceError
+          from msk_central_pdf_evidence_v4 import CentralPDFEvidence
+          from portfolio_doctor_live import IST,expected_doctor_session,doctor_trading_session
+          from tempfile import TemporaryDirectory
           from report_generator import generate_stock_report_pdf
           from pdf_release_gate import validate_research_pdf
 
           symbols = ["DCXINDIA", "APLAPOLLO", "SBIN", "DMART"]
           expected = expected_completed_session()
-          reference = public_pdf_reference(expected, symbols)
+          now=datetime.now(IST)
+          scratch=TemporaryDirectory()
+          central=CentralPDFEvidence(symbols,workdir=Path(scratch.name),as_of=now.date(),
+              completed_session=lambda day: doctor_trading_session(day) and day<=expected_doctor_session(now))
+          reference=central.reference(expected,symbols)
           print(f"PUBLIC_PDF_REFERENCE session={expected} coverage={len(reference)}/{len(symbols)}", flush=True)
           passed = 0
           output = Path("public-pdf-evidence")
@@ -60,7 +75,7 @@ jobs:
                   if sym not in reference:
                       raise PublicPDFEvidenceError("OFFICIAL_REFERENCE_MISSING")
                   stage = "generate"
-                  ok, result, _ = generate_stock_report_pdf(sym, evidence_out=evidence)
+                  ok, result, _ = generate_stock_report_pdf(sym, evidence_out=evidence, central_evidence=central, archive_cloud=False)
                   if not ok:
                       raise PublicPDFEvidenceError("GENERATOR_WITHHELD")
                   path = Path(result)
