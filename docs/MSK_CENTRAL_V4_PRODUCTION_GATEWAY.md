@@ -62,3 +62,20 @@ Archived sessions retain immutable provenance and conflict records. Readers
 withhold archived, conflicted or invalid rows. Scheduled writers only fetch
 when the session has no stored record. The production cold-store destination,
 maintenance schedule and writer-before-reader verification remain release gates.
+
+## Dec 4 archive release rehearsal
+
+The three actual scheduled producer entrypoints now require exact-session V4
+archive readiness before any scan, legacy snapshot reuse, calculation or
+publication when enabled. Buzz is the designated writer, nominal 17:00 IST;
+Sector 17:30 and Market Health 18:15 read only. Cron timing is not guaranteed;
+if the writer is delayed/missed, the readers fail closed. Default off remains.
+
+The cold directory implementation atomically writes an immutable copy, fsyncs,
+reopens and validates exact bytes/digest/metadata. Explicit maintenance can
+prune only after verified restore. Disposable PostgreSQL tests exercise the
+hot cap, missed writer, cold restoration and rehydration into a clean table.
+The real-source replay uses the official Dec 3 archive (no production writes).
+Actual production independent persistent cold destination, retention budget,
+maintenance execution, scheduler observation and delivery remain unverified.
+Do not set the enable flag until those and 500/700 admission are accepted.
