@@ -74,3 +74,17 @@ certified zero in each sample. A standalone Doctor subprocess consumed retained
 archives for 2 and 3 December, then produced a 15-page PDF whose ten synthetic
 holdings reconciled with the official closing prices. Six disposable
 PostgreSQL gateway tests passed. These runs used public test instruments only.
+
+## Archive maintenance
+
+The writer keeps up to eight hot archives. An explicit maintenance run can
+free a slot only after restoring the original from an independent cold copy.
+For existing databases, the authorized schema owner first runs
+`PostgresArchiveStore.enable_archival()`. The maintenance caller passes
+the restored `SourceArchive` to `prune_archived`; the method checks its
+session, digest, source URL and observation date against the original record.
+It protects the newest four usable archives, even across a missed run.
+Archived sessions retain their metadata and conflict state and are withheld
+by hot readers. A replay cannot refill the slot, and a different digest
+still records a conflict. Schedule or provision the cold-copy and restore
+process separately before public activation.

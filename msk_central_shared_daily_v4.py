@@ -19,6 +19,7 @@ from scripts.msk_central_500_evidence import ARCHIVES, archive_rows, CORE_SERIES
 
 MAX_ARCHIVE = 4_000_000
 MAX_SESSIONS = 8
+PROTECTED_RECENT_SESSIONS = 4
 TABLE = "public.msk_v4_public_daily_archive"
 LOCK = 40701052
 
@@ -59,7 +60,7 @@ class PostgresArchiveStore:
             db.execute(f"""CREATE TABLE IF NOT EXISTS {TABLE} (
                 session DATE PRIMARY KEY, observed_on DATE NOT NULL,
                 source_url TEXT NOT NULL, digest CHAR(64) NOT NULL,
-                raw BYTEA NOT NULL CHECK (octet_length(raw) BETWEEN 1 AND {MAX_ARCHIVE}),
+                raw BYTEA CHECK (octet_length(raw) BETWEEN 1 AND {MAX_ARCHIVE}),
                 conflict BOOLEAN NOT NULL DEFAULT FALSE,
                 CHECK (observed_on >= session))""")
 
@@ -81,7 +82,7 @@ class PostgresArchiveStore:
         with self.connect() as db:
             db.execute("SET LOCAL statement_timeout = '10000ms'")
             db.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK,))
-            row = db.execute(f"SELECT digest,conflict FROM {TABLE} WHERE session=%s FOR UPDATE",
+            row = db.execute(f"SELECT digest,conflict,raw IS NOT NULL FROM {TABLE} WHERE session=%s FOR UPDATE",
                              (source.session,)).fetchone()
             if row:
                 if row[1]:
@@ -89,12 +90,48 @@ class PostgresArchiveStore:
                 if str(row[0]).strip() != source.digest:
                     db.execute(f"UPDATE {TABLE} SET conflict=TRUE WHERE session=%s", (source.session,))
                     return "withheld_conflict"
-                return "reused"
-            if db.execute(f"SELECT count(*) FROM {TABLE}").fetchone()[0] >= MAX_SESSIONS:
+                return "reused" if row[2] else "withheld_archived"
+            if db.execute(f"SELECT count(*) FROM {TABLE} WHERE raw IS NOT NULL").fetchone()[0] >= MAX_SESSIONS:
                 return "withheld_capacity"
             db.execute(f"INSERT INTO {TABLE} (session,observed_on,source_url,digest,raw) VALUES (%s,%s,%s,%s,%s)",
                        (source.session,source.observed_on,source.url,source.digest,source.raw))
             return "stored"
+
+    def enable_archival(self):
+        """Explicit schema migration for an existing installation."""
+        with self.connect() as db:
+            db.execute("SET LOCAL statement_timeout = '10000ms'")
+            db.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK,))
+            db.execute(f"ALTER TABLE {TABLE} ALTER COLUMN raw DROP NOT NULL")
+
+    def prune_archived(self, restored):
+        """Release one hot slot after the operator restores a verified cold copy.
+
+        The durable digest, source, observation date and conflict marker remain.
+        Recent files are protected even when a scheduled writer misses a day.
+        """
+        if not isinstance(restored, SourceArchive):
+            raise ValueError("validated restored archive required")
+        with self.connect() as db:
+            db.execute("SET LOCAL statement_timeout = '10000ms'")
+            db.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK,))
+            row = db.execute(f"""SELECT observed_on,source_url,digest,raw IS NOT NULL,conflict
+                FROM {TABLE} WHERE session=%s FOR UPDATE""", (restored.session,)).fetchone()
+            if row is None:
+                return "withheld_missing"
+            if row[4]:
+                return "withheld_conflict"
+            if (row[0], row[1], str(row[2]).strip()) != (restored.observed_on, restored.url, restored.digest):
+                return "withheld_backup_mismatch"
+            if not row[3]:
+                return "already_archived"
+            newer = db.execute(f"""SELECT count(*) FROM {TABLE}
+                WHERE session>%s AND raw IS NOT NULL AND NOT conflict""",
+                (restored.session,)).fetchone()[0]
+            if newer < PROTECTED_RECENT_SESSIONS:
+                return "withheld_recent"
+            db.execute(f"UPDATE {TABLE} SET raw=NULL WHERE session=%s", (restored.session,))
+            return "archived"
 
 
 class _DocumentStore:
