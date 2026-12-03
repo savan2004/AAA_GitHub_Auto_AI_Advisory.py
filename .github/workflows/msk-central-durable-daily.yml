@@ -6,6 +6,8 @@ on:
       - 'msk_central_shared_daily_v4.py'
       - 'msk_central_archive_transport_v4.py'
       - 'msk_central_archive_backup_v4.py'
+      - 'msk_central_admission_v4.py'
+      - 'tests/test_msk_central_admission_v4.py'
       - 'tests/test_msk_central_archive_release_v4.py'
       - 'stocks_buzz_snapshot.py'
       - 'scripts/collect_market_breadth.py'
@@ -21,7 +23,7 @@ permissions:
 jobs:
   isolated-postgres:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     services:
       postgres:
         image: postgres:16
@@ -48,3 +50,4 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_msk_central_shared_daily_v4.py' -v
       - run: python -m unittest discover -s tests -p 'test_msk_central_archive_transport_v4.py' -v
       - run: python -m unittest discover -s tests -p 'test_msk_central_archive_release_v4.py' -v
+      - run: python -m unittest discover -s tests -p 'test_msk_central_admission_v4.py' -v

@@ -79,3 +79,19 @@ The real-source replay uses the official Dec 3 archive (no production writes).
 Actual production independent persistent cold destination, retention budget,
 maintenance execution, scheduler observation and delivery remain unverified.
 Do not set the enable flag until those and 500/700 admission are accepted.
+
+## Persistent public stock admission candidate
+
+A dedicated PostgreSQL admission table uses unique slot (1..700), symbol and
+ISIN constraints plus one transaction-scoped quota lock. It seeds the existing
+reviewed 500-core selection from official component rosters, explicitly records
+any transitional 501st member, and allows only individually requested verified
+public EQ identities from the official security master as extras. Restarts and
+concurrent callers share the same quota. No silent roster replacement or
+retirement; revisions require reviewed migration. The real-source roster replay
+and concurrent capacity tests use disposable PostgreSQL only.
+
+The new store is not connected to production collection or private portfolios.
+The 1000-stock legacy Buzz contract remains unchanged; migrate its output,
+snapshot namespace and coverage gates together after approval. #282 remains
+separate, scoped to verified SBIN and DLF history reuse. No production activation.
