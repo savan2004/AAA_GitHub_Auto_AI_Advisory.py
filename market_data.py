@@ -105,7 +105,33 @@ def _download_chunk(tickers: List[str], period: str, retries: int = 2, adjusted:
                     group_by="ticker", auto_adjust=adjusted,
                     progress=False, threads=(attempt == 0 and len(pending) > 1), timeout=timeout,
                 )
-            result.update(_split_multi(raw, pending))
+            split = _split_multi(raw, pending)
+            if not split:
+                # Safe diagnostics for provider responses that contain no usable
+                # ticker frames. Never log credentials, response bodies or prices.
+                try:
+                    columns = getattr(raw, "columns", None)
+                    if isinstance(columns, pd.MultiIndex):
+                        column_layout = [
+                            list(dict.fromkeys(map(str, columns.get_level_values(i))))[:12]
+                            for i in range(columns.nlevels)
+                        ]
+                    else:
+                        column_layout = list(map(str, columns[:24])) if columns is not None else None
+                    response_shape = getattr(raw, "shape", None)
+                    response_empty = getattr(raw, "empty", None)
+                    response_type = type(raw).__name__
+                except Exception:
+                    column_layout, response_shape, response_empty = None, None, None
+                    response_type = type(raw).__name__
+                logger.warning(
+                    "[market_data] Yahoo response yielded no ticker frames "
+                    "period=%s requested_count=%d response_type=%s "
+                    "response_shape=%s response_empty=%s column_layout=%s",
+                    period, len(pending), response_type, response_shape,
+                    response_empty, column_layout,
+                )
+            result.update(split)
             pending = [t for t in pending if t not in result]
             if not pending:
                 return result
