@@ -2,7 +2,7 @@ import unittest
 from datetime import timedelta
 from unittest.mock import Mock, patch
 from test_msk_final_cash_evidence import archive, DAY
-from msk_central_archive_transport_v4 import _database_identity, acquire, mode
+from msk_central_archive_transport_v4 import _database_identity, acquire, mode, cold_database_dsn
 from msk_central_shared_daily_v4 import SourceArchive
 from msk_final_cash_evidence import liquidity_universe, load_final_rows
 from test_msk_central_shared_daily_v4 import MemoryStore
@@ -69,3 +69,57 @@ class SharedTransportTests(unittest.TestCase):
             with self.assertRaises(ValueError):mode()
         with patch.dict("os.environ",{"MSK_V4_ARCHIVE_MODE":"writer","MSK_RESEARCH_ONLY":"1"},clear=True):
             self.assertEqual(mode(),"writer")
+
+
+class ColdPublicationTests(unittest.TestCase):
+    def test_cold_failed_write_or_readback_never_publishes_hot(self):
+        for failure in ("write","read"):
+            with self.subTest(failure=failure):
+                store=MemoryStore()
+                cold=Mock()
+                if failure=="write":
+                    cold.backup.side_effect=RuntimeError("cold unavailable")
+                else:
+                    cold.backup.side_effect=lambda item:item
+                    cold.restore.return_value=None
+                with self.assertRaises(RuntimeError):
+                    acquire(store,DAY,observed_on=DAY,completed=lambda d:d==DAY,
+                            role="writer",get=lambda *_:archive(),cold=cold)
+                self.assertEqual(store.lookup(DAY),("missing",None))
+                self.assertIsNone(acquire(store,DAY,observed_on=DAY,completed=lambda d:d==DAY,
+                    role="reader",get=lambda *_:self.fail("reader fetched")))
+
+    def test_verified_cold_readback_precedes_hot_write(self):
+        order=[]
+        store=MemoryStore()
+        original=store.retain
+        store.retain=lambda item:(order.append("hot"),original(item))[1]
+        cold=Mock()
+        backed={}
+        def backup(item):
+            order.append("backup")
+            backed[item.session]=item
+            return item
+        def restore(day):
+            order.append("restore")
+            return backed[day]
+        cold.backup.side_effect=backup
+        cold.restore.side_effect=restore
+        with patch("msk_central_archive_backup_v4.make_hot_room"):
+            self.assertIsNotNone(acquire(store,DAY,observed_on=DAY,completed=lambda d:d==DAY,
+                         role="writer",get=lambda *_:archive(),cold=cold))
+        self.assertEqual(order,["backup","restore","hot"])
+
+    def test_logical_destination_explicit_and_research_only(self):
+        hot="postgresql://owner:fixture@ep-demo.neon.tech/msk_index_research?sslmode=require"
+        self.assertEqual(cold_database_dsn(hot,logical_name="msk_v4_archive_cold"),
+                         hot.replace("/msk_index_research","/msk_v4_archive_cold"))
+        for name in ("","neondb","msk_index_research"):
+            with self.assertRaises(ValueError):
+                cold_database_dsn(hot,logical_name=name)
+        with self.assertRaises(ValueError):
+            cold_database_dsn(hot.replace("msk_index_research","portfolio"),logical_name="msk_v4_archive_cold")
+        with self.assertRaises(ValueError):
+            cold_database_dsn(hot,explicit=hot)
+        with self.assertRaises(ValueError):
+            cold_database_dsn(hot,explicit=hot.replace("msk_index_research","cold"),logical_name="msk_v4_archive_cold")

@@ -124,3 +124,26 @@ The new store is not connected to production collection or private portfolios.
 The 1000-stock legacy Buzz contract remains unchanged; migrate its output,
 snapshot namespace and coverage gates together after approval. #282 remains
 separate, scoped to verified SBIN and DLF history reuse. No production activation.
+
+## Production storage preparation — 4 December
+
+On the existing free-plan MSK Index Overnight Research project, created the
+empty hot archive table and a separate logical database `msk_v4_archive_cold`
+with the cold archive table, using the existing research database owner.
+No new project, compute, stock data, portfolio access or consumer activation.
+Both tables were read back via Neon. Logical database separation protects
+against hot-table loss only; it is not an independent project-loss backup.
+
+To use this destination without copying credentials, explicitly configure
+repository variable `MSK_V4_COLD_DATABASE_NAME=msk_v4_archive_cold` and use the
+existing protected research DSN. Alternatively configure a separately
+approved cold database secret; the two options are mutually exclusive.
+Keep both enable flags OFF until acceptance. The scheduled writer now commits
+and independently reads back the exact cold copy before retaining new hot
+bytes, and applies the cold policy to historical recovery too.
+
+Next release gate: authorized real completed-session write and restore on
+these actual databases, actual scheduled writer/readers, 500/700 runtime
+migration and delivery. The GitHub connector cannot configure repository
+secrets or variables. No flags changed. An independent longer-term backup
+is still required for project-level disaster recovery.

@@ -41,7 +41,7 @@ def acquire(store, session, *, observed_on, completed, role, get=fetch, cold=Non
         if not rows_from_archive(source.raw,session):
             return None
         if role == "writer" and cold is not None:
-            cold.backup(source)
+            _verified_cold_copy(cold, source)
         LOG.info("MSK_V4_ARCHIVE_REUSED session=%s sha=%s role=%s",session,source.digest[:12],role)
         return source
     if role!="writer" or state!="missing":
@@ -59,6 +59,9 @@ def acquire(store, session, *, observed_on, completed, role, get=fetch, cold=Non
         except Exception:
             continue
         if cold is not None:
+            # Do not publish a newly retained hot source before its cold
+            # transaction commits and an independent connection reads it back.
+            _verified_cold_copy(cold, source)
             from msk_central_archive_backup_v4 import make_hot_room
             make_hot_room(store, cold)
         state=store.retain(source)
@@ -68,11 +71,38 @@ def acquire(store, session, *, observed_on, completed, role, get=fetch, cold=Non
         saved=store.load(session)
         if saved is None or saved.digest!=source.digest:
             return None
-        if cold is not None:
-            cold.backup(saved)
+        if cold is not None and saved != source:
+            # A concurrent observation must never certify different provenance.
+            return None
         LOG.info("MSK_V4_ARCHIVE_READY session=%s sha=%s state=%s",session,saved.digest[:12],state)
         return saved
     return None
+
+
+def _verified_cold_copy(cold, source):
+    if cold.backup(source) != source or cold.restore(source.session) != source:
+        raise RuntimeError("V4 cold backup readback failed; hot publication withheld")
+
+
+def cold_database_dsn(hot_dsn, *, explicit="", logical_name=""):
+    """Prefer separately configured credentials; allow explicit same-project DB.
+
+    The logical option intentionally shares the Neon project and owner and is
+    NOT an independent project-loss backup. Never construct a DSN for another
+    application or arbitrary database. No credentials are logged.
+    """
+    hot_identity=_database_identity(hot_dsn)
+    if explicit and logical_name:
+        raise ValueError("Choose exactly one V4 cold destination")
+    if explicit:
+        target=explicit
+    elif logical_name=="msk_v4_archive_cold" and hot_identity[1]=="msk_index_research":
+        target=urlsplit(hot_dsn)._replace(path="/msk_v4_archive_cold").geturl()
+    else:
+        raise ValueError("Explicit V4 cold destination required")
+    if _database_identity(target)==hot_identity:
+        raise ValueError("Cold archive requires a separate durable database")
+    return target
 
 
 def scheduled_archive(session):
@@ -87,17 +117,17 @@ def scheduled_archive(session):
     if type(session) is not date or session>expected or not doctor_trading_session(session):
         return None
     dsn=os.getenv("MSK_INDEX_DATABASE_URL","")
-    hot_identity = _database_identity(dsn)
+    _database_identity(dsn)
     import psycopg
     store=PostgresArchiveStore(lambda:psycopg.connect(dsn,connect_timeout=5))
     cold = None
     if role=="writer":
         store.initialize()
-        if session == expected and os.getenv("MSK_V4_COLD_ENABLED") == "1":
+        if os.getenv("MSK_V4_COLD_ENABLED") == "1":
             from msk_central_archive_backup_v4 import PostgresColdArchive
-            cold_dsn = os.environ.get("MSK_V4_COLD_DATABASE_URL", "")
-            if _database_identity(cold_dsn) == hot_identity:
-                raise ValueError("cold archive requires a separate durable database")
+            cold_dsn = cold_database_dsn(dsn,
+                explicit=os.getenv("MSK_V4_COLD_DATABASE_URL",""),
+                logical_name=os.getenv("MSK_V4_COLD_DATABASE_NAME",""))
             cold = PostgresColdArchive(lambda:psycopg.connect(cold_dsn,connect_timeout=5))
             cold.initialize()
             store.enable_archival()
