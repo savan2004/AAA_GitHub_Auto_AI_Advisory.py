@@ -12,7 +12,7 @@ from market_data import bulk_history
 PUBLIC_DEMO_SYMBOL = "INFY"
 
 
-def verify_final_archive(frame, *, now, expected, alternate_fetch=None):
+def verify_final_archive(frame, *, now, expected, alternate_fetch=None, recovery_fetch=None):
     """Force only the legacy transport to be unavailable; fetch real NSE ZIPs.
 
     This public-symbol acceptance probe exercises the new parser and recovery
@@ -50,6 +50,10 @@ def verify_final_archive(frame, *, now, expected, alternate_fetch=None):
             from smart_chart_eod_recovery import final_archive_rows
             secondary = final_archive_rows(day, [PUBLIC_DEMO_SYMBOL + ".NS"])
             row = secondary.get(PUBLIC_DEMO_SYMBOL + ".NS")
+            if row is None and recovery_fetch is not None:
+                row = recovery_fetch(day, [PUBLIC_DEMO_SYMBOL]).get(PUBLIC_DEMO_SYMBOL)
+                if row is not None:
+                    print("MSK_DOCTOR_OFFICIAL_TRANSPORT_RECOVERED session={}".format(day))
             if row is None:
                 raise SystemExit("MSK_DOCTOR_FINAL_UDIFF_FAIL session={} archive_unverified".format(day))
             streamed.append(day.isoformat())
@@ -142,7 +146,9 @@ def main():
             last, len(frame) if frame is not None else 0))
         return frame
 
-    df = verify_final_archive(primary, now=now, expected=expected, alternate_fetch=alternate_fetch)
+    from portfolio_doctor_bhavcopy import recover_official_archive_transport
+    df = verify_final_archive(primary, now=now, expected=expected, alternate_fetch=alternate_fetch,
+                              recovery_fetch=recover_official_archive_transport)
     got = df.index[-1].date()
     print("MSK_DOCTOR_PUBLIC_EOD_PROBE expected={} got={} path={} complete={}".format(
         expected, got, df.attrs["doctor_eod_path"], got == expected))

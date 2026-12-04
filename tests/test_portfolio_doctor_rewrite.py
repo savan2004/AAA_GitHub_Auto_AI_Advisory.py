@@ -126,9 +126,7 @@ class RewritePDFTests(unittest.TestCase):
         pages = PdfReader(io.BytesIO(raw), strict=True).pages
         text = "\n".join(page.extract_text() or "" for page in pages)
         self.assertIn("999,999,999,130,000,000.00", text)
-        self.assertIn("Recent price trend: Below both short- and medium-term averages.", " ".join(text.split()))
-        self.assertIn("You invested", text)
-        self.assertIn("paper gain/loss", text)
+        self.assertIn("Trend: Below EMA20/50 | EMA20>EMA50", " ".join(text.split()))
         self.assertNotIn("Mixed / insufficient trend confirmation", text)
         overflow = []
         for page in pages:
@@ -161,6 +159,9 @@ class RewritePDFTests(unittest.TestCase):
         self.assertTrue(all("STOCK{:02d}".format(i) in page_text[1] for i in range(5)))
         self.assertTrue(all("STOCK{:02d}".format(i) in page_text[2] for i in range(5, 10)))
         self.assertIn("YOUR STOCKS, ONE BY ONE", page_text[1])
+        self.assertIn("Your stocks, one by one", page_text[1])
+        self.assertIn("EMA20 Rs", page_text[1])
+        self.assertIn("RSI (momentum)", page_text[1])
         overflow = []
         for page in pages:
             def visit(text, cm, tm, font, size):
@@ -171,6 +172,9 @@ class RewritePDFTests(unittest.TestCase):
                         overflow.append(label)
             page.extract_text(visitor_text=visit)
         self.assertEqual(overflow, [])
+        self.assertIn("YOUR MONEY AT A GLANCE", page_text[0])
+        self.assertIn("WHAT NEEDS YOUR ATTENTION", page_text[0])
+        self.assertIn("paper gain/loss", page_text[0])
 
 class NumberedIndianSymbolTests(unittest.TestCase):
     def test_both_requested_formats_have_identical_positions(self):

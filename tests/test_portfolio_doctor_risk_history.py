@@ -69,6 +69,29 @@ class HistoricalRiskAcceptance(unittest.TestCase):
             self.assertIn(phrase, text)
         self.assertIn("Page 5 of 5", text)
 
+    def test_contribution_and_matched_benchmark_diagnostics(self):
+        benchmark = frame(1.2)
+        risk = calculate_historical_risk(
+            self.holdings, self.frames, benchmark_frame=benchmark, now=NOW)
+        total = sum(self.frames[h["symbol"]]["Close"] * h["qty"]
+                    for h in self.holdings)
+        self.assertAlmostEqual(sum(risk["price_contribution_pp"].values()),
+                               100 * (total.iloc[-1] / total.iloc[0] - 1))
+        excess = 100 * (total.iloc[-1] / total.iloc[0] -
+                        benchmark["Close"].iloc[-1] / benchmark["Close"].iloc[0])
+        self.assertAlmostEqual(risk["benchmark_excess_return_pp"], excess, places=2)
+        returns = total.pct_change().dropna()
+        active = returns - benchmark["Close"].pct_change().dropna()
+        self.assertEqual(risk["benchmark_tracking_error_pct"],
+                         round(float(active.std() * math.sqrt(252) * 100), 2))
+        self.assertEqual(risk["downside_deviation_pct"],
+                         round(float((returns.clip(upper=0).pow(2).mean()) ** .5
+                                     * math.sqrt(252) * 100), 2))
+        self.assertIn("not total return", risk["benchmark_basis"])
+        missing = calculate_historical_risk(self.holdings, self.frames, now=NOW)
+        self.assertIsNone(missing["benchmark_excess_return_pp"])
+        self.assertIsNone(missing["benchmark_tracking_error_pct"])
+
     def test_one_missing_or_stale_holding_does_not_fake_whole_portfolio_risk(self):
         for altered in ({"SAMPLEA": self.frames["SAMPLEA"]},
                         {**self.frames, "SAMPLEB": frame(0.7, "2026-11-16")},

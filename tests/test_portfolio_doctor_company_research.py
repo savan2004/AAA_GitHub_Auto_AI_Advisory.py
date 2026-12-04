@@ -79,8 +79,20 @@ class CompanyResearchAcceptance(unittest.TestCase):
         with patch.object(doctor.subprocess, "run", return_value=mock_run), \
              patch.dict(doctor.os.environ,
                         {"MSK_PORTFOLIO_DOCTOR_ADVANCED_ENABLED": "0"}):
+            payload = "\n".join(
+                "{} {} {}".format(row["symbol"], row["qty"], row["buy"])
+                for row in self.rows
+            ).encode("utf-8")
             self.assertEqual(doctor.run_isolated_memory(
-                "typed.csv", b"SAMPLEA 2 100"), full_pdf)
+                "typed.csv", payload), full_pdf)
+            # The worker must not return another portfolio's report, even
+            # when its page count and company dossiers are otherwise valid.
+            for mismatched in (b"SAMPLEA 2 100",
+                               payload.replace(b"SAMPLEA 5 80", b"SAMPLEA 2 80"),
+                               payload.replace(b"SAMPLEA", b"BSE:SAMPLEA")):
+                with self.subTest(payload=mismatched):
+                    with self.assertRaises(doctor.PortfolioDoctorError):
+                        doctor.run_isolated_memory("typed.csv", mismatched)
 
     def test_incomplete_or_wrong_ticker_history_is_not_presented_as_verified(self):
         source = self.rows[0]
