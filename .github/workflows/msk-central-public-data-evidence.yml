@@ -7,6 +7,9 @@ on:
       - 'market_data.py'
       - 'central_incremental_probe.py'
       - 'msk_history_incremental_pilot.py'
+      - 'msk_public_incremental_history.py'
+      - 'test_msk_history_incremental_pilot.py'
+      - 'tests/test_public_incremental_history.py'
       - 'data_engine.py'
       - 'msk_history_quality.py'
       - 'portfolio_doctor_bhavcopy.py'
@@ -107,6 +110,10 @@ jobs:
           python-version: '3.11'
       - name: Install existing market data dependencies
         run: python -m pip install numpy==1.26.4 pandas==2.2.2 requests==2.32.3 yfinance==0.2.61 curl_cffi==0.7.4
+      - name: Incremental runtime regression
+        run: |
+          python -m unittest test_msk_history_incremental_pilot
+          python -m unittest discover -s tests -p test_public_incremental_history.py
       - name: Ten-equity incremental parity and official NSE evidence (read only)
         run: |
           python - <<'PY'
