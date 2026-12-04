@@ -35,3 +35,23 @@ jobs:
           path: doctor-pdf-qa/
           retention-days: 3
           if-no-files-found: error
+
+  ten-public-data:
+    if: github.event.pull_request.number == 286
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      MSK_RESEARCH_ONLY: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONPATH: .
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'pandas==2.2.2' 'numpy==1.26.4' 'requests==2.32.3' 'yfinance==0.2.61' 'curl_cffi==0.7.4' 'reportlab==4.2.5' 'pypdf>=5,<7' 'openpyxl==3.1.5'
+      - name: Verify real public prices, ten holdings, amounts, weights and PDF
+        run: python scripts/msk_doctor_public_memory_probe.py --ten-only

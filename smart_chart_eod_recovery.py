@@ -21,6 +21,7 @@ from msk_chart_release import REQUIRED, validated_daily_history
 UA = {"User-Agent": "Mozilla/5.0", "Accept": "*/*"}
 ARCHIVE = "https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{day}_F_0000.csv.zip"
 ARCHIVE_MIRROR = ARCHIVE.replace("nsearchives.nseindia.com", "nsearchives.nseindia.in")
+ARCHIVE_OFFICIAL_ALTERNATE = ARCHIVE.replace("nsearchives.nseindia.com", "archives.nseindia.com")
 FULL_CASH_REPORT = "https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{day}.csv"
 _UDIFF_FIELDS = ("TCKRSYMB", "SCTYSRS", "TRADDT", "OPNPRIC", "HGHPRIC",
                  "LWPRIC", "CLSPRIC", "TTLTRADGVOL", "PRVSCLSGPRIC")
@@ -94,18 +95,31 @@ def final_archive_rows(day, wanted, *, get=None):
     wanted = set(wanted)
     if not wanted or len(wanted) > 1000:
         return {}
+    # Use the same bounded official public transport already verified by
+    # the central collector. Injected test transports stay isolated.
+    default_transport=get is None
     get = get or requests.get
     sources = (
         (ARCHIVE.format(day=day.strftime("%Y%m%d")), "udiff", MAX_ZIP),
         (ARCHIVE_MIRROR.format(day=day.strftime("%Y%m%d")), "udiff-mirror", MAX_ZIP),
+        (ARCHIVE_OFFICIAL_ALTERNATE.format(day=day.strftime("%Y%m%d")), "udiff-official-alternate", MAX_ZIP),
         (FULL_CASH_REPORT.format(day=day.strftime("%d%m%Y")), "full-cash", MAX_CSV),
     )
     for url, label, limit in sources:
         try:
-            with get(url, headers=UA, stream=True, timeout=(4, 8),
-                     allow_redirects=False) as response:
-                print(f"NSE_FINAL_ARCHIVE session={day} source={label} status={response.status_code}", flush=True)
-                payload = _response_bytes(response, limit)
+            if default_transport:
+                from scripts.msk_central_500_evidence import fetch
+                try:
+                    payload=fetch(url,limit)
+                    print(f"NSE_FINAL_ARCHIVE session={day} source={label} status=200 transport=central_public",flush=True)
+                except Exception as exc:
+                    print(f"NSE_FINAL_ARCHIVE session={day} source={label} transport=central_public unavailable={type(exc).__name__}",flush=True)
+                    continue
+            else:
+                with get(url, headers=UA, stream=True, timeout=(4, 8),
+                         allow_redirects=False) as response:
+                    print(f"NSE_FINAL_ARCHIVE session={day} source={label} status={response.status_code}", flush=True)
+                    payload = _response_bytes(response, limit)
             if not payload:
                 continue
             if label == "full-cash":
@@ -357,10 +371,14 @@ def preliminary_rank(frame, session):
 
 
 def individual_chart_history(symbol, session, *, fetch, alternate=None, official=None,
-                             recovery=None):
+                             recovery=None, central_gate=None):
     """Fetch just this ticker, never return a preliminary or stale history."""
     if not re.fullmatch(r"[A-Z0-9&._-]{1,25}\.NS", symbol):
         return None
+    if central_gate is not None:
+        from msk_central_chart_adapter_v4 import SmartChartCentralGate
+        if not isinstance(central_gate, SmartChartCentralGate):
+            raise ValueError("explicit central chart gate required")
     if recovery is None:
         recovery = ArchiveRecovery([symbol], session)
     for label, provider in (("Yahoo individual", fetch), ("Yahoo chart hosts", alternate),
@@ -379,6 +397,8 @@ def individual_chart_history(symbol, session, *, fetch, alternate=None, official
                 if complete is not None:
                     source = label + " + NSE final archive"
             if complete is not None:
+                if central_gate is not None and not central_gate.matches(symbol,complete,session=session):
+                    continue
                 complete.attrs["history_source"] = source
                 return complete
         except Exception as exc:

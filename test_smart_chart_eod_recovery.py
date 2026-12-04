@@ -218,9 +218,34 @@ class RecoveryTests(unittest.TestCase):
         result = final_archive_rows(DAY, [SYMBOL], get=fetch)
         self.assertEqual(result[SYMBOL]["Close"], 102.)
         self.assertEqual(result[SYMBOL]["PreviousClose"], 101.)
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 4)
         self.assertIn("nsearchives.nseindia.in", calls[1])
+        self.assertTrue(calls[2].startswith("https://archives.nseindia.com/"))
         self.assertIsNone(final_archive_rows(PREVIOUS, [SYMBOL], get=fetch).get(SYMBOL))
+
+    def test_third_official_mirror_after_403_and_no_stale_acceptance(self):
+        def payload(day):
+            header="TckrSymb,SctySrs,TradDt,OpnPric,HghPric,LwPric,ClsPric,PrvsClsgPric,TtlTradgVol\n"
+            rows=[f"SBIN,EQ,{day},100,103,99,102,101,1000\n"]
+            rows += [f"LONGDUMMYNAME{i:06d},EQ,{day},100,103,99,102,101,1000\n" for i in range(1500)]
+            z=io.BytesIO()
+            with zipfile.ZipFile(z,"w",zipfile.ZIP_DEFLATED) as a:
+                a.writestr(f"BhavCopy_NSE_CM_0_0_0_{day:%Y%m%d}_F_0000.csv",header+"".join(rows))
+            return z.getvalue()
+        for session,expected_count,valid in ((DAY,3,True),(PREVIOUS,4,False),(None,4,False)):
+            calls=[]
+            def get(url,**kwargs):
+                calls.append(url)
+                self.assertFalse(kwargs["allow_redirects"])
+                if session is not None and url.startswith("https://archives.nseindia.com/"):
+                    return Response(payload(session))
+                return Response(b"",403)
+            rows=final_archive_rows(DAY,[SYMBOL],get=get)
+            self.assertEqual(len(calls),expected_count)
+            if valid:
+                self.assertEqual(rows[SYMBOL]["Close"],102.)
+            else:
+                self.assertEqual(rows,{})
 
     def test_yahoo_second_host_requires_current_correct_symbol(self):
         dates = pd.bdate_range(end=DAY,periods=80,tz="Asia/Kolkata")

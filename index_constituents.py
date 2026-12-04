@@ -81,10 +81,28 @@ def parse_constituents(content, profile, *, exact_count=None):
 
 
 def _official_csv(url, profile, *, exact_count=None):
-    res = requests.get(url, timeout=(5, 12), headers={
-        "User-Agent": "Mozilla/5.0", "Accept": "text/csv,*/*"})
-    res.raise_for_status()
-    return parse_constituents(res.content,profile,exact_count=exact_count)
+    try:
+        res = requests.get(url, timeout=(5, 12), headers={
+            "User-Agent": "Mozilla/5.0", "Accept": "text/csv,*/*"})
+        res.raise_for_status()
+        return parse_constituents(res.content,profile,exact_count=exact_count)
+    except requests.RequestException:
+        # Central V4's bounded official transport proved usable when the
+        # ordinary HTTP client was blocked. Never recover a malformed CSV.
+        permitted = {host+INDEXES[profile]["filename"] for host in (*_HOSTS,_OFFICIAL_MIRROR)}
+        if profile=="conservative":
+            permitted.update(host+name for host in (*_HOSTS,_OFFICIAL_MIRROR) for name in _COMPONENTS)
+        if url not in permitted:
+            raise
+        from scripts.msk_central_500_evidence import fetch
+        from scripts.msk_central_250_pilot import component
+        raw=fetch(url,2_000_000)
+        if exact_count is not None:
+            identities=component(raw,exact_count)
+        symbols,industries=parse_constituents(raw,profile,exact_count=exact_count)
+        if exact_count is not None and set(symbols)!=set(identities):
+            raise ValueError("official membership identity mismatch")
+        return symbols,industries
 
 
 def _component_membership():
@@ -199,7 +217,7 @@ def get_index_universe(profile):
                 _CACHE[profile] = {"ts": time.time(), "value": value}
             LOG.info("MSK index membership %s: %d validated constituents", profile, len(symbols))
             return dict(value, cached=False)
-        except (requests.RequestException, ValueError, UnicodeError, csv.Error) as exc:
+        except (requests.RequestException, ValueError, UnicodeError, csv.Error, OSError) as exc:
             LOG.warning("MSK index membership %s provider unavailable (%s)",
                         profile, type(exc).__name__)
     if profile=="conservative":

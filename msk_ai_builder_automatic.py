@@ -88,7 +88,7 @@ def _candidate(row, session):
     )
 
 
-def approved_plan(profile, raw, *, latest_session):
+def approved_plan(profile, raw, *, latest_session, central_gate=None):
     """Validate immutable, dated evidence labels BEFORE allocating any capital.
 
     APPROVED is a downstream operator/publication decision; this function cannot
@@ -118,6 +118,11 @@ def approved_plan(profile, raw, *, latest_session):
             raise ValueError("no approved eligible companies")
         require_reviewed_research(raw, latest_session=latest_session, companies=rows)
         candidates = [_candidate(row, session) for row in rows]
+        if central_gate is not None:
+            from msk_central_builder_adapter_v4 import BuilderCentralGate
+            if not isinstance(central_gate, BuilderCentralGate):
+                raise ValueError("explicit central Builder gate required")
+            central_gate.require_match(candidates, session=session)
         plan = allocate_portfolio(profile, candidates, expected_session=session)
         # The approved low-risk six-month policy deliberately carries 100%
         # modeled cash. Produce a clearly labelled cash-only research PDF
@@ -139,7 +144,7 @@ def _completed_session():
         raise ResearchUnavailable("MARKET_CALENDAR_UNAVAILABLE") from None
 
 
-def automatic_available(environ=None):
+def automatic_available(environ=None, *, central_gate=None):
     """Do not invite customer inputs before an approved real-data batch exists."""
     env = os.environ if environ is None else environ
     if not automatic_enabled(env):
@@ -148,14 +153,14 @@ def automatic_available(environ=None):
         approved_plan(
             ResearchProfile(1_000_000, "medium", 36),
             env.get("MSK_BUILDER_V2_APPROVED_RESEARCH"),
-            latest_session=_completed_session(),
+            latest_session=_completed_session(), central_gate=central_gate,
         )
         return True
     except ResearchUnavailable:
         return False
 
 
-def build_automatic_pdf(capital, risk, months, *, environ=None, latest_session=None):
+def build_automatic_pdf(capital, risk, months, *, environ=None, latest_session=None, central_gate=None):
     """Return a validated 3-page+ PDF; no fake, guessed or customer-picked stocks."""
     env = os.environ if environ is None else environ
     if not automatic_enabled(env):
@@ -166,7 +171,7 @@ def build_automatic_pdf(capital, risk, months, *, environ=None, latest_session=N
         raise ResearchUnavailable("INVALID_PROFILE") from None
     plan, artifact = approved_plan(
         profile, env.get("MSK_BUILDER_V2_APPROVED_RESEARCH"),
-        latest_session=latest_session or _completed_session(),
+        latest_session=latest_session or _completed_session(), central_gate=central_gate,
     )
     from msk_ai_builder_infographic import allocation_pdf
     try:

@@ -45,7 +45,7 @@ def choose_auto_chart(universe, *, download, scorer, session_key,
                       recover_history=None, alternate_history=None,
                       individual_history=None, shortlist_rank=None,
                       shortlist_recovery=None, recover_partial=False,
-                      batch_size=40, parallel_downloads=True, seek_trade_plan=False):
+                      batch_size=40, parallel_downloads=True, seek_trade_plan=False, central_gate=None):
     """Return (winning real candidate, sampled, verified, total universe).
 
     The batch is attempted once per bounded group. When no candidate exists,
@@ -134,6 +134,12 @@ def choose_auto_chart(universe, *, download, scorer, session_key,
         if complete is None:
             diagnostics["rejected"] += 1
             return
+        if central_gate is not None:
+            from msk_central_scan_adapter_v4 import ScanCentralGate
+            if (not isinstance(central_gate,ScanCentralGate) or not symbol.endswith('.NS')
+                    or not central_gate.matches('scanner',symbol[:-3],complete,session=session_key)):
+                diagnostics['rejected'] += 1
+                return
         verified_symbols.add(symbol)
         try:
             candidate = scorer(symbol, names[symbol], df=complete.copy())

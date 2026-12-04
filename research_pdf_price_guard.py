@@ -60,11 +60,11 @@ class PublicPDFEvidenceError(ValueError):
     """Fixed, non-sensitive acceptance error codes."""
 
 
-def public_pdf_reference(session, symbols, *, fetch=None, archive=None):
-    """One primary official request and one final-archive fallback for missing rows.
+def public_pdf_reference(session, symbols, *, fetch=None, archive=None, historical=None):
+    """Batched official archives first; bounded exact-date NSE history for remaining gaps.
 
     Never replace an observed primary row or use a different exchange/date.
-    No persistent cache or customer data. Both sources are official NSE files.
+    No persistent cache or customer data. No Yahoo fallback for official evidence.
     """
     import re
     from datetime import date
@@ -73,6 +73,11 @@ def public_pdf_reference(session, symbols, *, fetch=None, archive=None):
             or not all(isinstance(s, str) and re.fullmatch(r"[A-Z0-9&-]{2,25}", s)
                        for s in wanted)):
         raise PublicPDFEvidenceError("INVALID_PUBLIC_SAMPLE")
+    # Injected providers stay offline unless a historical adapter is explicitly supplied.
+    default_sources = fetch is None and archive is None
+    if historical is None and default_sources:
+        from research_pdf_nse_reference import historical_reference_rows
+        historical = historical_reference_rows
     if fetch is None:
         from portfolio_doctor_bhavcopy import fetch_nse_bhavcopy_rows
         fetch = fetch_nse_bhavcopy_rows
@@ -85,6 +90,10 @@ def public_pdf_reference(session, symbols, *, fetch=None, archive=None):
     if missing:
         secondary = archive(session, [s + ".NS" for s in missing]) or {}
         result.update({s: secondary[s + ".NS"] for s in missing if s + ".NS" in secondary})
+    missing = [s for s in wanted if s not in result]
+    if missing and historical is not None:
+        recovered = historical(session, missing[:4]) or {}
+        result.update({s: recovered[s] for s in missing[:4] if s in recovered})
     return result
 
 

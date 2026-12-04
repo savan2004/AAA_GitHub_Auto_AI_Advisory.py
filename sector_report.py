@@ -887,7 +887,38 @@ def collect(progress_cb=None) -> Dict[str, pd.DataFrame]:
     syms = [t for _, t, _, _ in INDICES]
     for lst in SECTOR_STOCKS.values():
         syms += [s.upper() for s in lst]
-    return bulk_history(syms, "1y", chunk_size=100, progress_cb=progress_cb, cache_ttl=CACHE_TTL)
+    hist = bulk_history(syms, "1y", chunk_size=100, progress_cb=progress_cb, cache_ttl=CACHE_TTL)
+    # Heavy recovery is restricted to the scheduled public research worker.
+    # Never add a new long-running provider path to the Telegram request.
+    if os.getenv("MSK_RESEARCH_ONLY") != "1":
+        return hist
+    from stocks_buzz_benchmark import recover_index, load_index_archive
+    from smart_chart_eod_recovery import ArchiveRecovery
+    session = _last_completed_session()
+    clean = _completed_bars(hist)
+    missing = [(name,ticker) for name,ticker,_,_ in INDICES
+               if ticker not in clean or len(clean[ticker])<70
+               or pd.Timestamp(clean[ticker].index[-1]).date()!=session]
+    if missing:
+        archive_text = load_index_archive(session)
+        if archive_text:
+            for name,ticker in missing:
+                rows = recover_index(name.upper(),session,archive_text=archive_text)
+                if rows:
+                    hist[ticker] = pd.DataFrame(rows,columns=["Date","Open","High","Low","Close"]).set_index("Date")
+                    logger.info("MSK_SECTOR_INDEX_RECOVERED ticker=%s session=%s",ticker,session)
+    stale = [s for s in dict.fromkeys(syms) if not s.startswith("^")
+             and s in clean and pd.Timestamp(clean[s].index[-1]).date()!=session]
+    if stale:
+        recovery = ArchiveRecovery((s+".NS" for s in stale),session)
+        for symbol in stale:
+            try:
+                repaired = recovery(symbol+".NS",clean[symbol])
+                if repaired is not None:
+                    hist[symbol] = repaired
+            except Exception as exc:
+                logger.warning("MSK_SECTOR_EOD_RECOVERY_FAILED type=%s",type(exc).__name__)
+    return hist
 
 
 def assemble(hist: Dict[str, pd.DataFrame]) -> dict:
