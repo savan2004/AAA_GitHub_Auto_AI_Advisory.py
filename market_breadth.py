@@ -193,9 +193,11 @@ def load_universe():
         r = requests.get(INDEX_LIST, timeout=15, headers={'User-Agent': 'Mozilla/5.0'})
         r.raise_for_status()
         rows = list(csv.DictReader(io.StringIO(r.text)))
-        mapping = {x.get('Symbol', '').strip(): x.get('Industry', '').strip() for x in rows}
-        mapping = {s: sec for s, sec in mapping.items() if s and all(c.isalnum() or c in '&-' for c in s)}
-        if 450 <= len(mapping) <= 550:
+        from scripts.msk_central_500_evidence import _roster_details
+        identities, _, _ = _roster_details(r.text.encode("utf-8"))
+        mapping = {x.get('Symbol', '').strip().upper(): x.get('Industry', '').strip()
+                   for x in rows if x.get('Symbol', '').strip().upper() in identities}
+        if set(mapping) == set(identities):
             return list(mapping), mapping, 'Nifty 500 constituent CSV (current membership)', False
     except (requests.RequestException, ValueError):
         pass
@@ -325,7 +327,12 @@ def _recover_breadth_benchmark(benchmark, expected, now):
                 if day in sessions[:2]:
                     return None
                 continue
-            out.loc[stamp, "Close"] = archive_close(raw, day)
+            close = archive_close(raw, day)
+            if close is None or not 0 < close < float("inf"):
+                if day in sessions[:2]:
+                    return None
+                continue
+            out.loc[stamp, "Close"] = close
     return out.sort_index()
 
 

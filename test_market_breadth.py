@@ -13,7 +13,12 @@ import pandas as pd
 from market_breadth import calculate_breadth, completed_prices, format_breadth, IST
 
 def frame(n=300, up=True):
-    idx = pd.bdate_range(end='2026-10-23',periods=n)
+    # Use the reviewed NSE calendar for the 2026 portion of this synthetic
+    # history. In particular, 20 October is not an ordinary trading day.
+    from portfolio_doctor_live import doctor_trading_session
+    candidates = pd.bdate_range(end='2026-10-23',periods=n+25)
+    idx = pd.DatetimeIndex([d for d in candidates
+                            if d.year != 2026 or doctor_trading_session(d.date())][-n:])
     close = np.linspace(100,200,n) if up else np.linspace(200,100,n)
     return pd.DataFrame(dict(Open=close,High=close+1,Low=close-1,Close=close,Volume=1000),index=idx)
 
@@ -278,6 +283,13 @@ class BreadthTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'no stale breadth report'):
                     breadth._collect_breadth()
         breadth._cache = None
+
+    def test_five_session_trend_withheld_if_benchmark_skips_session(self):
+        f=frame()
+        benchmark=f.drop(f.index[-3])
+        r=calculate_breadth({"A":f},["A"],benchmark,now=NOW)
+        self.assertEqual(r["trend_count"],0)
+        self.assertIsNone(r["trend_delta"])
 
     def test_five_session_fixed_cohort_and_html(self):
         f=frame();hole=f.copy();hole.iloc[-4,hole.columns.get_loc('Close')]=np.nan

@@ -40,8 +40,17 @@ def main():
             if url not in captured: continue
             raw=captured[url]
             rows=list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig"))))
-            candidate={r["Symbol"].strip():(r["ISIN Code"].strip(),r["Series"].strip())
-                       for r in rows if r.get("Symbol")}
+            candidate={}
+            for r in rows:
+                sym=r.get("Symbol","").strip().upper()
+                isin=(r.get("ISIN Code") or r.get("ISIN") or "").strip().upper()
+                series=(r.get("Series") or "EQ").strip().upper()
+                if (sym,isin,r.get("Company Name","").strip(),series)==(
+                        "DUMMYHEG","DUM545A01024","Dummy HEG Ltd.","EQ"):
+                    continue
+                if not sym or sym in candidate:
+                    raise AssertionError("Invalid independent roster identity")
+                candidate[sym]=(isin,series)
             if set(candidate)==set(symbols):
                 roster=candidate
                 break
