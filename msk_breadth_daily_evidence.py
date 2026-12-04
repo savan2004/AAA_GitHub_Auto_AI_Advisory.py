@@ -61,6 +61,8 @@ def _changes(raw, accepted, series):
                     continue
                 try:
                     prior = Decimal(row["PRVSCLSGPRIC"])
+                    # Equal previous and current close is genuine unchanged.
+                    # A no-trade member must remain explicitly missing.
                     if prior.is_finite() and prior > 0 and Decimal(row["TTLTRADGVOL"]) > 0:
                         changes[symbol] = float((Decimal(row["CLSPRIC"]) / prior - 1) * 100)
                 except InvalidOperation:

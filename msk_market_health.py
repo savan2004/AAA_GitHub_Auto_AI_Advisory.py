@@ -407,7 +407,9 @@ def format_market_health(breadth, factors, *, now=None):
     falling_share = fallen / valid * 100
     # Breadth is the only source of global posture when derivatives are absent.
     technical_day = _nse_day(breadth.get("technical_session", breadth.get("session")))
-    current_technical = technical_day == day and ma20 is not None
+    ma20_count = _number((breadth.get("ma20") or {}).get("count"))
+    current_technical = (technical_day == day and ma20 is not None
+                         and ma20_count is not None and .8*valid <= ma20_count <= valid)
     posture = ("🟡 DAILY BREADTH ONLY" if not current_technical else
                "🟠 CAUTIOUS" if falling_share >= 60 and ma20 >= 50 else
                "🔴 DEFENSIVE" if falling_share >= 60 and ma20 < 50 else
@@ -418,7 +420,7 @@ def format_market_health(breadth, factors, *, now=None):
         f"📅 {day.strftime('%d %b %Y')} closing session",
         f"📌 <b>Verdict: {posture}</b>",
         ("Verdict based on Nifty 500 participation and its 20-day trend." if current_technical else
-         "Current adjusted-history trend unavailable."),
+         "Current adjusted-history trend unavailable or insufficiently covered."),
         "",
         "💰 <b>INSTITUTIONAL CASH FLOW (₹ crore)</b>",
     ]

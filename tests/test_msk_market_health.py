@@ -208,3 +208,13 @@ class MarketHealthFactorsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MarketHealthTechnicalCoverage(unittest.TestCase):
+    def test_small_or_stale_technical_sample_never_drives_verdict(self):
+        for metric in ({"pct":90,"count":1},{"pct":90,"count":600}):
+            message=h.format_market_health(dict(BREADTH,ma20=metric),{"session":str(SESSION)})
+            self.assertIn("DAILY BREADTH ONLY",message)
+        message=h.format_market_health(dict(BREADTH,technical_session="2026-01-01"),
+                                       {"session":str(SESSION)})
+        self.assertIn("DAILY BREADTH ONLY",message)
