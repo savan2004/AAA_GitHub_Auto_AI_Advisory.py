@@ -14,6 +14,7 @@ import requests
 IST = timezone(timedelta(hours=5, minutes=30))
 LOG = logging.getLogger("msk_market_breadth")
 INDEX_LIST = 'https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv'
+OFFICIAL_DAILY = "Official NSE final close / exchange previous close"
 _lock = threading.Lock()
 _cache = None
 _cache_at = 0.0
@@ -32,7 +33,8 @@ def expected_completed_session(now=None):
     day = stamp.date()
     if stamp.time() < daytime(16):
         day -= timedelta(days=1)
-    while day.weekday() >= 5:
+    from portfolio_doctor_live import doctor_trading_session
+    while not doctor_trading_session(day):
         day -= timedelta(days=1)
     return day
 
@@ -50,6 +52,10 @@ def completed_prices(frame, now=None):
     if idx.tz is not None:
         idx = idx.tz_convert(IST).tz_localize(None)
     out.index = idx.normalize()
+    if "Close" in out and out.index.has_duplicates:
+        duplicates = out.loc[out.index.duplicated(keep=False), "Close"]
+        conflicting = duplicates.groupby(level=0).nunique(dropna=False)
+        out = out.loc[~out.index.isin(conflicting[conflicting > 1].index)]
     out = out.loc[~out.index.duplicated(keep='last')].sort_index()
     limit = now.date() if now.time() >= daytime(16) else now.date() - timedelta(days=1)
     return out.loc[out.index.date <= limit]
@@ -60,6 +66,7 @@ def _daily(hist, symbols, session, previous, sectors, official_changes=None):
     for sym in symbols:
         df = hist.get(sym)
         c = pd.to_numeric(df.loc[:session, 'Close'], errors='coerce') if df is not None and 'Close' in df else pd.Series(dtype=float)
+        c = c.where((c > 0) & (c < float("inf")))
         valid_history = (session in c.index and previous in c.index and
                          pd.notna(c.loc[session]) and pd.notna(c.loc[previous]) and
                          0 < float(c.loc[session]) < float("inf") and 0 < float(c.loc[previous]) < float("inf"))
@@ -112,16 +119,30 @@ def calculate_breadth(hist, symbols, benchmark, sectors=None, now=None, official
     hist = {s: completed_prices(f, now).reindex(bench.index) for s, f in hist.items() if f is not None}
     sessions = bench.index[-6:]
     latest, rows = _daily(hist, symbols, sessions[-1], sessions[-2], sectors or {}, official_changes)
+    latest["technical_session"] = latest["session"]
+    if official_changes is not None and len(sessions) >= 3 and not latest["ma20"]["count"]:
+        from portfolio_doctor_live import previous_doctor_session
+        if sessions[-2].date() == previous_doctor_session(sessions[-1].date()):
+            prior, _ = _daily(hist, [r["symbol"] for r in rows], sessions[-2], sessions[-3], {})
+            if prior["ma20"]["count"]:
+                for metric in ("ma20", "ma50", "ma200", "highs", "lows", "high_low_count"):
+                    latest[metric] = prior[metric]
+                latest["technical_session"] = prior["session"]
     latest.update(requested=len(symbols), coverage=round(latest['valid']/len(symbols)*100, 1) if symbols else 0,
+                  missing_symbols=sorted(set(symbols) - {row["symbol"] for row in rows}),
                   benchmark_change=None, trend_delta=None, trend_count=0)
     bc = pd.to_numeric(bench['Close'], errors='coerce')
-    if pd.notna(bc.iloc[-1]) and pd.notna(bc.iloc[-2]) and bc.iloc[-2] > 0:
+    if all(0 < value < float("inf") for value in bc.iloc[-2:]):
         latest['benchmark_change'] = round((bc.iloc[-1]/bc.iloc[-2]-1)*100, 2)
     # Fixed cohort avoids comparing percentages with changing stock coverage.
-    if len(sessions) == 6:
+    from portfolio_doctor_live import previous_doctor_session
+    if len(sessions) == 6 and all(
+            sessions[i-1].date() == previous_doctor_session(sessions[i].date())
+            for i in range(1,6)):
         cohort = [s for s in symbols if s in hist and 'Close' in hist[s] and
                   hist[s]['Close'].reindex(sessions).notna().all() and
-                  (hist[s]['Close'].reindex(sessions) > 0).all()]
+                  pd.to_numeric(hist[s]['Close'].reindex(sessions), errors="coerce")
+                    .between(0, float("inf"), inclusive="neither").all()]
         series = [_daily(hist, cohort, sessions[i], sessions[i-1], {})[0] for i in range(1, 6)]
         if cohort:
             vals = [x['advances']/x['valid']*100 for x in series]
@@ -130,7 +151,7 @@ def calculate_breadth(hist, symbols, benchmark, sectors=None, now=None, official
     # Previous code allowed up to seven calendar days and could present a
     # Friday close as Monday's current market. Exchange holidays fail closed.
     stale = sessions[-1].date() != expected_day
-    latest['daily_price_basis'] = 'Official NSE final close / exchange previous close' if official_changes is not None else 'Adjusted provider closes'
+    latest['daily_price_basis'] = OFFICIAL_DAILY if official_changes is not None else 'Adjusted provider closes'
     latest['stale'] = stale
     latest['expected_session'] = str(expected_day)
     latest['trend_context'] = None
@@ -138,10 +159,12 @@ def calculate_breadth(hist, symbols, benchmark, sectors=None, now=None, official
     if not stale and latest['coverage'] >= 80 and latest['valid']:
         ap = latest['advances']/latest['valid']*100
         idx = latest['benchmark_change']
-        ma20 = latest['ma20']['pct']
-        ma50 = latest['ma50']['pct']
+        same_basis_day = latest["technical_session"] == latest["session"]
+        ma20 = latest['ma20']['pct'] if same_basis_day and latest['ma20']['count'] >= .8*latest['valid'] else None
+        ma50 = latest['ma50']['pct'] if same_basis_day and latest['ma50']['count'] >= .8*latest['valid'] else None
         weak_sma = ma20 is not None and ma50 is not None and ma20 < 40 and ma50 < 40
-        weak_highs = latest['high_low_count'] >= max(20, latest['valid'] * 0.8) and latest['lows'] > latest['highs'] * 2
+        weak_highs = (same_basis_day and latest['high_low_count'] >= max(20, latest['valid'] * 0.8)
+                      and latest['lows'] > latest['highs'] * 2)
         if idx is not None and idx > 0 and ap < 40:
             latest['interpretation'] = 'Index rising, but most covered stocks are not participating'
         elif ap >= 60:
@@ -170,9 +193,11 @@ def load_universe():
         r = requests.get(INDEX_LIST, timeout=15, headers={'User-Agent': 'Mozilla/5.0'})
         r.raise_for_status()
         rows = list(csv.DictReader(io.StringIO(r.text)))
-        mapping = {x.get('Symbol', '').strip(): x.get('Industry', '').strip() for x in rows}
-        mapping = {s: sec for s, sec in mapping.items() if s and all(c.isalnum() or c in '&-' for c in s)}
-        if 450 <= len(mapping) <= 550:
+        from scripts.msk_central_500_evidence import _roster_details
+        identities, _, _ = _roster_details(r.text.encode("utf-8"))
+        mapping = {x.get('Symbol', '').strip().upper(): x.get('Industry', '').strip()
+                   for x in rows if x.get('Symbol', '').strip().upper() in identities}
+        if set(mapping) == set(identities):
             return list(mapping), mapping, 'Nifty 500 constituent CSV (current membership)', False
     except (requests.RequestException, ValueError):
         pass
@@ -200,8 +225,14 @@ def _valid_daily_snapshot(report, expected):
                 and coverage >= 80
                 and abs(coverage - round(100 * valid / requested, 1)) < 0.11):
             return False
-        return (sum(int(report[k]) for k in ("advances", "declines", "unchanged"))
-                == valid and isinstance(report["sectors"], dict)
+        counts = [report[k] for k in ("advances", "declines", "unchanged")]
+        missing = report.get("missing_symbols")
+        if missing is not None and (
+                not isinstance(missing, list) or not all(isinstance(s, str) and s for s in missing)
+                or len(set(missing)) != len(missing) or len(missing) != requested-valid):
+            return False
+        return (all(type(n) is int and n >= 0 for n in counts) and sum(counts) == valid
+                and isinstance(report["sectors"], dict)
                 and all(isinstance(report[k], dict) for k in ("ma20", "ma50", "ma200")))
     except (TypeError, ValueError, ZeroDivisionError, OverflowError):
         return False
@@ -258,18 +289,54 @@ def persist_daily_snapshot(report):
             "body JSONB NOT NULL, "
             "stored_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"
         )
-        conn.execute(
-            "INSERT INTO public.msk_breadth_snapshots_v1 "
+        write = conn.execute(
+            "INSERT INTO public.msk_breadth_snapshots_v1 AS stored "
             "(session_date,coverage,body) VALUES (%s,%s,%s) "
             "ON CONFLICT (session_date) DO UPDATE SET "
-            "coverage=EXCLUDED.coverage,body=EXCLUDED.body,stored_at=NOW()",
-            (expected, report["coverage"], Jsonb(report))
+            "coverage=EXCLUDED.coverage,body=EXCLUDED.body,stored_at=NOW() "
+            "WHERE CASE WHEN COALESCE(stored.body->>'daily_price_basis' = %s, false) "
+            "THEN COALESCE(EXCLUDED.body->>'daily_price_basis' = %s, false) "
+            "AND EXCLUDED.coverage >= stored.coverage "
+            "ELSE COALESCE(EXCLUDED.body->>'daily_price_basis' = %s, false) "
+            "OR EXCLUDED.coverage >= stored.coverage END",
+            (expected, report["coverage"], Jsonb(report), OFFICIAL_DAILY, OFFICIAL_DAILY, OFFICIAL_DAILY)
         )
-    LOG.info("MSK_BREADTH_DB_SAVED session=%s coverage=%s valid=%s",
-             expected, report["coverage"], report["valid"])
+    LOG.info("MSK_BREADTH_DB_WRITE session=%s saved=%s coverage=%s valid=%s",
+             expected, bool(write.rowcount), report["coverage"], report["valid"])
 
 
-def _collect_breadth():
+def _recover_breadth_benchmark(benchmark, expected, now):
+    """Use exact official index closes to bridge a bounded benchmark gap."""
+    from portfolio_doctor_live import previous_doctor_session
+    from stocks_buzz_benchmark import archive_close, load_index_archive
+    out = completed_prices(benchmark, now)
+    if "Close" not in out:
+        out = pd.DataFrame(columns=["Close"], index=pd.DatetimeIndex([]))
+    else:
+        out = out[["Close"]].copy()
+    sessions = [expected]
+    for _ in range(5):
+        sessions.append(previous_doctor_session(sessions[-1]))
+    # The latest and previous closing levels must both come from the official
+    # source. Only missing older dates require additional archive reads.
+    for day in sessions:
+        stamp = pd.Timestamp(day)
+        if day in sessions[:2] or stamp not in out.index:
+            raw = load_index_archive(day)
+            if raw is None:
+                if day in sessions[:2]:
+                    return None
+                continue
+            close = archive_close(raw, day)
+            if close is None or not 0 < close < float("inf"):
+                if day in sessions[:2]:
+                    return None
+                continue
+            out.loc[stamp, "Close"] = close
+    return out.sort_index()
+
+
+def _collect_breadth(*, audit=None):
     """Collect a VERIFIED completed-session snapshot. Never run in request thread."""
     from market_data import bulk_history, index_history
     syms, sectors, source, degraded = load_universe()
@@ -284,50 +351,61 @@ def _collect_breadth():
     hist = bulk_history(syms, '2y', chunk_size=250, cache_ttl=900,
                         adjusted=True, retries=0, max_fallbacks=0,
                         download_timeout=20)
-    if len(hist) < len(syms) * 0.8:
-        missing = [sym for sym in syms if sym not in hist]
-        LOG.warning("MSK_BREADTH_RETRY missing=%d retrieved=%d total=%d",
-                    len(missing),len(hist),len(syms))
-        # Exactly one bounded retry for missing symbols, without individual
-        # provider fallbacks that held the old single-threaded scan open.
-        recovered = bulk_history(missing, '2y', chunk_size=250, cache_ttl=900,
-                                 adjusted=True, retries=0, max_fallbacks=0,
-                                 download_timeout=20)
-        hist.update(recovered)
     benchmark = index_history('^NSEI', '2y', retries=0, timeout=20)
     if benchmark is None or benchmark.empty:
         LOG.warning("MSK_BREADTH_RETRY benchmark=NSEI")
         benchmark = index_history('^NSEI', '2y', retries=0, timeout=20)
     if os.getenv("MSK_RESEARCH_ONLY") == "1":
-        expected = expected_completed_session()
-        checked = completed_prices(benchmark)
-        if checked.empty or checked.index[-1].date() != expected:
-            from stocks_buzz_benchmark import recover_nifty
-            recovered = recover_nifty(expected)
-            if recovered:
-                benchmark = pd.DataFrame(recovered,columns=["Date","Open","High","Low","Close"]).set_index("Date")
+        clock = datetime.now(IST)
+        expected = expected_completed_session(clock)
+        # Even a fresh-looking provider benchmark must match the two
+        # independently dated exchange closes, not merely its timestamp.
+        benchmark = _recover_breadth_benchmark(benchmark, expected, clock)
     if benchmark is None or benchmark.empty:
         raise ValueError("Nifty benchmark price provider unavailable after retry")
+    now = datetime.now(IST)
+    completed = completed_prices(benchmark, now)
+    if len(completed) < 2 or completed.index[-1].date() != expected_completed_session(now):
+        raise ValueError("Latest verified NSE benchmark session unavailable; no stale breadth report")
+    from portfolio_doctor_live import previous_doctor_session
+    if completed.index[-2].date() != previous_doctor_session(completed.index[-1].date()):
+        raise ValueError("Previous completed NSE benchmark session missing")
+    dates = completed.index[-2:]
+    def usable(frame):
+        checked = completed_prices(frame, now)
+        if "Close" not in checked:
+            return False
+        prices = pd.to_numeric(checked.Close.reindex(dates), errors="coerce")
+        return bool(((prices > 0) & (prices < float("inf"))).all())
+    missing = [sym for sym in syms if not usable(hist.get(sym))]
+    if missing:
+        LOG.warning("MSK_BREADTH_RETRY unusable=%d requested=%d", len(missing),len(syms))
+        recovered = bulk_history(missing, '2y', chunk_size=250, cache_ttl=0,
+                                 adjusted=True, retries=0, max_fallbacks=0,
+                                 download_timeout=20)
+        hist.update({sym: recovered[sym] for sym in missing if usable(recovered.get(sym))})
     LOG.info("MSK_BREADTH_FETCH fetched=%d requested=%d benchmark_latest=%s",
              len(hist),len(syms),str(benchmark.index[-1]))
-    result = calculate_breadth(hist, syms, benchmark, sectors)
+    changes = None
+    if os.getenv("MSK_RESEARCH_ONLY") == "1":
+        from msk_breadth_daily_evidence import official_breadth_changes
+        changes = official_breadth_changes(syms, expected_completed_session(now))
+        if len(changes) < .8 * len(syms):
+            raise ValueError("Official NSE daily breadth coverage insufficient; no provider-only substitute")
+    result = calculate_breadth(hist, syms, benchmark, sectors, now=now, official_changes=changes)
     if result['stale']:
         raise ValueError(f"Latest verified NSE session {result['session']} is not expected "
                          f"session {result['expected_session']}; no stale breadth report.")
-    if result['coverage'] < 80 and os.getenv("MSK_RESEARCH_ONLY") == "1":
-        from msk_final_cash_evidence import official_daily_changes
-        changes = official_daily_changes(syms, expected_completed_session())
-        if len(changes) >= .8 * len(syms):
-            result = calculate_breadth(hist, syms, benchmark, sectors, official_changes=changes)
-            if result['stale']:
-                raise ValueError("Recovered breadth still stale")
-            LOG.info("MSK_BREADTH_OFFICIAL_DAILY coverage=%s",result['coverage'])
+    if changes is not None:
+        LOG.info("MSK_BREADTH_OFFICIAL_DAILY coverage=%s",result['coverage'])
     if result['coverage'] < 80:
         raise ValueError(f"Insufficient Nifty basket quote coverage "
                          f"({result['coverage']}%); report withheld.")
     result.update(source=source, degraded=degraded, fetched=datetime.now(IST).strftime('%d-%b %H:%M IST'))
     if degraded:
         result['interpretation'] = 'Sample only: ' + result['interpretation']
+    if audit is not None:
+        audit(hist, syms, benchmark, sectors, now, changes, result)
     return result
 
 
@@ -437,8 +515,8 @@ def format_breadth(r):
     weak_day, strong_day = rising < 40, rising > 60
     short_breadth_ok = share20 is not None and share20 >= 50
 
-    if r.get("daily_price_basis","").startswith("Official NSE") and (
-            share20 is None or int(ma20.get("count") or 0) < .8 * valid):
+    if (r.get("technical_session",r.get("session")) != r.get("session")
+            or share20 is None or int(ma20.get("count") or 0) < .8 * valid):
         stance = "🟡 <b>DAILY PARTICIPATION ONLY — trend confirmation incomplete</b>"
         meaning = "Official daily participation is available; adjusted-history coverage is insufficient to confirm the underlying trend."
         new_money = "Wait for verified trend and individual stock confirmation."
@@ -494,6 +572,7 @@ def format_breadth(r):
     lines.extend([
         "",
         "📈 <b>TREND CHECK</b>",
+        "Adjusted-history session: " + html.escape(str(r.get("technical_session",r.get("session","unknown")))),
         f"20-day: {pct(share20)} above average ({int(ma20.get('count') or 0)} stocks)",
         f"50-day: {pct(share50)} above average ({int(ma50.get('count') or 0)} stocks)",
         f"200-day: {pct(share200)} above average ({int(ma200.get('count') or 0)} stocks)",
@@ -561,7 +640,7 @@ def format_breadth(r):
         f"({pct(r.get('coverage'))})",
         f"🕒 Fetched: {html.escape(str(r.get('fetched', 'not recorded')))}",
         f"Source: {html.escape(str(r.get('source', 'not provided')))}.",
-        "Adjusted daily closes; current index members. Educational market context.",
+        "Trend measures use adjusted provider histories; current index members. Educational market context.",
     ])
     context = str(r.get("trend_context") or "")
     if context and not (weak_day and short_breadth_ok and
