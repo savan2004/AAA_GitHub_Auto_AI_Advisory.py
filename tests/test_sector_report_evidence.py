@@ -3,7 +3,7 @@ from datetime import date,datetime
 from unittest.mock import Mock
 import numpy as np
 import pandas as pd
-from sector_report_evidence import index_frame,equity_frame,verify_sector_history
+from sector_report_evidence import index_frame,equity_frame,verify_sector_history,recover_index_archive_tail
 from portfolio_doctor_live import IST,expected_doctor_session
 
 DAY=date(2026,12,3)
@@ -44,3 +44,45 @@ class SectorEvidence(unittest.TestCase):
     def test_exact_calendar_cutoff(self):
         self.assertEqual(expected_doctor_session(datetime(2026,12,3,16,30,tzinfo=IST)),date(2026,12,2))
         self.assertEqual(expected_doctor_session(datetime(2026,12,25,18,tzinfo=IST)),date(2026,12,24))
+
+
+class IndexArchiveTailRecovery(unittest.TestCase):
+    def setUp(self):
+        from portfolio_doctor_live import previous_doctor_session
+        self.prior=previous_doctor_session(DAY)
+        self.data=frame()
+        self.anchor=self.data.loc[pd.Timestamp(self.prior)]
+        self.today={"Open":100.5,"High":103.0,"Low":99.0,"Close":102.0}
+        self.archives={self.prior:self.csv(self.prior,self.anchor),
+                       DAY:self.csv(DAY,self.today)}
+
+    @staticmethod
+    def csv(day,row):
+        return ("Index Name,Index Date,Open Index Value,High Index Value,Low Index Value,Closing Index Value\n"
+                +f"NIFTY 50,{day:%d-%m-%Y},{row['Open']},{row['High']},{row['Low']},{row['Close']}\n")
+
+    def test_missing_and_rejected_latest_repaired_only_from_official_ohlc(self):
+        for raw in (self.data.iloc[:-1],self.data):
+            got=recover_index_archive_tail(raw,"NIFTY 50",DAY,self.archives.get)
+            self.assertIsNotNone(got)
+            self.assertEqual(got.iloc[-1].to_dict(),self.today)
+            self.assertEqual(float(got.iloc[-2].Close),float(self.anchor.Close))
+            self.assertEqual(got.index[-1].date(),DAY)
+
+    def test_missing_or_wrong_overlap_and_close_only_archive_withheld(self):
+        wrong=dict(self.anchor,High=float(self.anchor.High)+3)
+        for archives in (
+                {DAY:self.archives[DAY]},
+                {self.prior:self.csv(self.prior,wrong),DAY:self.archives[DAY]},
+                {self.prior:self.archives[self.prior],DAY:CSV},
+                {self.prior:self.archives[self.prior],DAY:self.archives[DAY].replace("NIFTY 50","NIFTY IT")},
+                {self.prior:self.archives[self.prior],DAY:self.archives[DAY]+self.archives[DAY].splitlines()[1]+"\n"}):
+            self.assertIsNone(recover_index_archive_tail(self.data,"NIFTY 50",DAY,archives.get))
+
+    def test_recovery_runs_before_broken_history_endpoint(self):
+        endpoint=Mock(side_effect=AssertionError("must not call broken endpoint"))
+        got=verify_sector_history({"^NSEI":self.data.iloc[:-1],"GOOD":frame()},
+              INDICES[:1],["GOOD"],DAY,allow_recovery=True,
+              get_index_archive=self.archives.get,get_cash=lambda *_:{"GOOD.NS":OFF},recover=endpoint)
+        self.assertEqual(float(got["^NSEI"].Close.iloc[-1]),102)
+        endpoint.assert_not_called()

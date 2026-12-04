@@ -47,6 +47,90 @@ def index_frame(frame,session,official_close):
         return None
 
 
+def _archive_index_bar(raw, session, name):
+    """Exact dated official OHLC; no close-only candle synthesis."""
+    import csv
+    import io
+    from datetime import datetime
+    if not isinstance(raw, str):
+        return None
+    try:
+        close = archive_close(raw, session, name)
+        matches = []
+        for item in csv.DictReader(io.StringIO(raw.lstrip("\ufeff"))):
+            row = {k.strip(): v.strip() for k, v in item.items()
+                   if k and isinstance(v, str)}
+            if row.get("Index Name", "").upper() != name.upper():
+                continue
+            if datetime.strptime(row["Index Date"], "%d-%m-%Y").date() != session:
+                return None
+            o, h, l = (float(row[k].replace(",", "")) for k in
+                       ("Open Index Value", "High Index Value", "Low Index Value"))
+            if not all(math.isfinite(v) and v > 0 for v in (o,h,l,close)):
+                return None
+            if not l <= min(o,close) <= max(o,close) <= h:
+                return None
+            matches.append({"Open":o,"High":h,"Low":l,"Close":close})
+        return matches[0] if len(matches) == 1 else None
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return None
+
+
+def recover_index_archive_tail(frame, name, session, get_archive):
+    """Replace at most three rejected/missing final sessions using official OHLC.
+
+    Require an exact independent preceding-session OHLC overlap and a valid
+    provider prefix. No reconstruction from close alone, no historical parity
+    claim, no artificial trading dates.
+    """
+    from portfolio_doctor_live import previous_doctor_session
+    if frame is None or frame.empty or not frame.columns.is_unique:
+        return None
+    try:
+        idx = pd.DatetimeIndex(pd.to_datetime(frame.index, errors="raise"))
+        if idx.hasnans:
+            return None
+        if idx.tz is not None:
+            idx = idx.tz_convert("Asia/Kolkata").tz_localize(None)
+        original = frame.copy()
+        original.index = idx.normalize()
+        if not original.index.is_unique:
+            return None
+        days = [session]
+        for _ in range(3):
+            days.append(previous_doctor_session(days[-1]))
+        cols = ["Open","High","Low","Close"]
+        for offset in range(1, 4):
+            overlap = days[offset]
+            if pd.Timestamp(overlap) not in original.index:
+                continue
+            anchor = _archive_index_bar(get_archive(overlap), overlap, name)
+            if anchor is None:
+                continue
+            prefix = index_frame(original.loc[original.index <= pd.Timestamp(overlap)],
+                                 overlap, anchor["Close"])
+            if prefix is None or not all(math.isclose(float(prefix.iloc[-1][k]),
+                    anchor[k], rel_tol=0, abs_tol=.01) for k in cols):
+                continue
+            tail = []
+            for day in reversed(days[:offset]):
+                bar = _archive_index_bar(get_archive(day), day, name)
+                if bar is None:
+                    break
+                tail.append((day, bar))
+            if len(tail) != offset:
+                continue
+            appended = pd.DataFrame([bar for _,bar in tail],
+                       index=pd.DatetimeIndex([day for day,_ in tail]))
+            candidate = pd.concat([prefix[cols], appended[cols]])
+            result = index_frame(candidate, session, tail[-1][1]["Close"])
+            if result is not None:
+                return result
+        return None
+    except (KeyError, ValueError, TypeError, OverflowError, AttributeError):
+        return None
+
+
 def equity_frame(frame,session,official):
     """Reuse shared V4-era chart input contract; verify current raw OHLCV."""
     if not official:
@@ -81,6 +165,11 @@ def verify_sector_history(hist,indices,symbols,session,*,allow_recovery=False,
     if not archive:
         raise ValueError("Official index archive unavailable; sector report withheld")
     out={}
+    archive_cache={session:archive}
+    def cached_archive(day):
+        if day not in archive_cache:
+            archive_cache[day]=get_index_archive(day)
+        return archive_cache[day]
     for name,ticker,*_ in indices:
         try:
             expected=archive_close(archive,session,name.upper())
@@ -88,6 +177,10 @@ def verify_sector_history(hist,indices,symbols,session,*,allow_recovery=False,
             LOG.warning("MSK_SECTOR_INDEX_EVIDENCE_MISSING ticker=%s session=%s",ticker,session)
             continue
         valid=index_frame(hist.get(ticker),session,expected)
+        if valid is None and allow_recovery:
+            valid=recover_index_archive_tail(hist.get(ticker),name.upper(),session,cached_archive)
+            if valid is not None:
+                LOG.info("MSK_SECTOR_INDEX_ARCHIVE_TAIL_RECOVERED ticker=%s session=%s",ticker,session)
         if valid is None and allow_recovery:
             rows=recover(name.upper(),session,archive_text=archive)
             if rows:
