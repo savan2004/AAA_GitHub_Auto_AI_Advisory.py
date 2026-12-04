@@ -397,7 +397,7 @@ def _require_latest_completed_eod(market: dict, expected_session) -> str:
         raise ValueError("Research report withheld: latest completed NSE EOD session not verified")
     return observed
 
-def collect_inputs(sym: str) -> dict:
+def collect_inputs(sym: str, *, official_reference=None, central_evidence=None) -> dict:
     from data_engine import get_hist, get_info
     from fundamentals import get_fundamentals
     from market_data import index_history
@@ -408,7 +408,17 @@ def collect_inputs(sym: str) -> dict:
     from research_pdf_fresh_history import verified_pdf_history
     from market_breadth import expected_completed_session
     expected_session = expected_completed_session()
-    df = verified_pdf_history(sym, get_hist, str(expected_session))
+    if central_evidence is not None:
+        from msk_central_pdf_evidence_v4 import CentralPDFEvidence
+        if not isinstance(central_evidence,CentralPDFEvidence) or official_reference is not None:
+            raise ValueError("explicit central evidence required without competing reference")
+        official_reference=central_evidence.reference(expected_session,[sym])
+        df=verified_pdf_history(sym,get_hist,str(expected_session),
+            official_reference=official_reference,prior_fetch=central_evidence.reference)
+    elif official_reference is not None:
+        df=verified_pdf_history(sym,get_hist,str(expected_session),official_reference=official_reference)
+    else:
+        df=verified_pdf_history(sym,get_hist,str(expected_session))
     if df is None or df.empty or len(df) < 60:
         raise ValueError(f"Not enough price history for {sym} (need at least 60 sessions).")
     # A complete-looking but year-old chart must never publish current
@@ -527,11 +537,19 @@ def assemble(inp: dict, use_ai: bool = True) -> dict:
         "quarters": render_quarterly_chart((inp.get("stm") or {}).get("quarters"), sym),
         "sh": charts.chart_shareholding(sh, sym) if sh else None,
     }
+    # Internal RAG evidence only. Never replace a score, trade plan or PDF narrative.
+    rag = None
+    if os.getenv("MSK_RESEARCH_RAG_ENABLED", "0") == "1":
+        try:
+            from msk_research_rag import build_research_context
+            rag = build_research_context(sym, statements, allow_ai=use_ai)
+        except Exception:
+            logger.warning("Research evidence retrieval unavailable")
     price_session = df.index[-1].strftime("%d-%b-%Y") if hasattr(df.index[-1], "strftime") else "undated"
     return dict(sym=sym, name=name, sector=strip_emoji(inp.get("sector") or ""), t=t, rk=rk, fv=fv, sc=sc, reasoning=reasoning,
                 plan=plan, flags=fl, nar=nar, ai_note=ai_note, buzz=buzz, ch=ch, sh=sh,
                 stm=inp.get("stm"), peers=peers, consensus=inp.get("consensus"),
-                filing_evidence=filing_evidence, annual_evidence=annual_evidence,
+                filing_evidence=filing_evidence, annual_evidence=annual_evidence, research_rag=rag,
                 news=inp.get("news") or [], fund=fund, price_session=price_session,
                 generated=datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%d-%b-%Y %H:%M IST"))
 
@@ -1195,7 +1213,7 @@ def _appendix(R, story):
                    "Trend below 35 vetoes a constructive stance. "
                    "This rule model is not a forecast or backtested win rate.", "tiny"))
 
-    story += [Spacer(1, 8), P("Data sources & completeness", "h2")]
+    disclosures = [Spacer(1, 8), P("Data sources & completeness", "h2")]
     stm = R["stm"]
     n_core = sum(1 for k in ("pe", "roe", "eps", "pb", "de", "mcap") if R["fv"].get(k) is not None)
     # Compact publisher's appendix: preserve source/basis and the entire
@@ -1223,20 +1241,23 @@ def _appendix(R, story):
          "to stock-exchange filings; verify consolidated/standalone scope, "
          "fiscal period and restatements before any client use."),
     ]
-    story += bullets(items)
-    story += [Spacer(1, 3), P("Glossary", "h2"),
+    disclosures += bullets(items)
+    disclosures += [Spacer(1, 3), P("Glossary", "h2"),
               P("<b>ATR</b> average true range; <b>ADX</b> trend strength; "
                 "<b>RSI</b> momentum; <b>EMA</b> exponential moving average; "
                 "<b>OPM</b> operating profit margin; <b>ROCE/ROE</b> returns "
                 "on capital/equity; <b>PEG</b> price/earnings to growth; "
                 "<b>R-multiple</b> reward/risk; <b>VaR</b> value at risk.",
                 "tiny")]
-    story += [Spacer(1, 5), HRFlowable(width="100%", thickness=0.5, color=BORDER, spaceAfter=3),
+    disclosures += [Spacer(1, 5), HRFlowable(width="100%", thickness=0.5, color=BORDER, spaceAfter=3),
               P("<b>Disclaimer.</b> This report is generated automatically from public market data and, where indicated, AI-assisted text. "
                 "It is for educational and informational purposes only and does not constitute investment advice, a recommendation, or an offer to buy or sell any security. "
                 "The author is not a SEBI-registered Research Analyst or Investment Adviser. Data may be delayed, incomplete or inaccurate. "
                 "Past performance and technical signals do not guarantee future results. Equity investments are subject to market risk, including loss of capital. "
                 "Consult a SEBI-registered adviser before making investment decisions.", "disc")]
+    # If the remaining frame is too short, move the sources and their
+    # qualifications together instead of leaving only legal text on a new page.
+    story.append(KeepTogether(disclosures))
 
 
 def build_pdf(R: dict, output_path: str, *, compact=False) -> str:
@@ -1268,7 +1289,7 @@ def build_pdf(R: dict, output_path: str, *, compact=False) -> str:
 # ══════════════════════════════════════════════════════════════════════════
 # Public entrypoint (signature unchanged)
 # ══════════════════════════════════════════════════════════════════════════
-def generate_stock_report_pdf(symbol: str, *, evidence_out=None, archive_cloud=True) -> Tuple[bool, str, Optional[str]]:
+def generate_stock_report_pdf(symbol: str, *, evidence_out=None, archive_cloud=True, official_reference=None, central_evidence=None, button_request=False) -> Tuple[bool, str, Optional[str]]:
     sym = str(symbol).upper().replace(".NS", "").replace(".BO", "").strip()
     if not re.fullmatch(r"[A-Z0-9&._-]{1,30}", sym):
         return False, "Invalid research symbol.", None
@@ -1280,7 +1301,16 @@ def generate_stock_report_pdf(symbol: str, *, evidence_out=None, archive_cloud=T
     stage = "collect_inputs"
     reason = "INPUTS_UNVERIFIED"
     try:
-        inputs = collect_inputs(sym)
+        if button_request:
+            if official_reference is not None or central_evidence is not None:
+                raise ValueError("Competing button evidence")
+            from research_pdf_button_v4 import button_evidence
+            with button_evidence(sym) as central:
+                inputs = collect_inputs(sym, central_evidence=central)
+        elif central_evidence is not None:
+            inputs=collect_inputs(sym,official_reference=official_reference,central_evidence=central_evidence)
+        else:
+            inputs=collect_inputs(sym,official_reference=official_reference) if official_reference is not None else collect_inputs(sym)
         stage = "assemble"
         reason = "ASSEMBLY_FAILED"
         R = assemble(inputs)

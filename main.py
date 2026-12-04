@@ -1029,7 +1029,7 @@ def run_report(chat_id, query):
             threading.Thread(target=_ping, daemon=True).start()
             try:
                 ok, result, name = generate_stock_report_pdf(
-                    sym, evidence_out=evidence, archive_cloud=False)
+                    sym, evidence_out=evidence, archive_cloud=False, button_request=True)
             finally:
                 done_event.set()
         if ok:

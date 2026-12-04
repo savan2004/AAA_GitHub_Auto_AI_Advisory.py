@@ -31,7 +31,7 @@ import pandas as pd
 from technical_indicators import (
     calc_rsi, calc_macd, calc_atr, calc_adx, calc_bollinger,
 )
-from research_data import series_cagr
+from research_data import series_cagr, consecutive_statement_rows
 
 logger = logging.getLogger(__name__)
 
@@ -39,21 +39,27 @@ logger = logging.getLogger(__name__)
 # ══════════════════════════════════════════════════════════════════════════
 # helpers
 # ══════════════════════════════════════════════════════════════════════════
-def _f(x, nd=2):
-    try:
-        if x is None or (isinstance(x, float) and math.isnan(x)):
-            return None
-        return round(float(x), nd)
-    except (TypeError, ValueError):
+def _finite_number(value, *, positive=False):
+    if isinstance(value,(bool,np.bool_)):
         return None
+    try:
+        x=float(value)
+        return x if math.isfinite(x) and (not positive or x>0) else None
+    except (TypeError,ValueError,OverflowError):
+        return None
+
+
+def _f(x, nd=2):
+    value=_finite_number(x)
+    return round(value,nd) if value is not None else None
 
 
 def _median(vals):
-    v = sorted(x for x in vals if isinstance(x, (int, float)) and x == x)
+    v=sorted(x for value in vals if (x:=_finite_number(value)) is not None)
     if not v:
         return None
-    n = len(v)
-    return v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2
+    n=len(v)
+    return v[n//2] if n%2 else v[n//2-1]/2+v[n//2]/2
 
 
 def _band(x, bands, default=None):
@@ -80,24 +86,13 @@ def is_financial_sector(sector: Optional[str]) -> bool:
 # TECHNICALS
 # ══════════════════════════════════════════════════════════════════════════
 def _swing_levels(h: pd.Series, l: pd.Series, window: int = 5, lookback: int = 180):
-    hh, ll = h.iloc[-lookback:], l.iloc[-lookback:]
-    highs, lows = [], []
-    for i in range(window, len(hh) - window):
-        if hh.iloc[i] == hh.iloc[i - window:i + window + 1].max():
-            highs.append(float(hh.iloc[i]))
-        if ll.iloc[i] == ll.iloc[i - window:i + window + 1].min():
-            lows.append(float(ll.iloc[i]))
-    return highs, lows
+    from msk_indicator_math import confirmed_swing_levels
+    return confirmed_swing_levels(h,l,window=window,lookback=lookback)
 
 
 def _cluster(levels: List[float], tol: float = 0.012) -> List[float]:
-    out: List[List[float]] = []
-    for lv in sorted(levels):
-        if out and abs(lv / (sum(out[-1]) / len(out[-1])) - 1) <= tol:
-            out[-1].append(lv)
-        else:
-            out.append([lv])
-    return [sum(g) / len(g) for g in out]
+    from msk_indicator_math import cluster_levels
+    return cluster_levels(levels,tol=tol)
 
 
 def _date_aligned_returns(stock_close, index_close, sessions):
@@ -161,6 +156,8 @@ def secondary_trailing_eps(quarters, *, last_price, trailing_pe):
         if not stamp:
             return None
         try:
+            if isinstance(row.get("eps"),(bool,np.bool_)):
+                return None
             value = float(row.get("eps"))
         except (TypeError, ValueError):
             return None
@@ -309,35 +306,65 @@ def compute_technicals(df: pd.DataFrame, nifty: Optional[pd.DataFrame]) -> dict:
 # ══════════════════════════════════════════════════════════════════════════
 # RISK
 # ══════════════════════════════════════════════════════════════════════════
-def compute_risk(df: pd.DataFrame, nifty: Optional[pd.DataFrame]) -> dict:
-    c = df["Close"]
-    r = c.pct_change().dropna()
-    out: dict = {}
-    if len(r) < 30:
-        return {"level": "N/A"}
-    ann = float(r.std()) * math.sqrt(252) * 100
-    neg = r[r < 0]
-    out["ann_vol"] = round(ann, 1)
-    out["downside_vol"] = round(float(neg.std()) * math.sqrt(252) * 100, 1) if len(neg) > 5 else None
-    dd = c / c.cummax() - 1
-    out["max_dd"] = round(float(dd.min()) * 100, 1)
-    out["cur_dd"] = round(float(dd.iloc[-1]) * 100, 1)
-    out["var95"] = round(float(np.percentile(r, 5)) * 100, 2)
-    out["worst_day"] = round(float(r.min()) * 100, 2)
-    out["best_day"] = round(float(r.max()) * 100, 2)
-    out["level"] = "Low" if ann < 25 else "Moderate" if ann < 40 else "High"
+def _risk_close(frame):
+    """Reject malformed histories instead of filling absent prices."""
+    if frame is None or not isinstance(frame,pd.DataFrame) or "Close" not in frame:
+        return None
+    series=frame["Close"]
+    if not isinstance(series,pd.Series) or series.empty or not series.index.is_unique or not series.index.is_monotonic_increasing:
+        return None
+    if isinstance(series.index,pd.DatetimeIndex):
+        idx=series.index
+        if idx.hasnans:
+            return None
+        if idx.tz is not None:
+            idx=idx.tz_convert("Asia/Kolkata").tz_localize(None)
+        idx=idx.normalize()
+        if not idx.is_unique:
+            return None
+    else:
+        idx=series.index
+    values=[_finite_number(v,positive=True) for v in series]
+    if any(v is None for v in values):
+        return None
+    return pd.Series(values,index=idx,dtype=float)
 
-    out["beta"], out["corr"] = None, None
-    try:
-        if nifty is not None and not nifty.empty:
-            nr = nifty["Close"].pct_change().dropna()
-            j = pd.concat([r, nr], axis=1, join="inner").dropna()
-            j.columns = ["s", "n"]
-            if len(j) >= 60 and j["n"].var() > 0:
-                out["beta"] = round(float(j["s"].cov(j["n"]) / j["n"].var()), 2)
-                out["corr"] = round(float(j["s"].corr(j["n"])), 2)
-    except Exception as e:
-        logger.debug(f"beta calc failed: {e}")
+
+def compute_risk(df: pd.DataFrame, nifty: Optional[pd.DataFrame]) -> dict:
+    c=_risk_close(df)
+    if c is None:
+        return {"level":"N/A"}
+    r=c.pct_change(fill_method=None).dropna()
+    if len(r)<30 or not np.isfinite(r).all():
+        return {"level":"N/A"}
+    ann=float(r.std())*math.sqrt(252)*100
+    if not math.isfinite(ann):
+        return {"level":"N/A"}
+    neg=r[r<0]
+    dd=c/c.cummax()-1
+    out={"ann_vol":_f(ann,1),
+         "downside_vol":_f(float(neg.std())*math.sqrt(252)*100,1) if len(neg)>5 else None,
+         "max_dd":_f(dd.min()*100,1),"cur_dd":_f(dd.iloc[-1]*100,1),
+         "var95":_f(np.percentile(r,5)*100,2),"worst_day":_f(r.min()*100,2),
+         "best_day":_f(r.max()*100,2),
+         "level":"Low" if ann<25 else "Moderate" if ann<40 else "High",
+         "beta":None,"corr":None}
+    # Compare returns only when BOTH endpoints are identical sessions.
+    # Aligning solely on the end date can compare a two-session stock return
+    # with a one-session benchmark return after a missing candle.
+    nc=_risk_close(nifty)
+    if nc is not None and isinstance(c.index,pd.DatetimeIndex) and isinstance(nc.index,pd.DatetimeIndex):
+        stock=pd.DataFrame({"s":r,"prior_s":c.index.to_series().shift(1)})
+        index=pd.DataFrame({"n":nc.pct_change(fill_method=None),"prior_n":nc.index.to_series().shift(1)})
+        j=stock.join(index,how="inner").dropna()
+        j=j.loc[j["prior_s"]==j["prior_n"],["s","n"]]
+        j=j[np.isfinite(j).all(axis=1)]
+        if len(j)>=60:
+            variance=_finite_number(j["n"].var(),positive=True)
+            if variance is not None:
+                out["beta"]=_f(j["s"].cov(j["n"])/variance)
+                if _finite_number(j["s"].var(),positive=True) is not None:
+                    out["corr"]=_f(j["s"].corr(j["n"]))
     return out
 
 
@@ -345,16 +372,32 @@ def compute_risk(df: pd.DataFrame, nifty: Optional[pd.DataFrame]) -> dict:
 # FUNDAMENTALS
 # ══════════════════════════════════════════════════════════════════════════
 def _de_ratio(fund: dict, last_year: Optional[dict]) -> Optional[float]:
-    """Debt/Equity as a plain ratio. Statements are authoritative; the
-    aggregated fund['de'] mixes sources (Yahoo reports it in percent), so only
-    used as a last resort with a unit heuristic."""
-    if last_year and last_year.get("borrowings") is not None and last_year.get("networth"):
-        if last_year["networth"] > 0:
-            return round(last_year["borrowings"] / last_year["networth"], 2)
-    de = fund.get("de")
-    if de is None:
-        return None
-    return round(de / 100.0, 2) if de > 8 else round(float(de), 2)
+    """Debt/equity in x units; get_fundamentals already normalizes provider units."""
+    def finite(value):
+        if isinstance(value,bool):
+            return None
+        try:
+            x=float(value)
+            return x if math.isfinite(x) else None
+        except (TypeError,ValueError,OverflowError):
+            return None
+    if last_year:
+        debt=finite(last_year.get("borrowings"))
+        equity=finite(last_year.get("networth"))
+        # Explicit invalid statement evidence must not be replaced with a
+        # contradictory provider ratio. Missing fields may use normalized data.
+        if debt is not None and equity is not None:
+            if debt<0 or equity<=0:
+                return None
+            ratio=debt/equity
+            return round(ratio,2) if math.isfinite(ratio) else None
+        if any(last_year.get(k) is not None and finite(last_year.get(k)) is None
+               for k in ("borrowings","networth")):
+            return None
+        if (equity is not None and equity<=0) or (debt is not None and debt<0):
+            return None
+    de=finite(fund.get("de"))
+    return round(de,2) if de is not None and de>=0 else None
 
 
 def compute_fundamentals(fund: dict, stm: Optional[dict], extras: dict, peers: List[dict],
@@ -368,10 +411,10 @@ def compute_fundamentals(fund: dict, stm: Optional[dict], extras: dict, peers: L
     def g(title, period):
         return (growth.get(title) or {}).get(period)
 
-    fv["rev_cagr3"] = g("Compounded Sales Growth", "3 Years")
-    fv["rev_cagr5"] = g("Compounded Sales Growth", "5 Years")
-    fv["pat_cagr3"] = g("Compounded Profit Growth", "3 Years")
-    fv["pat_cagr5"] = g("Compounded Profit Growth", "5 Years")
+    fv["rev_cagr3"] = _finite_number(g("Compounded Sales Growth", "3 Years"))
+    fv["rev_cagr5"] = _finite_number(g("Compounded Sales Growth", "5 Years"))
+    fv["pat_cagr3"] = _finite_number(g("Compounded Profit Growth", "3 Years"))
+    fv["pat_cagr5"] = _finite_number(g("Compounded Profit Growth", "5 Years"))
     if fv["rev_cagr3"] is None:
         fv["rev_cagr3"] = _f(series_cagr(years, "revenue", 3), 1)
     if fv["rev_cagr5"] is None:
@@ -383,14 +426,16 @@ def compute_fundamentals(fund: dict, stm: Optional[dict], extras: dict, peers: L
 
     # latest quarter YoY / QoQ
     fv["q_rev_yoy"] = fv["q_pat_yoy"] = fv["q_rev_qoq"] = fv["q_pat_qoq"] = None
-    if len(quarters) >= 5:
-        a, b = quarters[-1], quarters[-5]
+    yoy_rows = consecutive_statement_rows(quarters, 4, 3)
+    if yoy_rows is not None:
+        a, b = yoy_rows[-1], yoy_rows[0]
         if a.get("revenue") and b.get("revenue") and b["revenue"] > 0:
             fv["q_rev_yoy"] = round((a["revenue"] / b["revenue"] - 1) * 100, 1)
         if a.get("net_profit") is not None and b.get("net_profit") and b["net_profit"] > 0:
             fv["q_pat_yoy"] = round((a["net_profit"] / b["net_profit"] - 1) * 100, 1)
-    if len(quarters) >= 2:
-        a, b = quarters[-1], quarters[-2]
+    qoq_rows = consecutive_statement_rows(quarters, 1, 3)
+    if qoq_rows is not None:
+        a, b = qoq_rows[-1], qoq_rows[0]
         if a.get("revenue") and b.get("revenue") and b["revenue"] > 0:
             fv["q_rev_qoq"] = round((a["revenue"] / b["revenue"] - 1) * 100, 1)
         if a.get("net_profit") is not None and b.get("net_profit") and b["net_profit"] > 0:
@@ -398,7 +443,8 @@ def compute_fundamentals(fund: dict, stm: Optional[dict], extras: dict, peers: L
 
     # margins
     fv["opm"] = last.get("opm") if last else None
-    fv["opm_3y_ago"] = years[-4].get("opm") if len(years) >= 4 else None
+    margin_rows = consecutive_statement_rows(years, 3, 12)
+    fv["opm_3y_ago"] = margin_rows[0].get("opm") if margin_rows is not None else None
     fv["opm_delta"] = (round(fv["opm"] - fv["opm_3y_ago"], 1)
                        if fv["opm"] is not None and fv["opm_3y_ago"] is not None else None)
     fv["npm"] = (round(last["net_profit"] / last["revenue"] * 100, 1)
@@ -418,11 +464,23 @@ def compute_fundamentals(fund: dict, stm: Optional[dict], extras: dict, peers: L
     if len(pats) >= 4 and all(x is not None for x in pats):
         fv["down_years"] = sum(1 for i in range(1, len(pats)) if pats[i] < pats[i - 1])
 
-    fv["roe"] = fund.get("roe")
-    fv["roce"] = last.get("roce") if last else None
+    # Vendor ROE/ROCE are percent observations, not recomputed without
+    # attributable earnings, average equity and capital-employed evidence.
+    fv["roe"] = _finite_number(fund.get("roe"))
+    fv["roce"] = _finite_number(last.get("roce")) if last else None
+    fv["roe_basis"] = "provider percent; not independently reconstructed" if fv["roe"] is not None else None
+    fv["roce_basis"] = "annual statement ratio; not independently reconstructed" if fv["roce"] is not None else None
     fv["de"] = None if fv["fin"] else _de_ratio(fund, last)
-    fv["pe"], fv["fwd_pe"], fv["pb"] = fund.get("pe"), fund.get("fwd_pe"), fund.get("pb")
-    fv["eps"], fv["div_y"], fv["mcap"], fv["rev_ttm"] = fund.get("eps"), fund.get("div_y"), fund.get("mcap"), fund.get("rev")
+    fv["pe"] = _finite_number(fund.get("pe"))
+    if fv["pe"] == 0:
+        fv["pe"] = None
+    fv["fwd_pe"] = _finite_number(fund.get("fwd_pe"),positive=True)
+    fv["pb"] = _finite_number(fund.get("pb"),positive=True)
+    fv["eps"] = _finite_number(fund.get("eps"))
+    fv["div_y"] = _finite_number(fund.get("div_y"))
+    fv["mcap"] = _finite_number(fund.get("mcap"),positive=True)
+    fv["rev_ttm"] = _finite_number(fund.get("rev"),positive=True)
+    ltp = _finite_number(ltp,positive=True)
     fv["eps_basis"] = "primary provider" if fv["eps"] is not None else None
     if fv["eps"] is None:
         derived_eps = secondary_trailing_eps(
@@ -432,24 +490,24 @@ def compute_fundamentals(fund: dict, stm: Optional[dict], extras: dict, peers: L
             fv["eps_basis"] = "four consecutive secondary-source quarters; price/P-E cross-checked"
 
     # ── valuation vs peers ──────────────────────────────────────────────
-    valid_peer_pe = [p.get("pe") for p in peers if (p.get("pe") or 0) > 0]
-    valid_peer_roe = [p.get("roe") for p in peers if p.get("roe") is not None]
+    valid_peer_pe = [x for p in peers if (x:=_finite_number(p.get("pe"),positive=True)) is not None]
+    valid_peer_roe = [x for p in peers if (x:=_finite_number(p.get("roe"))) is not None]
     # A one-company "median" is misleading and may distort valuation scoring.
     peer_pe = _median(valid_peer_pe) if len(valid_peer_pe) >= 2 else None
     peer_roe = _median(valid_peer_roe) if len(valid_peer_roe) >= 2 else None
     fv["peer_pe"], fv["peer_roe"] = _f(peer_pe, 1), _f(peer_roe, 1)
-    fv["pe_prem"] = (round((fv["pe"] / peer_pe - 1) * 100, 0)
+    fv["pe_prem"] = (_f((fv["pe"] / peer_pe - 1) * 100, 0)
                      if fv["pe"] and fv["pe"] > 0 and peer_pe else None)
-    fv["peg"] = (round(fv["pe"] / fv["pat_cagr3"], 2)
+    fv["peg"] = (_f(fv["pe"] / fv["pat_cagr3"], 2)
                  if fv["pe"] and fv["pe"] > 0 and fv["pat_cagr3"] and fv["pat_cagr3"] > 0 else None)
-    fv["earn_yield"] = round(100.0 / fv["pe"], 2) if fv["pe"] and fv["pe"] > 0 else None
+    fv["earn_yield"] = _f(100.0 / fv["pe"], 2) if fv["pe"] and fv["pe"] > 0 else None
     # EPS, P/E and price come from different feeds; only trust the cross-check when they agree
     # (EPS × P/E should land near the market price). Otherwise a unit/period mismatch would
     # print a wildly wrong "implied value".
     consistent = bool(fv["eps"] and fv["eps"] > 0 and fv["pe"] and fv["pe"] > 0 and ltp
                       and abs(fv["eps"] * fv["pe"] / ltp - 1) <= 0.25)
-    fv["implied_peer_value"] = round(fv["eps"] * peer_pe, 2) if consistent and peer_pe else None
-    fv["implied_upside"] = (round((fv["implied_peer_value"] / ltp - 1) * 100, 1)
+    fv["implied_peer_value"] = _f(fv["eps"] * peer_pe, 2) if consistent and peer_pe else None
+    fv["implied_upside"] = (_f((fv["implied_peer_value"] / ltp - 1) * 100, 1)
                             if fv["implied_peer_value"] and ltp else None)
     fv["has_statements"] = bool(years)
     fv["has_quarters"] = bool(quarters)
@@ -554,7 +612,7 @@ def _valuation_score(fv: dict) -> Optional[float]:
 
 def _risk_score(t: dict, rk: dict) -> Optional[float]:
     comps = [
-        _band(-(rk.get("ann_vol") or 99), [(-25, 90), (-35, 65), (-50, 40), (-1e9, 15)]) if rk.get("ann_vol") else None,
+        _band(-rk["ann_vol"], [(-25, 90), (-35, 65), (-50, 40), (-1e9, 15)]) if rk.get("ann_vol") is not None else None,
         _band(rk.get("max_dd"), [(-10, 90), (-20, 70), (-30, 45), (-1e9, 20)]) if rk.get("max_dd") is not None else None,
         None if rk.get("beta") is None else _band(-rk["beta"], [(-0.9, 80), (-1.3, 60), (-1e9, 35)]),
         _band(t.get("traded_cr"), [(50, 100), (10, 80), (3, 55), (1, 30), (-1e9, 10)]) if t.get("traded_cr") is not None else None,

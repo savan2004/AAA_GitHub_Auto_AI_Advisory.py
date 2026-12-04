@@ -128,6 +128,19 @@ def _from_bhavcopy() -> Dict:
     return {}
 
 
+def _from_final_archive() -> Dict:
+    """Scheduled recovery from same-session official final UDiFF turnover."""
+    if os.getenv("MSK_BUZZ_ALLOW_SECONDARY_EOD","").lower() != "true":
+        return {}
+    try:
+        from stocks_buzz import _last_completed_session
+        from msk_final_cash_evidence import liquidity_universe
+        return liquidity_universe(_last_completed_session(), target=TARGET_SIZE)
+    except Exception as exc:
+        logger.warning("[universe] final archive unavailable type=%s",type(exc).__name__)
+        return {}
+
+
 def _from_index_csvs() -> Dict:
     syms: List[str] = []
     sess = requests.Session()
@@ -174,7 +187,7 @@ def get_universe(force: bool = False) -> Dict:
 
     data: Dict = {}
     note = None
-    for loader in (_from_override, _from_bhavcopy, _from_index_csvs):
+    for loader in (_from_override, _from_final_archive, _from_bhavcopy, _from_index_csvs):
         data = loader()
         if data.get("_ignored"):
             note = data["_ignored"]

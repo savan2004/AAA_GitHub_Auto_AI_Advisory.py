@@ -11,10 +11,26 @@ IST = timezone(timedelta(hours=5, minutes=30))
 SHA = re.compile(r"[0-9a-f]{40}")
 
 
+def _provider_commit(env):
+    """Reject malformed or contradictory deployment identity; never guess."""
+    values = [env[key] for key in ("RAILWAY_GIT_COMMIT_SHA", "RENDER_GIT_COMMIT")
+              if key in env]
+    if not values:
+        return None
+    if any(not isinstance(value, str) or not SHA.fullmatch(value)
+           for value in values) or len(set(values)) != 1:
+        raise ValueError("Invalid or conflicting deployment commit metadata")
+    return values[0]
+
+
 def write_build_stamp(path=STAMP, *, environ=None, now=None):
     env = os.environ if environ is None else environ
-    commit = env.get("RAILWAY_GIT_COMMIT_SHA") or env.get("RENDER_GIT_COMMIT", "")
-    if not SHA.fullmatch(commit):
+    try:
+        commit = _provider_commit(env)
+    except ValueError:
+        # A malformed provider identity must not become a plausible git stamp.
+        commit = ""
+    if commit is None:
         try:
             commit = subprocess.check_output(
                 ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parent,
@@ -44,7 +60,7 @@ def release_banner(path=STAMP, *, environ=None):
         commit = data["commit"]
         if not isinstance(commit, str) or not SHA.fullmatch(commit):
             raise ValueError
-        running = env.get("RAILWAY_GIT_COMMIT_SHA") or env.get("RENDER_GIT_COMMIT")
+        running = _provider_commit(env)
         if running is not None and running != commit:
             raise ValueError
         stamp = datetime.fromisoformat(data["built_at"])

@@ -55,22 +55,31 @@ def completed_prices(frame, now=None):
     return out.loc[out.index.date <= limit]
 
 
-def _daily(hist, symbols, session, previous, sectors):
+def _daily(hist, symbols, session, previous, sectors, official_changes=None):
     rows = []
     for sym in symbols:
         df = hist.get(sym)
-        if df is None or 'Close' not in df:
+        c = pd.to_numeric(df.loc[:session, 'Close'], errors='coerce') if df is not None and 'Close' in df else pd.Series(dtype=float)
+        valid_history = (session in c.index and previous in c.index and
+                         pd.notna(c.loc[session]) and pd.notna(c.loc[previous]) and
+                         0 < float(c.loc[session]) < float("inf") and 0 < float(c.loc[previous]) < float("inf"))
+        if official_changes is not None:
+            # A separate official daily cohort, never splice raw bars into adjusted histories.
+            if sym not in official_changes:
+                continue
+            change = float(official_changes[sym])
+            if not -100 < change < float("inf"):
+                continue
+        elif valid_history:
+            change = (float(c.loc[session]) / float(c.loc[previous]) - 1) * 100
+        else:
             continue
-        c = pd.to_numeric(df.loc[:session, 'Close'], errors='coerce')
-        if session not in c.index or previous not in c.index:
+        row = {'symbol': sym, 'sector': sectors.get(sym) or 'Unclassified', 'change': change}
+        if not valid_history:
+            row.update(above20=None,above50=None,above200=None,high=None,low=None)
+            rows.append(row)
             continue
-        if not pd.notna(c.loc[session]) or not pd.notna(c.loc[previous]):
-            continue
-        last, prev = float(c.loc[session]), float(c.loc[previous])
-        if last <= 0 or prev <= 0:
-            continue
-        row = {'symbol': sym, 'sector': sectors.get(sym) or 'Unclassified',
-               'change': (last / prev - 1) * 100}
+        last = float(c.loc[session])
         for n in (20, 50, 200):
             window = c.iloc[-n:]
             row[f'above{n}'] = bool(last > window.mean()) if len(window) == n and window.notna().all() else None
@@ -95,14 +104,14 @@ def _daily(hist, symbols, session, previous, sectors):
     return out, rows
 
 
-def calculate_breadth(hist, symbols, benchmark, sectors=None, now=None):
+def calculate_breadth(hist, symbols, benchmark, sectors=None, now=None, official_changes=None):
     symbols = list(dict.fromkeys(symbols))
     bench = completed_prices(benchmark, now)
     if bench.empty or len(bench) < 2:
         raise ValueError('Completed benchmark sessions unavailable; breadth cannot be aligned.')
     hist = {s: completed_prices(f, now).reindex(bench.index) for s, f in hist.items() if f is not None}
     sessions = bench.index[-6:]
-    latest, rows = _daily(hist, symbols, sessions[-1], sessions[-2], sectors or {})
+    latest, rows = _daily(hist, symbols, sessions[-1], sessions[-2], sectors or {}, official_changes)
     latest.update(requested=len(symbols), coverage=round(latest['valid']/len(symbols)*100, 1) if symbols else 0,
                   benchmark_change=None, trend_delta=None, trend_count=0)
     bc = pd.to_numeric(bench['Close'], errors='coerce')
@@ -121,6 +130,7 @@ def calculate_breadth(hist, symbols, benchmark, sectors=None, now=None):
     # Previous code allowed up to seven calendar days and could present a
     # Friday close as Monday's current market. Exchange holidays fail closed.
     stale = sessions[-1].date() != expected_day
+    latest['daily_price_basis'] = 'Official NSE final close / exchange previous close' if official_changes is not None else 'Adjusted provider closes'
     latest['stale'] = stale
     latest['expected_session'] = str(expected_day)
     latest['trend_context'] = None
@@ -288,6 +298,14 @@ def _collect_breadth():
     if benchmark is None or benchmark.empty:
         LOG.warning("MSK_BREADTH_RETRY benchmark=NSEI")
         benchmark = index_history('^NSEI', '2y', retries=0, timeout=20)
+    if os.getenv("MSK_RESEARCH_ONLY") == "1":
+        expected = expected_completed_session()
+        checked = completed_prices(benchmark)
+        if checked.empty or checked.index[-1].date() != expected:
+            from stocks_buzz_benchmark import recover_nifty
+            recovered = recover_nifty(expected)
+            if recovered:
+                benchmark = pd.DataFrame(recovered,columns=["Date","Open","High","Low","Close"]).set_index("Date")
     if benchmark is None or benchmark.empty:
         raise ValueError("Nifty benchmark price provider unavailable after retry")
     LOG.info("MSK_BREADTH_FETCH fetched=%d requested=%d benchmark_latest=%s",
@@ -296,6 +314,14 @@ def _collect_breadth():
     if result['stale']:
         raise ValueError(f"Latest verified NSE session {result['session']} is not expected "
                          f"session {result['expected_session']}; no stale breadth report.")
+    if result['coverage'] < 80 and os.getenv("MSK_RESEARCH_ONLY") == "1":
+        from msk_final_cash_evidence import official_daily_changes
+        changes = official_daily_changes(syms, expected_completed_session())
+        if len(changes) >= .8 * len(syms):
+            result = calculate_breadth(hist, syms, benchmark, sectors, official_changes=changes)
+            if result['stale']:
+                raise ValueError("Recovered breadth still stale")
+            LOG.info("MSK_BREADTH_OFFICIAL_DAILY coverage=%s",result['coverage'])
     if result['coverage'] < 80:
         raise ValueError(f"Insufficient Nifty basket quote coverage "
                          f"({result['coverage']}%); report withheld.")
@@ -411,7 +437,12 @@ def format_breadth(r):
     weak_day, strong_day = rising < 40, rising > 60
     short_breadth_ok = share20 is not None and share20 >= 50
 
-    if weak_day and short_breadth_ok:
+    if r.get("daily_price_basis","").startswith("Official NSE") and (
+            share20 is None or int(ma20.get("count") or 0) < .8 * valid):
+        stance = "🟡 <b>DAILY PARTICIPATION ONLY — trend confirmation incomplete</b>"
+        meaning = "Official daily participation is available; adjusted-history coverage is insufficient to confirm the underlying trend."
+        new_money = "Wait for verified trend and individual stock confirmation."
+    elif weak_day and short_breadth_ok:
         stance = "🟠 <b>CAUTIOUS — daily selling; short-term trend holding</b>"
         meaning = ("Most stocks fell in the last session, but most remain "
                    "above their 20-day average. Selling pressure is real; "
@@ -457,6 +488,8 @@ def format_breadth(r):
     ]
     if benchmark is not None:
         lines.append(f"Nifty 50: {benchmark:+.2f}%")
+    if r.get("daily_price_basis"):
+        lines.append("Daily source: " + html.escape(r["daily_price_basis"]))
 
     lines.extend([
         "",

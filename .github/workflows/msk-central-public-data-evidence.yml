@@ -127,8 +127,8 @@ jobs:
 
           captured = {}
           def observe(tickers, period, **kwargs):
-              frames = bulk_history(tickers, period, **kwargs)
-              captured[period] = frames
+              frames = bulk_history(tickers, period=period, **kwargs)
+              captured.setdefault(period, {}).update(frames)
               return frames
 
           report = run_probe(symbols, prior.isoformat(), [session.isoformat()], fetch=observe)

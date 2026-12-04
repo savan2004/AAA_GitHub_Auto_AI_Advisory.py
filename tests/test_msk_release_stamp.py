@@ -58,11 +58,41 @@ class ReleaseStampTests(unittest.TestCase):
         labels = [a.value for n in ast.walk(menu) if isinstance(n, ast.Call)
                   and isinstance(n.func, ast.Attribute) and n.func.attr == "add"
                   for a in n.args if isinstance(a, ast.Constant)]
-        self.assertEqual(len(labels), 6)
+        self.assertEqual(labels, ["🏗️ Portfolio Builder", "🩺 Portfolio Doctor",
+                                  "🔍 Stock Research", "🔥 Stocks Buzz",
+                                  "🏆 Top 5 Stocks", "💰 Mutual Fund Doctor"])
+        self.assertIn('kb.add("🆕 New Version", "🔙 Menu")',
+                      (Path(__file__).resolve().parents[1] / "main.py").read_text())
         refresh = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "cmd_menu")
         commands = [ast.literal_eval(k.value) for d in refresh.decorator_list if isinstance(d, ast.Call)
                     for k in d.keywords if k.arg == "commands"]
         self.assertIn(["menu", "version"], commands)
+
+    def test_invalid_conflicting_provider_metadata_fails_closed(self):
+        unavailable = "🆕 Version timestamp unavailable"
+        cases = [
+            {"RAILWAY_GIT_COMMIT_SHA": ""},
+            {"RAILWAY_GIT_COMMIT_SHA": "invalid"},
+            {"RAILWAY_GIT_COMMIT_SHA": COMMIT, "RENDER_GIT_COMMIT": "b"*40},
+            {"RAILWAY_GIT_COMMIT_SHA": COMMIT, "RENDER_GIT_COMMIT": ""},
+        ]
+        for env in cases:
+            with self.subTest(env=env):
+                write_build_stamp(self.path, environ=self.env)
+                self.assertEqual(release_banner(self.path, environ=env), unavailable)
+                with patch("msk_release_stamp.subprocess.check_output") as git:
+                    write_build_stamp(self.path, environ=env)
+                    git.assert_not_called()
+                self.assertEqual(release_banner(self.path, environ={}), unavailable)
+
+    def test_local_git_fallback_and_matching_provider_metadata(self):
+        with patch("msk_release_stamp.subprocess.check_output", return_value=COMMIT+"\n") as git:
+            write_build_stamp(self.path, environ={})
+            git.assert_called_once()
+        expected = release_banner(self.path, environ={})
+        self.assertIn("aaaaaaa", expected)
+        self.assertEqual(release_banner(self.path, environ={"RAILWAY_GIT_COMMIT_SHA": COMMIT,
+                                                            "RENDER_GIT_COMMIT": COMMIT}), expected)
 
     def test_real_menu_handler_single_message_and_menu_preserved(self):
         tree = ast.parse((Path(__file__).resolve().parents[1] / "main.py").read_text())

@@ -107,11 +107,64 @@ def _alternate_history(symbol, expected_session, minimum):
     return _recover_official_day(symbol, annual, expected_session, minimum)
 
 
-def verified_pdf_history(symbol, base_fetch, expected_session, alternate_fetch=None):
+def reconcile_pdf_history(symbol,history,expected_session,official,*,prior_fetch=None,now=None):
+    """Strict pre-render check against exact-session official OHLCV.
+
+    A conflicting final candle is removed only when the preceding raw bar
+    matches the official previous session and continuity is demonstrated.
+    Never change an observed historical bar or accept an unverified replacement.
+    """
+    from datetime import date,datetime
+    from portfolio_doctor_live import IST,previous_doctor_session,expected_doctor_session
+    from portfolio_doctor_bhavcopy import (official_daily_bar_matches,
+        reconcile_rejected_current_day)
+    from research_pdf_price_guard import public_pdf_reference
+    minimum=200 if symbol in ("SBIN","DLF") else 60
+    expected=date.fromisoformat(str(expected_session))
+    current=normalize_real_history(history,expected_session,minimum=minimum)
+    if current is not None and official_daily_bar_matches(current.iloc[-1],official):
+        return current
+    try:
+        now=now or datetime.now(IST)
+        if expected_doctor_session(now)!=expected:
+            return None
+        previous=previous_doctor_session(expected)
+        # Recheck exact prior OHLCV before stitching a conflicting or missing
+        # final bar. No substitution of another exchange or reporting date.
+        fetch=prior_fetch or public_pdf_reference
+        prior=fetch(previous,[symbol]).get(symbol)
+        if not prior or not official:
+            return None
+        base=normalize_real_history(history,str(previous),minimum=minimum-1)
+        if base is None or not official_daily_bar_matches(base.iloc[-1],prior):
+            return None
+        repaired=reconcile_rejected_current_day(base,prior=prior,latest=official,
+            previous_day=previous,expected_day=expected,now=now)
+        result=normalize_real_history(repaired,expected_session,minimum=minimum)
+        return result if result is not None and official_daily_bar_matches(result.iloc[-1],official) else None
+    except Exception as exc:
+        LOG.warning("MSK_PDF_RECONCILIATION_FAILED symbol=%s type=%s",symbol,type(exc).__name__)
+        return None
+
+
+def verified_pdf_history(symbol, base_fetch, expected_session, alternate_fetch=None, *, central_gate=None, official_reference=None, prior_fetch=None):
     """Latest confirmed full-year issuer OHLCV; recover only if base is stale."""
     # Keep the existing publisher's full-year minimum. Other research reports
     # previously accepted 60 sessions; do not silently increase their minimum.
     minimum = 200 if symbol in ("SBIN", "DLF") else 60
+    if central_gate is not None:
+        from msk_central_research_adapter_v4 import ResearchCentralGate
+        if not isinstance(central_gate, ResearchCentralGate):
+            raise ValueError("explicit central research gate required")
+    strict = official_reference is not None
+    if strict and (not isinstance(official_reference,dict) or symbol not in official_reference):
+        raise ValueError("Research report withheld: official daily reference missing")
+    def normalize_candidate(frame):
+        return (reconcile_pdf_history(symbol,frame,expected_session,official_reference[symbol],prior_fetch=prior_fetch)
+                if strict else normalize_real_history(frame,expected_session,minimum=minimum))
+    def accepted(frame):
+        return frame is not None and (central_gate is None or central_gate.matches(
+            symbol, frame, expected_session=expected_session))
     # Only the explicitly configured scheduled public-report worker uses disk
     # snapshots. Interactive and private calls preserve their existing path.
     import os
@@ -120,15 +173,19 @@ def verified_pdf_history(symbol, base_fetch, expected_session, alternate_fetch=N
         from msk_public_incremental_history import refresh_public_history
         incremental = refresh_public_history(symbol, expected_session, snapshot)
         if incremental is not None:
-            return incremental
+            if central_gate is None and not strict:
+                return incremental
+            incremental = normalize_candidate(incremental)
+            if accepted(incremental):
+                return incremental
     try:
         original = base_fetch(symbol, "1y")
-        verified = normalize_real_history(original, expected_session, minimum=minimum)
+        verified = normalize_candidate(original)
     except Exception as exc:
         LOG.warning("MSK_PDF_PRIMARY_FAILED symbol=%s type=%s",
                     symbol, type(exc).__name__)
         verified = None
-    if verified is not None:
+    if accepted(verified):
         return verified
     LOG.warning("MSK_PDF_STALE_PRIMARY symbol=%s required=%s", symbol, expected_session)
 
@@ -138,12 +195,12 @@ def verified_pdf_history(symbol, base_fetch, expected_session, alternate_fetch=N
 
     try:
         alternate = alternate_fetch(symbol)
-        verified = normalize_real_history(alternate, expected_session, minimum=minimum)
+        verified = normalize_candidate(alternate)
     except Exception as exc:
         LOG.warning("MSK_PDF_FRESH_ALT_FAILED symbol=%s type=%s",
                     symbol, type(exc).__name__)
         verified = None
-    if verified is None:
+    if not accepted(verified):
         raise ValueError(
             "Research report withheld: historical price session stale or "
             "unverified; no sufficient completed-session NSE OHLCV "

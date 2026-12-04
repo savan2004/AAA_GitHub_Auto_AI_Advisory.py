@@ -459,3 +459,14 @@ class BreadthTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class OfficialDailyCohortTests(unittest.TestCase):
+    def test_daily_changes_do_not_invent_adjusted_indicators(self):
+        data=frame()
+        report=calculate_breadth({"A":data,"B":data.iloc[:-1]},["A","B","C"],data,now=NOW,official_changes={"A":5.,"B":-2.,"C":3.})
+        self.assertEqual(report["valid"],3)
+        self.assertEqual(report["advances"],2)
+        self.assertEqual(report["ma20"]["count"],1)
+        self.assertEqual(report["coverage"],100.)
+        self.assertIn("Official NSE",report["daily_price_basis"])

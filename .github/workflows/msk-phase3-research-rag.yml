@@ -1,0 +1,24 @@
+name: MSK Phase 3 Grounded Research RAG
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'msk_research_rag.py'
+      - 'report_generator.py'
+      - 'research_filing_evidence.py'
+      - 'tests/test_msk_research_rag.py'
+      - '.github/workflows/msk-phase3-research-rag.yml'
+permissions:
+  contents: read
+jobs:
+  evidence-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m unittest discover -s tests -p 'test_msk_research_rag.py' -v
