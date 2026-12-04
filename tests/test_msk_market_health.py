@@ -1,5 +1,6 @@
 """Offline regression for dated institutional flows, derivatives and macro health."""
 import unittest
+import threading
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -23,6 +24,22 @@ FII_ROWS = [
 
 
 class MarketHealthFactorsTest(unittest.TestCase):
+    def test_cold_factors_do_not_block_or_start_duplicate_fetches(self):
+        started, release = threading.Event(), threading.Event()
+        def slow(_):
+            started.set()
+            release.wait(5)
+        with patch.object(h, "_CACHED", None), patch.object(h, "_FACTOR_REFRESH", None), \
+             patch.object(h, "get_factors", side_effect=slow) as refresh:
+            try:
+                self.assertEqual(h._button_factors(SESSION), {"session": str(SESSION)})
+                self.assertTrue(started.wait(1))
+                self.assertEqual(h._button_factors(SESSION), {"session": str(SESSION)})
+                refresh.assert_called_once_with(SESSION)
+            finally:
+                release.set()
+                if h._FACTOR_REFRESH is not None:
+                    h._FACTOR_REFRESH.join(1)
     def test_nse_cash_flow_requires_both_buy_and_sell_and_same_session(self):
         data = h.parse_fii_cash(FII_ROWS, SESSION)
         self.assertEqual(data["fii"]["net_cr"], 5736.55)
@@ -191,3 +208,13 @@ class MarketHealthFactorsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MarketHealthTechnicalCoverage(unittest.TestCase):
+    def test_small_or_stale_technical_sample_never_drives_verdict(self):
+        for metric in ({"pct":90,"count":1},{"pct":90,"count":600}):
+            message=h.format_market_health(dict(BREADTH,ma20=metric),{"session":str(SESSION)})
+            self.assertIn("DAILY BREADTH ONLY",message)
+        message=h.format_market_health(dict(BREADTH,technical_session="2026-01-01"),
+                                       {"session":str(SESSION)})
+        self.assertIn("DAILY BREADTH ONLY",message)

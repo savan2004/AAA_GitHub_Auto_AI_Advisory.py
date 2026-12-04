@@ -58,6 +58,12 @@ def rows_from_archive(raw, session):
 
 
 def load_final_rows(session, *, get=fetch):
+    # Injected fixture transports remain independent of environment flags.
+    if get is fetch:
+        from msk_central_archive_transport_v4 import mode, scheduled_archive
+        if mode()!="off":
+            source=scheduled_archive(session)
+            return (rows_from_archive(source.raw,session),source.url) if source else ({},None)
     for endpoint in ARCHIVES:
         url = endpoint.format(day=session.strftime("%Y%m%d"))
         try:

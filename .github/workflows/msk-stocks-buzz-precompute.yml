@@ -64,6 +64,8 @@ jobs:
       MSK_INDEX_DATABASE_URL: ${{ secrets.MSK_INDEX_DATABASE_URL }}
       MSK_BUZZ_ALLOW_SECONDARY_EOD: 'true'
       MSK_RESEARCH_ONLY: '1'
+      # Explicit opt-in after V4 isolated/live acceptance; unset keeps current behavior.
+      MSK_V4_ARCHIVE_MODE: ${{ vars.MSK_V4_SHARED_DAILY_ENABLED == '1' && 'writer' || 'off' }}
       TZ: Asia/Kolkata
       PYTHONUNBUFFERED: '1'
     steps:
