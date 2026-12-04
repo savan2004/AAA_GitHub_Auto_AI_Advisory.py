@@ -3,7 +3,7 @@ import unittest
 from datetime import date, datetime
 import pandas as pd
 from portfolio_doctor_live import IST
-from central_incremental_probe import reconcile_public_final_bar, recovered_incremental_parity
+from central_incremental_probe import reconcile_public_final_bar, recovered_incremental_parity, recover_missing_prior_seed
 
 PRIOR = date(2026, 11, 16)
 DAY = date(2026, 11, 17)
@@ -58,3 +58,31 @@ class ConflictRecoveryTests(unittest.TestCase):
         delta = self.full.tail(5).copy()
         delta.iloc[0, delta.columns.get_loc("Volume")] += 1
         self.assertFalse(self.parity(self.recover(), delta))
+
+
+class MissingHistoryRecoveryTests(unittest.TestCase):
+    setUp = ConflictRecoveryTests.setUp
+    recover = ConflictRecoveryTests.recover
+    parity = ConflictRecoveryTests.parity
+    def test_only_invalid_or_missing_prior_seeds_are_retried(self):
+        from unittest.mock import Mock
+        fetch = Mock(return_value={"DMART": self.full})
+        result = recover_missing_prior_seed(["DMART","INFY"], {"INFY":self.full},
+            prior=PRIOR, references={"DMART":BEFORE,"INFY":BEFORE}, fetch=fetch)
+        self.assertEqual(set(result), {"DMART"})
+        self.assertEqual(fetch.call_args.args[0], ["DMART"])
+        self.assertEqual(fetch.call_count, 1)
+        self.assertTrue(fetch.call_args.kwargs["adjusted"] is False)
+        self.assertEqual(fetch.call_args.kwargs["cache_ttl"], 0)
+        repaired = self.recover(frame=result["DMART"])
+        self.assertTrue(self.parity(repaired, self.full.tail(5)))
+
+    def test_retry_is_bounded_and_wrong_overlap_withheld(self):
+        from unittest.mock import Mock
+        symbols = ["S1","S2","S3","S4"]
+        wrong = dict(BEFORE, Volume=99999.)
+        fetch = Mock(side_effect=lambda ss, **kw: {ss[0]:self.full})
+        got = recover_missing_prior_seed(symbols, {}, prior=PRIOR,
+            references={s:wrong for s in symbols}, fetch=fetch)
+        self.assertEqual(got, {})
+        self.assertEqual(fetch.call_count, 3)

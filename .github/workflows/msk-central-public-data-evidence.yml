@@ -146,7 +146,7 @@ jobs:
           import json
           from datetime import datetime
           import pandas as pd
-          from central_incremental_probe import run_probe, reconcile_public_final_bar, recovered_incremental_parity
+          from central_incremental_probe import run_probe, reconcile_public_final_bar, recovered_incremental_parity, recover_missing_prior_seed
           from market_data import bulk_history
           from portfolio_doctor_bhavcopy import official_daily_bar_matches
           from msk_doctor_daily_v4 import DoctorDailyRows
@@ -177,6 +177,9 @@ jobs:
           report = run_probe(symbols, prior.isoformat(), [session.isoformat()], fetch=observe)
           agrees = official_daily_bar_matches
 
+          seeds = recover_missing_prior_seed(symbols, captured.get("1y", {}),
+              prior=prior, references=official[prior])
+          print(f"INCREMENTAL_PRIOR_SEEDS_RECOVERED={len(seeds)}", flush=True)
           certified = recovered = 0
           for symbol, record in report["symbols"].items():
               full = captured.get("1y", {}).get(symbol)
@@ -196,6 +199,12 @@ jobs:
               # The raw final bar can be present but wrong. Recover it only
               # from an independently matched preceding session; never label
               # the replacement as an independent Yahoo match.
+              seed = seeds.get(symbol)
+              if seed is not None:
+                  record["prior_seed_retry"] = True
+                  # Force official final reconstruction; never count a retried
+                  # baseline as the original independent raw parity result.
+                  full = seed.loc[seed.index <= pd.Timestamp(prior)].copy()
               if not verified and full is not None:
                   repaired = reconcile_public_final_bar(full, prior=prior_ref,
                       latest=latest_ref, prior_day=prior, session=session, now=now)

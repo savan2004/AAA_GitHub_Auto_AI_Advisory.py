@@ -96,6 +96,35 @@ def run_probe(symbols, previous_session, new_sessions, fetch=bulk_history):
             "delta_fetch_seconds": round(delta_seconds, 3), "symbols": results}
 
 
+def recover_missing_prior_seed(symbols, frames, *, prior, references, fetch=bulk_history):
+    """Retry up to three absent or independently rejected historical prefixes.
+
+    Preserve matching inputs. The recovered prefix is not raw probe parity;
+    callers must still compare the separately fetched delta and final archive.
+    """
+    from portfolio_doctor_bhavcopy import official_daily_bar_matches
+    if not 1 <= len(symbols) <= 10 or len(set(symbols)) != len(symbols):
+        raise ValueError("bounded unique sample required")
+    def accepted(symbol, frame):
+        prefix = validated_daily_history(frame, prior.isoformat())
+        return (prefix is not None and len(prefix) >= 60
+                and symbol in references
+                and official_daily_bar_matches(prefix.iloc[-1], references[symbol]))
+    missing = [s for s in symbols if s in references and not accepted(s, frames.get(s))][:3]
+    result = {}
+    for symbol in missing:
+        try:
+            incoming = fetch([symbol], period="1y", chunk_size=1, retries=0,
+                             max_fallbacks=0, cache_ttl=0, adjusted=False,
+                             download_timeout=12)
+            frame = (incoming or {}).get(symbol)
+            if accepted(symbol, frame):
+                result[symbol] = frame
+        except (ValueError, TypeError, KeyError, AttributeError, OSError):
+            continue
+    return result
+
+
 def reconcile_public_final_bar(frame, *, prior, latest, prior_day, session, now):
     """Reject a divergent last candle and recover only with exact prior overlap.
 
