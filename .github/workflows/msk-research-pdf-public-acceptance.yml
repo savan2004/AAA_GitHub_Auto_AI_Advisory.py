@@ -11,6 +11,7 @@ on:
       - 'research_pdf_fresh_history.py'
       - 'research_pdf_price_guard.py'
       - 'portfolio_doctor_bhavcopy.py'
+      - 'portfolio_doctor_live.py'
       - 'smart_chart_eod_recovery.py'
       - 'research_filing_evidence.py'
       - 'tests/test_equity_report_client_quality.py'
@@ -48,7 +49,6 @@ jobs:
           python - <<'PY'
           from datetime import datetime
           from pathlib import Path
-          from market_breadth import expected_completed_session
           from research_pdf_price_guard import verify_public_pdf_price, PublicPDFEvidenceError
           from msk_central_pdf_evidence_v4 import CentralPDFEvidence
           from portfolio_doctor_live import IST,expected_doctor_session,doctor_trading_session
@@ -57,8 +57,9 @@ jobs:
           from pdf_release_gate import validate_research_pdf
 
           symbols = ["DCXINDIA", "APLAPOLLO", "SBIN", "DMART"]
-          expected = expected_completed_session()
           now=datetime.now(IST)
+          # Use the same 17:00 IST EOD publication buffer as the Doctor worker.
+          expected = expected_doctor_session(now)
           scratch=TemporaryDirectory()
           central=CentralPDFEvidence(symbols,workdir=Path(scratch.name),as_of=now.date(),
               completed_session=lambda day: doctor_trading_session(day) and day<=expected_doctor_session(now))

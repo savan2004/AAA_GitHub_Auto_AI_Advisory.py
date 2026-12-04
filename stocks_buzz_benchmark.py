@@ -56,7 +56,12 @@ def _response_metadata(response):
     """Return bounded, non-body metadata for provider diagnostics."""
     headers = getattr(response, "headers", {}) or {}
     content_type = str(headers.get("Content-Type", headers.get("content-type", "unknown")))
-    content_type = "".join(ch for ch in content_type if ch.isprintable())[:80] or "unknown"
+    # Do not log header parameters or arbitrary server-controlled text.
+    media = content_type.split(";", 1)[0].strip().lower()
+    content_type = media if media in (
+        "application/json", "application/problem+json", "text/html",
+        "text/plain", "application/octet-stream", "application/xml",
+        "text/xml", "text/csv") else "unknown"
     content = getattr(response, "content", None)
     if content is None:
         text = getattr(response, "text", "")
@@ -66,7 +71,8 @@ def _response_metadata(response):
             size = len(content)
         except Exception:
             size = -1
-    return getattr(response, "status_code", None), content_type, size
+    status = getattr(response, "status_code", None)
+    return status if type(status) is int and 100 <= status <= 599 else None, content_type, size
 
 
 def recover_index(index_name, session, *, http=None, archive_text=None):
