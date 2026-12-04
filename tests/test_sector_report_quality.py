@@ -201,21 +201,40 @@ class SectorCompletedSessionCache(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             pdf = os.path.join(folder, "sector.pdf")
-            with open(pdf, "wb") as out:
-                out.write(b"%PDF-" + b"x" * 2048)
+            from reportlab.pdfgen import canvas
+            import hashlib
+            c=canvas.Canvas(pdf,pageCompression=0)
+            for i in range(3):
+                c.drawString(45,800,"Sectoral Update 13-Nov-2026")
+                for j in range(120):
+                    c.drawString(45,780-j*5,"Offline structural fixture; not live market data.")
+                c.showPage()
+            c.save()
             previous = {"path": pdf, "ts": 1.0,
-                        "session": date(2026, 11, 13), "summary": ["market"]}
+                        "session": date(2026, 11, 13), "summary": ["market"],
+                        "sha256":hashlib.sha256(Path(pdf).read_bytes()).hexdigest()}
             collect = Mock(side_effect=AssertionError("repeated slow download"))
             ns = load_functions("generate_sector_report_pdf", globals_={
                 "_gen_lock": threading.Lock(), "_cache": previous,
                 "_last_completed_session": lambda: date(2026, 11, 13),
                 "_prune_old_files": Mock(), "collect": collect,
-                "os": os, "time": time, "CACHE_TTL": 1800,
+                "os": os, "time": time, "CACHE_TTL": 1800, "OUTPUT_DIR": folder,
                 "logger": logging.getLogger(__name__),
             })
             self.assertEqual(ns["generate_sector_report_pdf"](),
                              (True, pdf, ["market"]))
             collect.assert_not_called()
+            # Same-size byte tamper must not be returned from warm cache.
+            from sector_report_snapshot import _check_file
+            with open(pdf,"r+b") as out:
+                out.seek(200)
+                old=out.read(1)
+                out.seek(200)
+                out.write(b"Z" if old!=b"Z" else b"Y")
+            with patch("sector_report_snapshot.load_verified_sector_report",return_value=None), \
+                 patch.dict(sys.modules,{"sector_report_drive":types.SimpleNamespace(load_sector_cloud=lambda **kw:None)}):
+                self.assertFalse(ns["generate_sector_report_pdf"]()[0])
+            collect.assert_called_once()
 
     def test_old_session_pdf_is_never_reused(self):
         import os

@@ -102,15 +102,9 @@ def _ret(c: pd.Series, k: int) -> Optional[float]:
 
 
 def _last_completed_session(now=None):
-    """Exclude unfinished NSE daily bars; no guessed holiday calendar."""
-    now = now or datetime.now(IST)
-    if now.tzinfo is None:
-        now = now.replace(tzinfo=IST)
-    now = now.astimezone(IST)
-    today = pd.Timestamp(now.date())
-    if now.weekday() < 5 and (now.hour, now.minute) >= (16, 0):
-        return today.date()
-    return (today - pd.offsets.BDay(1)).date()
+    """Reviewed exchange calendar and official final-archive buffer."""
+    from portfolio_doctor_live import expected_doctor_session
+    return expected_doctor_session(now)
 
 
 def _completed_bars(history, now=None):
@@ -243,14 +237,10 @@ def analyze(hist: Dict[str, pd.DataFrame], now=None) -> dict:
         raise ValueError("Nifty 50 history unavailable — cannot build the sector report.")
     nc = nifty["Close"]
     asof_date = pd.Timestamp(nifty.index[-1]).date()
-    # NSE holidays are NOT inferred from the weekday calendar; a flagged lag
-    # needs the exchange calendar checked rather than falsely claiming an outage.
-    expected_weekday = (pd.Timestamp(prepared.date()) if prepared.weekday() < 5
-                        and prepared.hour >= 16 else
-                        pd.Timestamp(prepared.date()) - pd.offsets.BDay(1)).date()
+    expected_weekday = _last_completed_session(prepared)
     freshness_warning = (
         f"DATA DATE WARNING: Nifty last recorded close {asof_date:%d-%b-%Y}; "
-        f"most recent expected weekday close {expected_weekday:%d-%b-%Y}. "
+        f"most recent expected completed NSE close {expected_weekday:%d-%b-%Y}. "
         "May reflect a market holiday or delayed provider. Verify NSE calendar "
         "and updated candles before relying on levels."
         if asof_date < expected_weekday else None
@@ -854,6 +844,8 @@ def _outlook(R, story):
         "Risk flag = 20-session annualised volatility, trend and sampled 50EMA breadth. It is NOT a recommended position size, price target or forecast.",
         "The rotation quadrant reflects the last ~10 weeks against each sector's 50-day relative-strength average, so a sector can sit in "
         "“Leading” while its 3-month return still ranks low (or the reverse). The stance score blends both views.",
+        "New reports verify latest index closes and sampled equity OHLCV against official session archives; "
+        "historical provider candles are structure-checked, not independently certified.",
         "Sector indices and constituent groups do not always match one-for-one (e.g. Nifty Metal, PSE, Media and Financial Services have no mapped group), so breadth columns show “—” for them.",
     ])
     story += [Spacer(1, 8), rg.HRFlowable(width="100%", thickness=0.5, color=rg.BORDER, spaceAfter=5),
@@ -887,38 +879,14 @@ def collect(progress_cb=None) -> Dict[str, pd.DataFrame]:
     syms = [t for _, t, _, _ in INDICES]
     for lst in SECTOR_STOCKS.values():
         syms += [s.upper() for s in lst]
-    hist = bulk_history(syms, "1y", chunk_size=100, progress_cb=progress_cb, cache_ttl=CACHE_TTL)
-    # Heavy recovery is restricted to the scheduled public research worker.
-    # Never add a new long-running provider path to the Telegram request.
-    if os.getenv("MSK_RESEARCH_ONLY") != "1":
-        return hist
-    from stocks_buzz_benchmark import recover_index, load_index_archive
-    from smart_chart_eod_recovery import ArchiveRecovery
+    from sector_report_evidence import verify_sector_history
     session = _last_completed_session()
-    clean = _completed_bars(hist)
-    missing = [(name,ticker) for name,ticker,_,_ in INDICES
-               if ticker not in clean or len(clean[ticker])<70
-               or pd.Timestamp(clean[ticker].index[-1]).date()!=session]
-    if missing:
-        archive_text = load_index_archive(session)
-        if archive_text:
-            for name,ticker in missing:
-                rows = recover_index(name.upper(),session,archive_text=archive_text)
-                if rows:
-                    hist[ticker] = pd.DataFrame(rows,columns=["Date","Open","High","Low","Close"]).set_index("Date")
-                    logger.info("MSK_SECTOR_INDEX_RECOVERED ticker=%s session=%s",ticker,session)
-    stale = [s for s in dict.fromkeys(syms) if not s.startswith("^")
-             and s in clean and pd.Timestamp(clean[s].index[-1]).date()!=session]
-    if stale:
-        recovery = ArchiveRecovery((s+".NS" for s in stale),session)
-        for symbol in stale:
-            try:
-                repaired = recovery(symbol+".NS",clean[symbol])
-                if repaired is not None:
-                    hist[symbol] = repaired
-            except Exception as exc:
-                logger.warning("MSK_SECTOR_EOD_RECOVERY_FAILED type=%s",type(exc).__name__)
-    return hist
+    scheduled = os.getenv("MSK_RESEARCH_ONLY") == "1"
+    hist = bulk_history(syms,"1y",chunk_size=100,progress_cb=progress_cb,
+                        cache_ttl=CACHE_TTL,retries=1 if scheduled else 0,
+                        max_fallbacks=12 if scheduled else 0,download_timeout=20)
+    equities = [s for s in dict.fromkeys(syms) if not s.startswith("^")]
+    return verify_sector_history(hist,INDICES,equities,session,allow_recovery=scheduled)
 
 
 def assemble(hist: Dict[str, pd.DataFrame]) -> dict:
@@ -954,26 +922,45 @@ def generate_sector_report_pdf(progress_cb=None) -> Tuple[bool, str, List[str]]:
         # Reuse only a readable PDF generated for the expected completed
         # session; an old-session/partial PDF must never be sent as current.
         current_session = _last_completed_session()
+        import hashlib
+        from sector_report_snapshot import _check_file
+        def checked_digest(path):
+            if not path or os.path.getsize(path)>15_000_000:
+                raise ValueError("Sector PDF size invalid")
+            _check_file(path,session=current_session)
+            with open(path,"rb") as stream:
+                raw=stream.read(15_000_001)
+            if len(raw)>15_000_000:
+                raise ValueError("Sector PDF size invalid")
+            return hashlib.sha256(raw).hexdigest()
         cached_path = _cache.get("path")
-        if (cached_path and _cache.get("session") == current_session and
-                isinstance(_cache.get("summary"), list) and
-                os.path.isfile(cached_path) and
-                os.path.getsize(cached_path) >= 1024):
-            logger.info("SECTOR_REPORT_SESSION_CACHE_HIT session=%s", current_session)
-            return True, cached_path, _cache["summary"]
+        if (cached_path and _cache.get("session")==current_session and
+                isinstance(_cache.get("summary"),list) and _cache["summary"]):
+            try:
+                if _cache.get("sha256")==checked_digest(cached_path):
+                    logger.info("SECTOR_REPORT_SESSION_CACHE_HIT session=%s",current_session)
+                    return True,cached_path,_cache["summary"]
+            except Exception as exc:
+                logger.warning("SECTOR_WARM_CACHE_REJECTED type=%s",type(exc).__name__)
+            _cache.update(path=None,summary=None,session=None,sha256=None)
         # Render ephemeral disk loses PDFs after a restart. The research-only
         # snapshot can serve the same completed NSE session without a
         # 250-constituent cold network scan. Corrupt or stale rows fail closed.
         try:
             from sector_report_snapshot import load_verified_sector_report
-            from sector_report_drive import load_sector_cloud
-            restored = (load_sector_cloud(output_dir=OUTPUT_DIR)
-                        or load_verified_sector_report(output_dir=OUTPUT_DIR))
+            restored = load_verified_sector_report(output_dir=OUTPUT_DIR)
+            if restored is None:
+                from sector_report_drive import load_sector_cloud
+                restored = load_sector_cloud(output_dir=OUTPUT_DIR)
             if restored:
-                path, summary = restored
-                _cache.update(ts=time.time(), path=path, summary=summary,
-                              session=current_session)
-                return True, path, summary
+                path,summary=restored
+                digest=checked_digest(path)
+                if _last_completed_session()!=current_session:
+                    raise ValueError("Sector session changed during cache read")
+                if not isinstance(summary,list) or not summary or not all(isinstance(x,str) and x.strip() for x in summary):
+                    raise ValueError("Sector summary unavailable")
+                _cache.update(ts=time.time(),path=path,summary=summary,session=current_session,sha256=digest)
+                return True,path,summary
         except Exception as exc:
             logger.warning("SECTOR_NEON_CACHE_MISS type=%s", type(exc).__name__)
         _prune_old_files()
@@ -988,12 +975,12 @@ def generate_sector_report_pdf(progress_cb=None) -> Tuple[bool, str, List[str]]:
             build_pdf(R, out)
             summ = summary_lines(R)
             observed_session = datetime.strptime(R["asof"], "%d-%b-%Y").date()
-            from sector_report_snapshot import _check_file
-            _check_file(out, session=observed_session)
+            digest=checked_digest(out)
+            if _last_completed_session()!=observed_session:
+                raise ValueError("Sector session changed during report generation")
             from sector_report_drive import store_sector_cloud
-            store_sector_cloud(R, out, summ)
-            _cache.update(ts=time.time(), path=out, summary=summ,
-                          session=observed_session)
+            store_sector_cloud(R,out,summ)
+            _cache.update(ts=time.time(),path=out,summary=summ,session=observed_session,sha256=digest)
             return True, out, summ
         except ValueError as e:
             return False, str(e), []
