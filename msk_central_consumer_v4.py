@@ -13,7 +13,7 @@ from msk_central_evidence_v4 import EvidenceKey, Resolution, valid_receipt
 
 FIELDS = ("open", "high", "low", "close", "volume")
 PRODUCTS = frozenset(("doctor", "builder", "research_pdf", "smart_chart",
-                      "top5", "stocks_buzz", "scanner"))
+                      "top5", "stocks_buzz", "scanner", "market_health"))
 MAX_SYMBOLS_PER_READ = 10
 
 

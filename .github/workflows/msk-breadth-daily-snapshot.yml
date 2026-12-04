@@ -53,6 +53,8 @@ jobs:
     env:
       MSK_INDEX_DATABASE_URL: ${{ secrets.MSK_INDEX_DATABASE_URL }}
       MSK_RESEARCH_ONLY: '1'
+      # Explicit opt-in after V4 isolated/live acceptance; unset keeps current behavior.
+      MSK_V4_ARCHIVE_MODE: ${{ vars.MSK_V4_SHARED_DAILY_ENABLED == '1' && 'reader' || 'off' }}
       PYTHONUNBUFFERED: '1'
       TZ: Asia/Kolkata
     steps:
