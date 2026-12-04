@@ -9,7 +9,8 @@ import unittest
 
 from scripts.msk_magazine_monthly import (
     DEFAULT_MASTER, MagazineError, audit_pdf, first_monday,
-    generate, is_monthly_due, issue_for, load_master, validate_evidence,
+    generate, is_monthly_due, issue_for, scheduled_issue_mode, load_master,
+    validate_evidence,
 )
 
 
@@ -42,13 +43,54 @@ class MagazineMonthlyTests(unittest.TestCase):
     def test_github_archives_monthly_pdf_as_unpublished_draft_only(self):
         workflow = (Path(__file__).resolve().parents[1] /
                     ".github/workflows/msk-magazine-monthly.yml").read_text()
-        self.assertIn('cron: "30 2 * * 1"', workflow)
+        self.assertIn('cron: "30 2 * * *"', workflow)
         self.assertIn("gh release create", workflow)
+        self.assertIn("gh release upload", workflow)
         self.assertIn("--draft", workflow)
         self.assertIn("contents: write", workflow)
         self.assertIn("GITHUB_RUN_ID", workflow)
+        self.assertIn("continuation", workflow)
+        self.assertIn("TAG=\"msk-magazine-${ISSUE}-draft\"", workflow)
+        self.assertIn("retention-days: 90", workflow)
         self.assertNotIn("gh release publish", workflow)
         self.assertNotIn("sendDocument", workflow)
+        self.assertNotIn('draft-${RUN_ID}', workflow)
+        self.assertIn('gh release download "$TAG" --pattern "ledger.json" --dir "$PREVIOUS"', workflow)
+        self.assertIn('test -f "$PREVIOUS/ledger.json"', workflow)
+        self.assertIn('"source_date": manifest.get("source_date")', workflow)
+        self.assertIn('"source_fetch_failures": manifest.get("source_fetch_failures", [])', workflow)
+
+    def test_daily_schedule_starts_on_first_monday_and_continues(self):
+        first = datetime(2026, 12, 7, 2, 30, tzinfo=timezone.utc)
+        next_day = datetime(2026, 12, 8, 2, 30, tzinfo=timezone.utc)
+        self.assertEqual(scheduled_issue_mode(first, "schedule"),
+                         ("2026-12", "first_monday"))
+        self.assertEqual(scheduled_issue_mode(next_day, "schedule"),
+                         ("2026-12", "continuation"))
+        nov30 = datetime(2026, 11, 30, 2, 30, tzinfo=timezone.utc)
+        self.assertEqual(scheduled_issue_mode(nov30, "schedule"),
+                         ("2026-11", "continuation"))
+
+    def test_scheduled_issue_waits_until_first_monday_kickoff(self):
+        before_kickoff = datetime(2026, 12, 1, 2, 30, tzinfo=timezone.utc)
+        self.assertEqual(scheduled_issue_mode(before_kickoff, "schedule"),
+                         ("2026-12", "not_due"))
+
+    def test_manual_run_allows_current_or_past_issue_but_not_future(self):
+        now = datetime(2026, 11, 25, 2, 30, tzinfo=timezone.utc)
+        self.assertEqual(scheduled_issue_mode(now, "workflow_dispatch", "2026-10"),
+                         ("2026-10", "manual"))
+        self.assertEqual(scheduled_issue_mode(now, "workflow_dispatch"),
+                         ("2026-11", "manual"))
+        with self.assertRaises(MagazineError):
+            scheduled_issue_mode(now, "workflow_dispatch", "2026-12")
+
+    def test_daily_schedule_requires_timezone_and_supported_event(self):
+        with self.assertRaises(MagazineError):
+            scheduled_issue_mode(datetime(2026, 12, 7, 8), "schedule")
+        with self.assertRaises(MagazineError):
+            scheduled_issue_mode(datetime(2026, 12, 7, 8, tzinfo=timezone.utc),
+                                "pull_request")
 
     def test_first_mondays(self):
         self.assertEqual(first_monday(2026, 11), date(2026, 11, 2))
