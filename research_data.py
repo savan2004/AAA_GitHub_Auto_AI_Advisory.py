@@ -25,6 +25,7 @@ Any field can be None.
 import re
 import time
 import calendar
+import math
 import logging
 import threading
 from datetime import date, datetime
@@ -127,8 +128,9 @@ def _num(txt) -> Optional[float]:
     if t in ("", "-", "--", "—", "NA", "N/A"):
         return None
     try:
-        return float(t)
-    except ValueError:
+        value = float(t)
+        return value if math.isfinite(value) else None
+    except (ValueError, OverflowError):
         return None
 
 
@@ -143,9 +145,13 @@ def _table_to_rows(table: List[List[str]]) -> tuple:
     header = table[0][1:]
     rows = {}
     for r in table[1:]:
-        if len(r) < 2:
+        # A missing middle cell would shift all subsequent financial periods.
+        if len(r) != len(header) + 1:
             continue
-        rows[_clean_label(r[0])] = [_num(x) for x in r[1:]]
+        label = _clean_label(r[0])
+        if label in rows:
+            return [], {}
+        rows[label] = [_num(x) for x in r[1:]]
     return header, rows
 
 
@@ -289,7 +295,7 @@ def parse_years(html: str) -> List[dict]:
         def g(arr):
             return arr[i] if arr is not None and i < len(arr) else None
         e, r = at(eq_cap, bs_hdr, lab), at(reserves, bs_hdr, lab)
-        nw = (e or 0) + r if r is not None else None
+        nw = e + r if e is not None and r is not None else None
         out.append({
             "label": lab, "revenue": g(sales), "op_profit": g(op), "opm": g(opm),
             "net_profit": g(npf), "eps": g(eps),
@@ -415,7 +421,7 @@ def _yrow(df, *names):
 def _cr(v):
     try:
         f = float(v)
-        if f != f:                                   # NaN
+        if not math.isfinite(f):                      # NaN or infinity
             return None
         return round(f / 1e7, 2)
     except (TypeError, ValueError):
@@ -581,16 +587,39 @@ def get_statements(sym: str, today: Optional[date] = None) -> Optional[dict]:
     s_fresh = freshness(s_quarters, today) if s_quarters else {"status": "MISSING"}
 
     y_years, y_quarters = [], []
-    if len(s_years) < 4 or s_fresh["status"] != "FRESH":
+    latest_core_missing = not s_quarters or any(s_quarters[-1].get(k) is None
+        for k in ("revenue", "net_profit", "eps"))
+    if len(s_years) < 4 or s_fresh["status"] != "FRESH" or latest_core_missing:
         try:
             y = _yahoo_statements(sym)
             y_years, y_quarters = y["years"], y["quarters"]
         except Exception as e:
             logger.info(f"[research_data] yahoo statements {sym}: {str(e)[:100]}")
 
-    years, ysrc = _fresher(s_years, y_years)
-    quarters, qsrc = _fresher(s_quarters, y_quarters)
+    cutoff = today or date.today()
+    def usable(rows):
+        dated = {}
+        conflicts = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            end = period_end(str(row.get("label") or ""))
+            if end is None or end > cutoff:
+                continue
+            if all(row.get(k) is None for k in ("revenue", "net_profit", "eps")):
+                continue
+            if end in dated and dated[end] != row:
+                conflicts.add(end)
+            dated[end] = row
+        return [dated[d] for d in sorted(dated) if d not in conflicts]
+    years, ysrc = _fresher(usable(s_years), usable(y_years))
+    quarters, qsrc = _fresher(usable(s_quarters), usable(y_quarters))
     if not years and not quarters:
+        # Discover a public filing lead but preserve the no-data return contract.
+        # The bounded cache is internal to the optional discovery module.
+        if today is None:
+            from msk_ai_data_recovery import discover_filing
+            discover_filing(sym, expected_latest_quarter(cutoff), ["latest_quarter", "annual_history"], today=cutoff)
         _cset(f"stm_{sym}", {}, ttl=45)
         logger.warning("[research_data] %s annual/quarter statements unavailable "
                        "from both sources; short retry cache (45s)", sym)
@@ -603,6 +632,18 @@ def get_statements(sym: str, today: Optional[date] = None) -> Optional[dict]:
         "unit": "₹ Cr", "years": years, "quarters": quarters, "layout": ext.get("layout", "corporate"),
     }
     result["freshness"] = freshness(quarters, today) if quarters else {"status": "MISSING"}
+    # AI is permitted to locate a filing candidate, never to fill a number.
+    missing = [k for k in ("revenue", "net_profit", "eps")
+               if not quarters or quarters[-1].get(k) is None]
+    if result["freshness"].get("status") != "FRESH":
+        missing.append("latest_quarter")
+    if len(years) < 4:
+        missing.append("annual_history")
+    if missing:
+        from msk_ai_data_recovery import discover_filing
+        lead = discover_filing(sym, expected_latest_quarter(cutoff), missing, today=cutoff)
+        if lead.get("status") != "disabled":
+            result["ai_recovery"] = lead
     if today is None:
         # Partial or stale statements must be refreshed much sooner than a
         # verified multi-year, current-quarter source response.
@@ -674,16 +715,35 @@ def get_consensus(sym: str, ltp: float) -> Optional[dict]:
 # Derived metrics from statements (used by the research engine)
 # ══════════════════════════════════════════════════════════════════════════
 def cagr(first: Optional[float], last: Optional[float], years: float) -> Optional[float]:
-    try:
-        if first is None or last is None or years <= 0 or first <= 0 or last <= 0:
-            return None
-        return ((last / first) ** (1.0 / years) - 1) * 100
-    except Exception:
+    """Annualized compound growth; undefined for nonpositive or nonfinite inputs."""
+    if any(isinstance(x,bool) for x in (first,last,years)):
         return None
+    try:
+        a,b,n=map(float,(first,last,years))
+        if not all(math.isfinite(x) and x>0 for x in (a,b,n)):
+            return None
+        # Log difference avoids overflowing the endpoint ratio.
+        growth=math.expm1((math.log(b)-math.log(a))/n)*100
+        return growth if math.isfinite(growth) else None
+    except (ValueError,TypeError,OverflowError):
+        return None
+
+
+def consecutive_statement_rows(rows, intervals, months):
+    """Require exact chronological, equally spaced fiscal periods, not row count."""
+    if type(intervals) is not int or intervals<1 or months not in (3,12) or len(rows)<=intervals:
+        return None
+    selected=rows[-(intervals+1):]
+    if not all(isinstance(r,dict) and isinstance(r.get("label"),str) for r in selected):
+        return None
+    ends=[period_end(r["label"]) for r in selected]
+    if any(d is None for d in ends) or any(_months_between(a,b)!=months for a,b in zip(ends,ends[1:])):
+        return None
+    return selected
 
 
 def series_cagr(rows: List[dict], key: str, years: int) -> Optional[float]:
-    vals = [r.get(key) for r in rows]
-    if len(vals) <= years:
+    selected=consecutive_statement_rows(rows,years,12)
+    if selected is None:
         return None
-    return cagr(vals[-(years + 1)], vals[-1], years)
+    return cagr(selected[0].get(key),selected[-1].get(key),years)

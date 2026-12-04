@@ -1,0 +1,24 @@
+name: MSK Phase 3 Technical Math QA
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'msk_indicator_math.py'
+      - 'research_engine.py'
+      - 'tests/test_msk_phase3_technical_math.py'
+      - '.github/workflows/msk-phase3-technical-math.yml'
+permissions:
+  contents: read
+jobs:
+  indicator-reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install numpy==1.26.4 pandas==2.2.2
+      - run: python -m unittest discover -s tests -p 'test_msk_phase3_technical_math.py' -v

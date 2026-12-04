@@ -115,7 +115,7 @@ def verified_completed_daily_frame(frame, *, now=None):
         raise PortfolioDoctorError("NO_PRICES") from None
 
 
-def recover_fresh_daily_for_doctor(symbol, *, now=None, fetchers=None):
+def recover_fresh_daily_for_doctor(symbol, *, now=None, fetchers=None, official_pair=None):
     """Repair a stale primary quote using independent full OHLCV histories.
 
     Only inside the disposable, log-suppressed Doctor worker. Each alternate
@@ -137,10 +137,21 @@ def recover_fresh_daily_for_doctor(symbol, *, now=None, fetchers=None):
         )
     for fetch in fetchers:
         try:
-            frame = _clean_frame(fetch())
-            if frame is None:
-                continue
-            fresh = verified_completed_daily_frame(frame, now=now)
+            raw = fetch()
+            if official_pair is not None:
+                from portfolio_doctor_bhavcopy import reconcile_rejected_current_day
+                expected = expected_doctor_session(now)
+                fresh = reconcile_rejected_current_day(
+                    raw, prior=official_pair[0], latest=official_pair[1],
+                    previous_day=previous_doctor_session(expected),
+                    expected_day=expected, now=now)
+                if fresh is None:
+                    continue
+            else:
+                frame = _clean_frame(raw)
+                if frame is None:
+                    continue
+                fresh = verified_completed_daily_frame(frame, now=now)
             closes = fresh["Close"].dropna()
             if len(closes) >= 20:
                 return fresh
@@ -242,8 +253,8 @@ def price_holdings(holdings, *, include_frames=False):
         # daily history lags). Append only after official prior-session OHLC
         # agrees with the original full historical series.
         try:
-            from portfolio_doctor_bhavcopy import recover_from_public_bhavcopy
-            official = recover_from_public_bhavcopy(
+            from market_data import recover_verified_eod_frames
+            official = recover_verified_eod_frames(
                 frames, [sym for sym in stale_symbols if sym in nse_symbols], now=now)
             for sym, fresh in official.items():
                 frames[sym] = fresh
@@ -270,6 +281,45 @@ def price_holdings(holdings, *, include_frames=False):
                     frames[sym] = recovered
                     failures.pop(sym, None)
                     price_sources[sym] = "Verified alternate daily OHLCV"
+    # Cross-check both a fresh primary and any fresh alternate against the
+    # public NSE file. Already overlap-verified archive repairs need no repeat.
+    current = [sym for sym in nse_symbols if sym not in failures and
+               not price_sources[sym].startswith("NSE EOD bhavcopy")]
+    if current:
+        try:
+            from market_data import crosscheck_doctor_current_frames
+        except ImportError:
+            crosscheck_doctor_current_frames = None
+        if crosscheck_doctor_current_frames is not None:
+            confirmed, repaired, conflicts = crosscheck_doctor_current_frames(
+                frames, current, now=now)
+            for sym in current:
+                if sym in confirmed:
+                    price_sources[sym] = "NSE EOD bhavcopy matched completed OHLCV"
+                elif sym in repaired:
+                    frames[sym] = repaired[sym]
+                    price_sources[sym] = "NSE EOD bhavcopy + verified prior-session OHLCV history"
+                elif sym not in conflicts:
+                    price_sources[sym] = "Completed provider OHLCV; NSE cross-check unavailable"
+            # A known conflict cannot fall through to the ordinary freshness-only
+            # acceptance path, even if the alternate has the right date.
+            for sym in conflicts:
+                failures[sym] = "NO_PRICES"
+            retry = [sym for sym, pair in conflicts.items() if pair[0] is not None
+                     and price_sources[sym] != "Verified alternate daily OHLCV"]
+            if retry:
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=min(3, len(retry))) as pool:
+                    pending = [(sym, pool.submit(recover_fresh_daily_for_doctor, sym,
+                                                 now=now, official_pair=conflicts[sym]))
+                               for sym in retry]
+                    for sym, future in pending:
+                        candidate = future.result()
+                        if candidate is not None:
+                            frames[sym] = candidate
+                            failures.pop(sym, None)
+                            price_sources[sym] = (
+                                "NSE EOD bhavcopy + verified alternate prior-session OHLCV history")
     # Explicit BSE requests never enter NSE recovery. Bare-symbol BSE fallback
     # requires exact provider identity and does not replace an existing NSE
     # history merely because its latest candle is stale.
@@ -413,8 +463,8 @@ def run_isolated_memory(filename, payload, timeout=150, *, audit=False):
             titles = [page.extract_text() or "" for page in pdf.pages]
             required = (
                 "01 / PORTFOLIO DASHBOARD",
-                "02 / HOLDING-WISE VERIFIED RESULTS",
-                "03 / HOLDING-WISE VERIFIED RESULTS",
+                "02 / YOUR STOCKS, ONE BY ONE",
+                "03 / YOUR STOCKS, ONE BY ONE",
                 "04 / NIFTY 500 INDUSTRY-PEER WATCHLIST",
                 "05 / RISK, SOURCES AND LIMITS",
             )
@@ -424,8 +474,11 @@ def run_isolated_memory(filename, payload, timeout=150, *, audit=False):
                            for i, t in enumerate(titles))):
                 raise PortfolioDoctorError("PDF_FAILED")
             symbols = [row["symbol"] for row in submitted]
-            if any(symbol + " | Qty" not in titles[1 + i // 5]
+            if any(symbol not in titles[1 + i // 5]
                    for i, symbol in enumerate(symbols)):
+                raise PortfolioDoctorError("PDF_FAILED")
+            if any("Shares" not in titles[1 + i // 5]
+                   for i in range(len(symbols))):
                 raise PortfolioDoctorError("PDF_FAILED")
             first_dossier = 5
             if count > 5 and "06 / HISTORICAL RISK" in titles[5]:

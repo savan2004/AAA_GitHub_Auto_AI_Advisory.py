@@ -33,6 +33,18 @@ _TRANSITIONS = {
 # Reconcile the original XML numerically to that independent signed statement;
 # neither the stale identifier nor the PDF alone can authorize publication.
 _STALE_METADATA = {
+    # Signed NSE submission, 30 January 2025, consolidated results page 3:
+    # quarter revenue 577069 lakh, total PAT 131160 lakh (not parent-only PAT).
+    # The current ISIN must additionally be observed in the dated official
+    # final CM archive before accepting the stale legacy metadata route.
+    ("BEL","INE263A01024",date(2024,12,31),"consolidated"): {
+        "metadata_isin":"INE263A01016",
+        "filing_dates":("2025-01-30",),
+        "signed_statement_url":"https://nsearchives.nseindia.com/corporate/BEL_30012025140548_NSE_SIGNED.pdf",
+        "issuer_revenue_cr":"5770.69",
+        "issuer_profit_cr":"1311.60",
+        "identity_archive_date":"2024-12-31",
+    },
     ("DIXON","INE935N01020",date(2024,12,31),"consolidated"): {
         "metadata_isin":"INE935N01012",
         "filing_dates":("2025-01-20","2025-01-21"),
@@ -80,6 +92,26 @@ def _discover_stale(member,evidence,period_end,discover,record):
     return {**obs,"reviewed_stale_metadata":record}
 
 
+def _historical_archive_identity(member, day):
+    """Prove the actual dated symbol/ISIN using the Central V4 final archive."""
+    from hashlib import sha256
+    from scripts.msk_central_500_evidence import ARCHIVES, archive_rows, fetch
+    for template in ARCHIVES:
+        url=template.format(day=day.strftime("%Y%m%d"))
+        try:
+            raw=fetch(url,4_000_000)
+            accepted,rejected=archive_rows(raw,{member.symbol:member.isin},day,
+                                            series={member.symbol:"EQ"})
+            if accepted=={member.symbol} and not rejected:
+                return {"session":day.isoformat(),"source_url":url,
+                        "sha256":sha256(raw).hexdigest(),"isin":member.isin}
+            # Valid official file with a contradictory identity: don't shop mirrors.
+            break
+        except (OSError,ValueError,TypeError,KeyError):
+            continue
+    raise EvidenceError("STALE_METADATA_HISTORICAL_IDENTITY_UNVERIFIED")
+
+
 def _verify_stale(member,evidence,period_end,discovery,verify,record):
     if record != reviewed_stale_metadata(member,period_end,evidence.scope):
         raise EvidenceError("STALE_METADATA_UNREVIEWED")
@@ -101,8 +133,12 @@ def _verify_stale(member,evidence,period_end,discovery,verify,record):
         amounts_match=False
     if not amounts_match:
         raise EvidenceError("STALE_METADATA_SIGNED_STATEMENT_MISMATCH")
+    receipt={}
+    if record.get("identity_archive_date"):
+        receipt["historical_archive_identity"]=_historical_archive_identity(
+            member,date.fromisoformat(record["identity_archive_date"]))
     return {**obs,"isin":member.isin,"filing_isin":old.isin,
-            "reviewed_stale_metadata":record,"publication_status":"WITHHELD"}
+            "reviewed_stale_metadata":record,**receipt,"publication_status":"WITHHELD"}
 
 
 def reviewed_transition(member, period_end):
