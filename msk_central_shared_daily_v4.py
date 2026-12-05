@@ -65,16 +65,31 @@ class PostgresArchiveStore:
                 CHECK (observed_on >= session))""")
 
     def load(self, session):
+        return self.lookup(session)[1]
+
+    def lookup(self, session):
+        """Distinguish a collectable miss from immutably withheld evidence."""
         if type(session) is not date:
             raise ValueError("exact session required")
         with self.connect() as db:
             db.execute("SET TRANSACTION READ ONLY")
             db.execute("SET LOCAL statement_timeout = '5000ms'")
-            row = db.execute(f"SELECT observed_on,source_url,digest,raw,conflict FROM {TABLE} WHERE session=%s AND octet_length(raw)<=%s",
-                             (session, MAX_ARCHIVE)).fetchone()
-        if row is None or row[4]:
-            return None
-        return SourceArchive(session, row[0], row[1], str(row[2]).strip(), bytes(row[3]))
+            row = db.execute(f"""SELECT observed_on,source_url,digest,conflict,raw IS NULL,
+                CASE WHEN NOT conflict AND octet_length(raw)<=%s THEN raw END
+                FROM {TABLE} WHERE session=%s""", (MAX_ARCHIVE, session)).fetchone()
+        if row is None:
+            return "missing", None
+        observed_on, url, digest, conflict, archived, raw = row
+        if conflict:
+            return "conflict", None
+        if archived:
+            return "archived", None
+        if raw is not None:
+            try:
+                return "retained", SourceArchive(session, observed_on, url, str(digest).strip(), bytes(raw))
+            except ValueError:
+                pass
+        return "invalid_archive", None
 
     def retain(self, source):
         if not isinstance(source, SourceArchive):
@@ -126,7 +141,8 @@ class PostgresArchiveStore:
             if not row[3]:
                 return "already_archived"
             newer = db.execute(f"""SELECT count(*) FROM {TABLE}
-                WHERE session>%s AND raw IS NOT NULL AND NOT conflict""",
+                WHERE session>%s AND raw IS NOT NULL AND NOT conflict
+                  AND encode(sha256(raw),'hex')=digest""",
                 (restored.session,)).fetchone()[0]
             if newer < PROTECTED_RECENT_SESSIONS:
                 return "withheld_recent"
@@ -185,9 +201,11 @@ class SharedDailyGateway:
         if not self._completed(session, observed_on):
             return {"status":"withheld_uncompleted_session"}
         try:
-            source = self.store.load(session)
+            state, source = self.store.lookup(session)
         except Exception:
             return {"status":"withheld_store_failure"}
+        if state not in ("missing", "retained"):
+            return {"status":f"withheld_{state}", "publication_allowed":False}
         candidates = ((source.url, source.raw, source.observed_on),) if source else ()
         def sources():
             yield from candidates

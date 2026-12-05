@@ -15,8 +15,8 @@ The eight roles do not automatically switch production data paths.
   extras); preserve approved overflow policy and persistent quota.
 - Perform exact-session independently cross-checked live acceptance,
   measured database size/retention, safe writer ownership, and migration
-  permissions. Eight retained session documents are a safety cap, not a
-  long-term retention policy; reviewed pruning or archive migration needed.
+  permissions. Eight retained session documents are the hot storage cap.
+  Verify the destination and rehearse cold backup and restore before activation.
 - Wire product-specific runtime gates behind independent default-off flags.
   Existing consumers retain their additional history, quality, trade and
   delivery rules. Market Health requires its own integration test.
@@ -88,3 +88,102 @@ Archived sessions retain their metadata and conflict state and are withheld
 by hot readers. A replay cannot refill the slot, and a different digest
 still records a conflict. Schedule or provision the cold-copy and restore
 process separately before public activation.
+
+## Archive capacity and recovery
+
+An existing writer schema can run `PostgresArchiveStore.enable_archival()`
+as an explicit maintenance migration. An operator restores an independent
+cold copy and passes the validated `SourceArchive` to `prune_archived`.
+The store verifies the original digest, session, source URL and observation
+date before freeing a hot slot. It protects the newest four usable sessions,
+including when a scheduled write was missed.
+
+Archived sessions retain immutable provenance and conflict records. Readers
+withhold archived, conflicted or invalid rows. Scheduled writers only fetch
+when the session has no stored record. The production cold-store destination,
+maintenance schedule and writer-before-reader verification remain release gates.
+
+## Dec 4 archive release rehearsal
+
+The three actual scheduled producer entrypoints now require exact-session V4
+archive readiness before any scan, legacy snapshot reuse, calculation or
+publication when enabled. Buzz is the designated writer, nominal 17:00 IST;
+Sector 17:30 and Market Health 18:15 read only. Cron timing is not guaranteed;
+if the writer is delayed/missed, the readers fail closed. Default off remains.
+
+The cold directory implementation atomically writes an immutable copy, fsyncs,
+reopens and validates exact bytes/digest/metadata. Explicit maintenance can
+prune only after verified restore. Disposable PostgreSQL tests exercise the
+hot cap, missed writer, cold restoration and rehydration into a clean table.
+The real-source replay uses the official Dec 3 archive (no production writes).
+Actual production cold destination, scheduler observation and delivery remain
+unverified.
+Do not set the enable flag until those and 500/700 admission are accepted.
+
+## Automatic PostgreSQL cold retention
+
+On the scheduled Buzz writer only, set `MSK_V4_COLD_ENABLED=1` and provide
+`MSK_V4_COLD_DATABASE_URL` for a separate database on existing free-tier
+infrastructure. Leave the flag unset until capacity and grants are verified.
+The writer backs up the latest completed source after collection, verifies
+the SHA-256 and exact metadata from durable storage, and releases an older
+hot slot only after restoring its original from cold storage. Readers keep
+their existing read-only hot path. Backup failure withholds writer readiness.
+
+The hot store retains at most eight payloads and the cold store at most
+sixteen. At four million bytes per file, the combined logical payload cap is
+96 million bytes. Database overhead, WAL and unused physical pages are
+separate. Cold retention expires older payloads, protecting the four newest
+SHA-valid sessions even when newer files are corrupt. The hot ledger retains
+source identity and conflict metadata after payload expiration. No production
+database or additional infrastructure has been provisioned by this change.
+
+For recovery, `PostgresColdArchive.restore(session)` returns the original
+verified bytes and metadata. A clean hot store can accept that object through
+its normal `retain` method. A missing, expired or corrupt cold copy cannot
+certify a restore. Keep an independent longer-term export if retention of
+every original beyond the rolling window is required.
+
+In a local PostgreSQL service stop/start rehearsal, the 3 December NSE archive
+restored from the separate cold database and rehydrated an empty hot table.
+The before/after original was 208,329 bytes with 2,792 accepted rows and
+SHA-256 `934552530dacbcbd0eda9609d648ddf0f06ca9f3ea6d52bfbf60b44a8647867a`.
+
+## Persistent public stock admission candidate
+
+A dedicated PostgreSQL admission table uses unique slot (1..700), symbol and
+ISIN constraints plus one transaction-scoped quota lock. It seeds the existing
+reviewed 500-core selection from official component rosters, explicitly records
+any transitional 501st member, and allows only individually requested verified
+public EQ identities from the official security master as extras. Restarts and
+concurrent callers share the same quota. No silent roster replacement or
+retirement; revisions require reviewed migration. The real-source roster replay
+and concurrent capacity tests use disposable PostgreSQL only.
+
+The new store is not connected to production collection or private portfolios.
+The 1000-stock legacy Buzz contract remains unchanged; migrate its output,
+snapshot namespace and coverage gates together after approval. #282 remains
+separate, scoped to verified SBIN and DLF history reuse. No production activation.
+
+## Production storage preparation — 4 December
+
+On the existing free-plan MSK Index Overnight Research project, created the
+empty hot archive table and a separate logical database `msk_v4_archive_cold`
+with the cold archive table, using the existing research database owner.
+No new project, compute, stock data, portfolio access or consumer activation.
+Both tables were read back via Neon. Logical database separation protects
+against hot-table loss only; it is not an independent project-loss backup.
+
+To use this destination without copying credentials, explicitly configure
+repository variable `MSK_V4_COLD_DATABASE_NAME=msk_v4_archive_cold` and use the
+existing protected research DSN. Alternatively configure a separately
+approved cold database secret; the two options are mutually exclusive.
+Keep both enable flags OFF until acceptance. The scheduled writer now commits
+and independently reads back the exact cold copy before retaining new hot
+bytes, and applies the cold policy to historical recovery too.
+
+Next release gate: authorized real completed-session write and restore on
+these actual databases, actual scheduled writer/readers, 500/700 runtime
+migration and delivery. The GitHub connector cannot configure repository
+secrets or variables. No flags changed. An independent longer-term backup
+is still required for project-level disaster recovery.

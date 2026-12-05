@@ -12,8 +12,13 @@ from hashlib import sha256
 class MemoryStore:
     def __init__(self):
         self.items = {}
+        self.withheld = {}
     def load(self, session):
         return self.items.get(session)
+
+    def lookup(self, session):
+        item = self.load(session)
+        return ("retained", item) if item else (self.withheld.get(session, "missing"), None)
     def retain(self, source):
         self.items[source.session] = source
         return "stored"
@@ -120,6 +125,9 @@ class LocalPostgresTests(unittest.TestCase):
         raw=archive(close="1152")
         self.assertEqual(restarted.retain(SourceArchive(DAY,OBSERVED,URL,sha256(raw).hexdigest(),raw)),"withheld_conflict")
         self.assertIsNone(gateway(restarted).read("doctor",["INFY"],session=DAY,as_of=OBSERVED)["INFY"].bar)
+        self.assertEqual(gateway(restarted).collect(DAY,observed_on=OBSERVED,fetch=get)["status"],
+                         "withheld_conflict")
+        get.assert_called_once()
 
     def test_tampering_withholds(self):
         gateway(self.store).collect(DAY,observed_on=OBSERVED,fetch=lambda *_:archive())
@@ -151,6 +159,7 @@ class LocalPostgresTests(unittest.TestCase):
         self.assertEqual(self.store.prune_archived(source(0, b"different")), "withheld_backup_mismatch")
         self.assertEqual(self.store.prune_archived(source(0)), "archived")
         self.assertIsNone(self.store.load(DAY))
+        self.assertEqual(self.store.lookup(DAY), ("archived", None))
         self.assertEqual(self.store.prune_archived(source(0)), "already_archived")
         self.assertEqual(self.store.retain(source(MAX_SESSIONS + 1)), "stored")
         self.assertEqual(self.store.retain(source(0)), "withheld_archived")
