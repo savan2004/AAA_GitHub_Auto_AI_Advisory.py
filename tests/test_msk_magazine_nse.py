@@ -1,5 +1,7 @@
 """NSE primary-source archive collection: offline deterministic tests only."""
 from datetime import date, datetime, timezone
+import hashlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -77,7 +79,7 @@ class NseCollectorTests(unittest.TestCase):
         self.assertEqual(sum(len(v) for v in points.values()), 8, failures)
         self.assertFalse(failures)
 
-    def test_collected_pack_renders_draft_without_publishing(self):
+    def test_collected_pack_is_withheld_without_edition_handoff(self):
         collect("2026-12", self.folder, session=FakeSession(),
                 now=date(2026, 12, 7), lookback_days=0)
         result = generate(
@@ -86,7 +88,14 @@ class NseCollectorTests(unittest.TestCase):
             source_root=self.folder,
             scheduled=True, now=datetime(2026, 12, 7, 2, 30, tzinfo=timezone.utc),
         )
-        self.assertEqual(result["source_consistency_rows"], 8, result["source_failures"])
+        # Direct NSE bytes are archived and structurally matched, but the pack
+        # has no approved edition-level handoff or independent reviewer receipt.
+        # The renderer must therefore show no financial observations.
+        self.assertEqual(result["source_consistency_rows"], 0, result["source_failures"])
+        self.assertFalse(result["source_handoff_structurally_valid"])
+        self.assertFalse(result["source_receipt_structurally_valid"])
+        self.assertTrue(any("handoff" in failure.casefold()
+                           for failure in result["source_failures"]))
         self.assertTrue(result["mechanical_pdf_checks"]["passed"])
         self.assertFalse(result["publication_allowed"])
 
@@ -97,6 +106,39 @@ class NseCollectorTests(unittest.TestCase):
         self.assertEqual(result["observations"], 0)
         self.assertFalse((self.folder / "source_pack.json").exists())
         self.assertTrue((self.folder / "source_fetch_failures.json").exists())
+
+    def test_failed_refresh_archives_stale_pack_and_removes_active_pointer(self):
+        previous = b'{"issue":"2026-12","source_date":"2026-11-30","observations":[{"value":"25100.25"}]}'
+        active = self.folder / "source_pack.json"
+        active.write_bytes(previous)
+        expected_sha = hashlib.sha256(previous).hexdigest()
+
+        result = collect("2026-12", self.folder, session=FakeSession(bad=True),
+                         now=date(2026, 12, 7), lookback_days=0)
+
+        self.assertFalse(result["success"])
+        self.assertEqual(result["observations"], 0)
+        self.assertFalse(active.exists(), "stale pack must not remain the active input")
+        archived = self.folder / "stale_source_packs" / f"source_pack_{expected_sha}.json"
+        self.assertEqual(archived.read_bytes(), previous)
+        failures = json.loads((self.folder / "source_fetch_failures.json").read_text())
+        self.assertEqual(failures["stale_source_pack_archived_sha256"], expected_sha)
+        self.assertEqual(len(result["failures"]), 2, "both official archive hosts must be recorded")
+
+    def test_output_directory_symlink_rejected_before_network_or_writes(self):
+        target = self.folder / "target"
+        target.mkdir()
+        link = self.folder / "linked-output"
+        link.symlink_to(target, target_is_directory=True)
+        session = FakeSession()
+
+        with self.assertRaisesRegex(ValueError, "must not be a symlink"):
+            collect("2026-12", link, session=session,
+                   now=date(2026, 12, 7), lookback_days=0)
+
+        self.assertEqual(session.requests, [], "symlink must fail before download")
+        self.assertFalse((target / "source_pack.json").exists(),
+                        "symlink target must remain untouched")
 
     def test_archive_redirect_to_unofficial_domain_rejected(self):
         result = collect("2026-12", self.folder,
