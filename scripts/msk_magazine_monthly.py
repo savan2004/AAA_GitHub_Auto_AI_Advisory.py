@@ -610,6 +610,11 @@ def generate(issue: str, output_dir: Path, *, master_path: Path = DEFAULT_MASTER
     # A rerun must never replace an earlier edition or its evidence ledger.
     # Check before creating any output; require explicit manual recovery
     # rather than silently overwriting even an incomplete prior attempt.
+    # Validate required argument combinations before creating the durable
+    # issue directory. A caller error must not leave an empty directory that
+    # makes the next legitimate run fail as an overwrite.
+    if source_pack is not None and source_root is None:
+        raise MagazineError("--source-root required with --source-pack")
     if dest.exists():
         raise MagazineError(
             f"Issue directory already exists: {dest}; refusing to overwrite "
@@ -623,8 +628,6 @@ def generate(issue: str, output_dir: Path, *, master_path: Path = DEFAULT_MASTER
         "schema_only": True, "human_independent_authentication_required": True,
     }
     if source_pack is not None:
-        if source_root is None:
-            raise MagazineError("--source-root required with --source-pack")
         try:
             source = json.loads(Path(source_pack).read_text(encoding="utf-8"))
             source_handoff_validation = validate_handoff_manifest(
