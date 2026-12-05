@@ -7,16 +7,23 @@ from hashlib import sha256
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import msk_central_archive_transport_v4 as archive_transport
 from msk_central_archive_backup_v4 import (
     COLD_TABLE, MAX_COLD_SESSIONS, ColdArchiveDirectory, PostgresColdArchive,
     backup_restore_and_prune,
 )
 from msk_central_archive_transport_v4 import acquire, require_completed_archive
+from msk_central_evidence_v4 import official_url
 from msk_central_shared_daily_v4 import PostgresArchiveStore, SourceArchive, TABLE
 from scripts.msk_central_500_evidence import ARCHIVES, fetch
 from portfolio_doctor_live import IST, expected_doctor_session
 from test_msk_final_cash_evidence import archive, DAY
 from test_msk_central_shared_daily_v4 import MemoryStore
+
+
+def allowed_archive_urls(day):
+    return [url for template in archive_transport.ARCHIVES
+            if official_url(url := template.format(day=day.strftime("%Y%m%d")))]
 
 
 def source(day,raw):
@@ -57,10 +64,12 @@ class ReadinessTests(unittest.TestCase):
         get.assert_not_called()
         # Rehearse normal ordering (nominal cron times, not an observed production run).
         writer=at("stocks_buzz","writer",17,0)
+        allowed_urls = allowed_archive_urls(day)
+        self.assertEqual([call.args[0] for call in get.call_args_list], allowed_urls)
         self.assertEqual(at("sector_report","reader",17,30),writer)
         self.assertEqual(at("market_health","reader",18,15),writer)
         self.assertEqual(at("stocks_buzz","writer",17,1),writer)
-        self.assertEqual(get.call_count,1)
+        self.assertEqual([call.args[0] for call in get.call_args_list], allowed_urls)
         return writer
 
     def test_missed_writer_and_recovery(self):
@@ -111,7 +120,7 @@ class PostgresRehearsal(ReadinessTests):
         newest = acquire(self.store, DAY, observed_on=DAY, completed=lambda d:d==DAY,
                          role="writer", get=get, cold=cold)
         self.assertIsNotNone(newest)
-        get.assert_called_once()
+        self.assertEqual([call.args[0] for call in get.call_args_list], allowed_archive_urls(DAY))
         self.assertEqual(self.store.lookup(oldest), ("archived", None))
         reader = PostgresColdArchive(connect)
         self.assertEqual(reader.restore(oldest).raw, b"fixture")
