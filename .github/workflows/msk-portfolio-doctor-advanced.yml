@@ -1,7 +1,5 @@
 name: MSK Doctor Advanced Evidence + Privacy Acceptance
 on:
-    paths:
-      - '.github/workflows/msk-portfolio-doctor-advanced.yml'
   pull_request:
     branches: [main]
     paths:

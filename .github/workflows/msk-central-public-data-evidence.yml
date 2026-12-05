@@ -1,7 +1,5 @@
 name: MSK Central Public Data Evidence
 on:
-    paths:
-      - '.github/workflows/msk-central-public-data-evidence.yml'
   pull_request:
     branches: [main]
     paths:

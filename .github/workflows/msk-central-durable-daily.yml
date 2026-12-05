@@ -1,9 +1,5 @@
 name: MSK Central V4 durable public daily gateway
 on:
-    paths:
-      - '.github/workflows/msk-central-durable-daily.yml'
-      - 'msk_central_shared_daily_v4.py'
-      - 'tests/test_msk_central_shared_daily_v4.py'
   pull_request:
     branches: [main]
     paths:
