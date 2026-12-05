@@ -25,6 +25,18 @@ def gateway(store, identities=IDENTITIES):
 
 
 class SharedDailyTests(unittest.TestCase):
+    def test_later_complete_mirror_wins_before_immutable_retention(self):
+        store = MemoryStore()
+        full = archive()
+        get = Mock(side_effect=[archive(isin="INE000A01021"), full])
+        writer = gateway(store, {**IDENTITIES, "FIXTURE000": "IN0000000000"})
+        result = writer.collect(DAY, observed_on=OBSERVED, fetch=get)
+        self.assertEqual(result["status"], "stored")
+        self.assertEqual(result["matched"], 2)
+        self.assertEqual(store.load(DAY).digest, sha256(full).hexdigest())
+        self.assertIsNotNone(writer.read("doctor", ["INFY"], session=DAY, as_of=OBSERVED)["INFY"].bar)
+        self.assertEqual(get.call_count, 2)
+
     def test_eight_products_reuse_same_exact_original_bytes(self):
         store = MemoryStore()
         get = Mock(return_value=archive())
@@ -114,3 +126,33 @@ class LocalPostgresTests(unittest.TestCase):
         with self.connect() as db:
             db.execute(f"UPDATE {TABLE} SET raw=%s",(b"altered",))
         self.assertIsNone(gateway(self.store).read("scanner",["INFY"],session=DAY,as_of=OBSERVED)["INFY"].bar)
+
+    def test_backup_verified_pruning_releases_capacity_and_keeps_conflicts(self):
+        from scripts.msk_central_500_evidence import ARCHIVES
+
+        with self.connect() as db:
+            db.execute(f"ALTER TABLE {TABLE} ALTER COLUMN raw SET NOT NULL")
+        self.store.enable_archival()
+        self.store.enable_archival()
+
+        def source(offset, raw=b"synthetic retention fixture"):
+            # The store tests byte identity; the gateway's parser is tested separately.
+            day = DAY + timedelta(days=offset)
+            return SourceArchive(day, day, ARCHIVES[0].format(day=day.strftime("%Y%m%d")),
+                                 sha256(raw).hexdigest(), raw)
+
+        # Skip one writer session. Protection is based on retained evidence,
+        # rather than calendar days elapsed since the archive was collected.
+        sessions = [offset for offset in range(MAX_SESSIONS + 1) if offset != 2]
+        for offset in sessions:
+            self.assertEqual(self.store.retain(source(offset)), "stored")
+        self.assertEqual(self.store.retain(source(MAX_SESSIONS + 1)), "withheld_capacity")
+        self.assertEqual(self.store.prune_archived(source(sessions[-4])), "withheld_recent")
+        self.assertEqual(self.store.prune_archived(source(0, b"different")), "withheld_backup_mismatch")
+        self.assertEqual(self.store.prune_archived(source(0)), "archived")
+        self.assertIsNone(self.store.load(DAY))
+        self.assertEqual(self.store.prune_archived(source(0)), "already_archived")
+        self.assertEqual(self.store.retain(source(MAX_SESSIONS + 1)), "stored")
+        self.assertEqual(self.store.retain(source(0)), "withheld_archived")
+        self.assertEqual(self.store.retain(source(0, b"conflict")), "withheld_conflict")
+        self.assertEqual(self.store.prune_archived(source(0)), "withheld_conflict")

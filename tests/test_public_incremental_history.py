@@ -40,6 +40,39 @@ class PublicIncrementalTests(unittest.TestCase):
             self.assertEqual(str(got.index[-1].date()), str(DAY))
             pd.testing.assert_frame_equal(got.loc[old.index], old, check_freq=False)
 
+    def test_missing_latest_uses_official_candle_without_full_download(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "SBIN.json"
+            old = self.refresh(PRIOR, path, Mock(return_value=sample(PRIOR)))
+            fetch = Mock(return_value=old.tail(4))
+            result = self.refresh(DAY, path, fetch)
+            self.assertIsNotNone(result)
+            self.assertEqual(result.index[-1], pd.Timestamp(DAY))
+            self.assertEqual(result.iloc[-1]["Close"], 102)
+            fetch.assert_called_once_with("5d")
+
+    def test_delta_transport_failure_attempts_full_refresh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "SBIN.json"
+            self.refresh(PRIOR, path, Mock(return_value=sample(PRIOR)))
+            fetch = Mock(side_effect=[OSError("temporary provider failure"), sample(DAY)])
+            self.assertIsNotNone(self.refresh(DAY, path, fetch))
+            self.assertEqual([c.args[0] for c in fetch.call_args_list], ["5d", "1y"])
+
+    def test_large_open_discontinuity_forces_full_refresh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "SBIN.json"
+            self.refresh(PRIOR, path, Mock(return_value=sample(PRIOR)))
+            full = sample(DAY)
+            full.iloc[-1, :4] = (51., 53., 50., 52.)
+            def split_reference(day, symbols):
+                if day == PRIOR:
+                    return reference(day, symbols)
+                return {"SBIN": dict(full.iloc[-1], PreviousClose=102.)}
+            fetch = Mock(return_value=full)
+            self.assertIsNotNone(self.refresh(DAY, path, fetch, ref=split_reference))
+            fetch.assert_called_once_with("1y")
+
     def test_changed_overlap_forces_full_refresh(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "SBIN.json"

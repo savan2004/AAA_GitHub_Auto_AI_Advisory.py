@@ -10,7 +10,7 @@ import os
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, time as daytime, timedelta, timezone
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -226,7 +226,7 @@ def bse_daily_for_doctor(symbol, *, now=None, explicit=False, get=None):
         return None
 
 
-def price_holdings(holdings, *, include_frames=False, central_daily=False, archive_loader=None):
+def price_holdings(holdings, *, include_frames=False, central_daily=False):
     """Use verified OHLC only, not an assumed live quote or fabricated tick."""
     from market_data import bulk_history
     symbols = [h["symbol"] for h in holdings]
@@ -236,8 +236,11 @@ def price_holdings(holdings, *, include_frames=False, central_daily=False, archi
     now = datetime.now(IST)
     reference = None
     if central_daily and nse_symbols:
-        from msk_doctor_daily_v4 import DoctorDailyRows
-        reference = DoctorDailyRows(nse_symbols, now, archive_loader=archive_loader)
+        from functools import partial
+        from msk_doctor_daily_v4 import DoctorDailyRows, PUBLIC_ARCHIVE_DIR, read_retained_archive
+        directory = os.getenv(PUBLIC_ARCHIVE_DIR)
+        retained = partial(read_retained_archive, directory) if directory else None
+        reference = DoctorDailyRows(nse_symbols, now, retained=retained)
     today = now.date()
     # The shared bulk provider retries only MISSING tickers. It treats a valid
     # but OLD Yahoo frame as success; the Doctor must retry those stale frames.
@@ -430,29 +433,26 @@ def run_isolated_memory(filename, payload, timeout=150, *, audit=False):
             str(filename).lower().endswith((".csv", ".xlsx"))):
         raise PortfolioDoctorError("BAD_INPUT")
     env = worker_environment()
-    wire = payload
-    if not audit and os.getenv("MSK_DOCTOR_V4_DURABLE_ENABLED") == "1":
-        from msk_doctor_durable_v4 import FLAG, pack, public_sources
-        started = time.monotonic()
-        try:
-            wire = pack(payload, public_sources(datetime.now(IST)))
-        except Exception:
-            raise PortfolioDoctorError("NO_PRICES") from None
-        timeout -= time.monotonic() - started
-        if timeout <= 0:
-            raise PortfolioDoctorError("TIMEOUT")
-        env[FLAG] = "1"
     worker_name = "input.xlsx" if str(filename).lower().endswith(".xlsx") else "input.csv"
     command = [sys.executable, os.path.abspath(__file__),
                "--audit-worker" if audit else "--worker", worker_name]
+    archives = nullcontext()
+    if not audit and os.getenv("MSK_DOCTOR_V4_DURABLE_ENABLED") == "1":
+        from msk_doctor_daily_v4 import PUBLIC_ARCHIVE_DIR, retained_public_archives
+        archives = retained_public_archives(datetime.now(IST))
     try:
-        child = subprocess.run(command, input=wire, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, timeout=timeout,
-                               check=False, env=env)
+        with archives as directory:
+            if directory is not None:
+                env[PUBLIC_ARCHIVE_DIR] = directory
+            child = subprocess.run(command, input=payload, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, timeout=timeout,
+                                   check=False, env=env)
     except subprocess.TimeoutExpired as exc:
         raise PortfolioDoctorError("TIMEOUT") from exc
     except OSError as exc:
         raise PortfolioDoctorError("WORKER_FAILED") from exc
+    except Exception:
+        raise PortfolioDoctorError("NO_PRICES") from None
     if child.returncode != 0:
         # Ignore child library logs. Only a whitelisted last-line code is used.
         code = "WORKER_FAILED"
@@ -691,13 +691,7 @@ def worker_main(filename):
     try:
         enforce_worker_read_only()
         disable_worker_provider_disk_caches()
-        daily_options = {"central_daily": True}
-        if not audit and os.getenv("MSK_DOCTOR_V4_DURABLE_ENABLED") == "1":
-            from msk_doctor_durable_v4 import MAX_WIRE, unpack
-            raw, sources = unpack(sys.stdin.buffer.read(MAX_WIRE + 1))
-            daily_options["archive_loader"] = sources.get
-        else:
-            raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+        raw = sys.stdin.buffer.read(MAX_BYTES + 1)
         holdings = parse_holdings(filename, raw)
         advanced = os.getenv("MSK_PORTFOLIO_DOCTOR_ADVANCED_ENABLED", "0") == "1"
         if audit:
@@ -710,7 +704,7 @@ def worker_main(filename):
                                           budget_seconds=remaining)
         elif (advanced and len(holdings) <= 5
               and not any(h.get("exchange") == "BSE" for h in holdings)):
-            recs, frames = price_holdings(holdings, include_frames=True, **daily_options)
+            recs, frames = price_holdings(holdings, include_frames=True, central_daily=True)
             peers = _safe_peer_watchlist(recs)
             try:
                 # Reserve time for the basic PDF before the parent's hard kill.
@@ -725,7 +719,7 @@ def worker_main(filename):
         else:
             # Keep the verified in-memory historical frames for the same
             # limited private report. No new holdings database or cache.
-            recs, frames = price_holdings(holdings, include_frames=True, **daily_options)
+            recs, frames = price_holdings(holdings, include_frames=True, central_daily=True)
             risk = _safe_historical_risk(recs, frames)
             peers = _safe_peer_watchlist(recs)
             # Reserve space in the hard worker deadline for PDF creation.
