@@ -6,6 +6,8 @@ on:
       - 'msk_central_shared_daily_v4.py'
       - 'msk_central_archive_transport_v4.py'
       - 'scripts/msk_v4_storage_canary.py'
+      - 'scripts/msk_v4_candidate_cohort.py'
+      - 'tests/test_msk_v4_candidate_cohort.py'
       - 'msk_central_archive_backup_v4.py'
       - 'msk_central_admission_v4.py'
       - 'tests/test_msk_central_admission_v4.py'
@@ -59,3 +61,29 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_msk_central_archive_transport_v4.py' -v
       - run: python -m unittest discover -s tests -p 'test_msk_central_archive_release_v4.py' -v
       - run: python -m unittest discover -s tests -p 'test_msk_central_admission_v4.py' -v
+
+  candidate-daily-corroboration:
+    if: github.event.pull_request.number == 319
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      MSK_RESEARCH_ONLY: '1'
+      PYTHONPATH: .
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install numpy==1.26.4 pandas==2.2.2 requests==2.32.3 yfinance==0.2.61 curl_cffi==0.7.4
+      - run: python -m unittest discover -s tests -p 'test_msk_v4_candidate_cohort.py' -v
+      - run: python -m scripts.msk_v4_candidate_cohort
+      - name: Retain actual candidate counts and withheld symbols
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: msk-v4-candidate-cohort-evidence
+          path: msk_v4_candidate_cohort.json
+          if-no-files-found: warn
+          retention-days: 7
