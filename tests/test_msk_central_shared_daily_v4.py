@@ -12,8 +12,13 @@ from hashlib import sha256
 class MemoryStore:
     def __init__(self):
         self.items = {}
+        self.withheld = {}
     def load(self, session):
         return self.items.get(session)
+
+    def lookup(self, session):
+        item = self.load(session)
+        return ("retained", item) if item else (self.withheld.get(session, "missing"), None)
     def retain(self, source):
         self.items[source.session] = source
         return "stored"
@@ -64,6 +69,31 @@ class SharedDailyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             writer.read("doctor",["PRIVATE"],session=DAY,as_of=OBSERVED)
 
+    def test_partial_first_mirror_does_not_poison_immutable_gateway(self):
+        store = MemoryStore()
+        identities = {**IDENTITIES, "FIXTURE000": "IN0000000000"}
+        partial = archive(isin="INE000A01021")
+        full = archive()
+        get = Mock(side_effect=[partial, full])
+        writer = gateway(store, identities)
+        report = writer.collect(DAY, observed_on=OBSERVED, fetch=get)
+        self.assertEqual(report["matched"], 2)
+        self.assertEqual(report["missing"], [])
+        self.assertEqual(store.load(DAY).raw, full)
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(writer.collect(DAY, observed_on=OBSERVED, fetch=get)["status"], "reused")
+        self.assertEqual(get.call_count, 2)
+
+    def test_ambiguous_store_failure_does_not_try_another_write(self):
+        store = MemoryStore()
+        store.retain = Mock(side_effect=RuntimeError("fixture write failure"))
+        get = Mock(return_value=archive())
+        report = gateway(store).collect(DAY, observed_on=OBSERVED, fetch=get)
+        self.assertEqual(report["status"], "withheld_store_failure")
+        self.assertFalse(report["publication_allowed"])
+        get.assert_called_once()
+        store.retain.assert_called_once()
+
     def test_cap_and_future_observation(self):
         with self.assertRaises(ValueError):
             gateway(MemoryStore(),{f"S{i}":f"IN{i:010d}" for i in range(701)})
@@ -85,6 +115,17 @@ class LocalPostgresTests(unittest.TestCase):
         with self.connect() as db:
             db.execute(f"TRUNCATE {TABLE}")
 
+    def test_scheduled_writer_lock_is_exclusive_and_released_after_failure(self):
+        competitor = PostgresArchiveStore(self.connect)
+        with self.assertRaisesRegex(RuntimeError, "first writer failed"):
+            with self.store.writer_slot() as first:
+                self.assertTrue(first)
+                with competitor.writer_slot() as second:
+                    self.assertFalse(second)
+                raise RuntimeError("first writer failed")
+        with competitor.writer_slot() as second:
+            self.assertTrue(second)
+
     def test_durable_restart_idempotence_and_conflict(self):
         get=Mock(return_value=archive())
         self.assertEqual(gateway(self.store).collect(DAY,observed_on=OBSERVED,fetch=get)["status"],"stored")
@@ -95,6 +136,9 @@ class LocalPostgresTests(unittest.TestCase):
         raw=archive(close="1152")
         self.assertEqual(restarted.retain(SourceArchive(DAY,OBSERVED,URL,sha256(raw).hexdigest(),raw)),"withheld_conflict")
         self.assertIsNone(gateway(restarted).read("doctor",["INFY"],session=DAY,as_of=OBSERVED)["INFY"].bar)
+        self.assertEqual(gateway(restarted).collect(DAY,observed_on=OBSERVED,fetch=get)["status"],
+                         "withheld_conflict")
+        get.assert_called_once()
 
     def test_tampering_withholds(self):
         gateway(self.store).collect(DAY,observed_on=OBSERVED,fetch=lambda *_:archive())
@@ -126,6 +170,7 @@ class LocalPostgresTests(unittest.TestCase):
         self.assertEqual(self.store.prune_archived(source(0, b"different")), "withheld_backup_mismatch")
         self.assertEqual(self.store.prune_archived(source(0)), "archived")
         self.assertIsNone(self.store.load(DAY))
+        self.assertEqual(self.store.lookup(DAY), ("archived", None))
         self.assertEqual(self.store.prune_archived(source(0)), "already_archived")
         self.assertEqual(self.store.retain(source(MAX_SESSIONS + 1)), "stored")
         self.assertEqual(self.store.retain(source(0)), "withheld_archived")

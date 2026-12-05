@@ -6,6 +6,10 @@ on:
       - '.github/workflows/msk-central-public-data-evidence.yml'
       - 'market_data.py'
       - 'central_incremental_probe.py'
+      - 'msk_doctor_daily_v4.py'
+      - 'msk_central_daily_document_v4.py'
+      - 'msk_central_security_master_v4.py'
+      - 'tests/test_central_v4_conflict_recovery.py'
       - 'msk_history_incremental_pilot.py'
       - 'msk_public_incremental_history.py'
       - 'test_msk_history_incremental_pilot.py'
@@ -32,22 +36,27 @@ jobs:
           python-version: '3.11'
       - name: Install existing market data dependencies
         run: python -m pip install numpy==1.26.4 pandas==2.2.2 requests==2.32.3 yfinance==0.2.61 curl_cffi==0.7.4
+      - name: Verify offline conflict recovery and strict incremental parity
+        run: python -m unittest discover -s tests -p 'test_central_v4_conflict_recovery.py' -v
       - name: Cross-check actual completed NSE bars against Yahoo
         run: |
           python - <<'PY'
           from datetime import datetime
-          from market_data import bulk_history, recover_verified_eod_frames, recover_missing_public_histories
-          from portfolio_doctor_bhavcopy import crosscheck_completed_doctor_frames, official_daily_bar_matches
-          from research_pdf_price_guard import public_pdf_reference
-          from portfolio_doctor_live import IST, expected_doctor_session, verified_completed_daily_frame, PortfolioDoctorError
+          from market_data import bulk_history, recover_missing_public_histories
+          from central_incremental_probe import reconcile_public_final_bar
+          from portfolio_doctor_bhavcopy import official_daily_bar_matches
+          from msk_doctor_daily_v4 import DoctorDailyRows
+          from portfolio_doctor_live import IST, expected_doctor_session, previous_doctor_session, verified_completed_daily_frame, PortfolioDoctorError
           from msk_core_data_guard import wilder_rsi_values
           from msk_history_quality import clean_daily_history
 
           symbols = ["DMART", "TCS", "INFY"]
           now = datetime.now(IST)
           expected = expected_doctor_session(now)
-          official = public_pdf_reference(expected, symbols)
-          print(f"OFFICIAL_EOD session={expected} coverage={len(official)}/{len(symbols)}")
+          # Predetermine V4 final archive evidence; never choose sources by Yahoo agreement.
+          reference = DoctorDailyRows(symbols, now)
+          official = reference(expected, symbols)
+          print(f"OFFICIAL_EOD source=NSE_FINAL_UDIFF_V4 session={expected} coverage={len(official)}/{len(symbols)}")
           frames = bulk_history(symbols, "1y", chunk_size=3, retries=0,
                                 max_fallbacks=0, download_timeout=12)
           individual = recover_missing_public_histories(symbols, frames, session=expected)
@@ -55,22 +64,37 @@ jobs:
           print(f"PUBLIC_EOD_INDIVIDUAL_RECOVERED={len(individual)}")
           matched = 0
           raw_matched = 0
-          stale = []
+          alternate_matched = 0
+          official_recovered_matched = 0
+          previous = previous_doctor_session(expected)
+          prior = reference(previous, symbols)
+          if len(official) != len(symbols) or len(prior) != len(symbols):
+              raise SystemExit("Incomplete V4 final archive identity/coverage; no release approval")
+          recovered = {}
+          fields = ("Open", "High", "Low", "Close", "Volume")
           for sym in symbols:
+              primary = frames.get(sym)
+              if sym not in official:
+                  continue
               try:
-                  verified_completed_daily_frame(clean_daily_history(frames.get(sym)), now=now)
-              except PortfolioDoctorError:
-                  stale.append(sym)
-          recovered = recover_verified_eod_frames(frames, stale, now=now) if stale else {}
-          current = [sym for sym in symbols if sym not in stale]
-          def reference(session, wanted):
-              if session == expected:
-                  return {sym: official[sym] for sym in wanted if sym in official}
-              return public_pdf_reference(session, wanted)
-          _, reconciled, _ = crosscheck_completed_doctor_frames(
-              {sym: clean_daily_history(frames.get(sym)) for sym in current},
-              current, now=now, reference=reference)
-          recovered.update(reconciled)
+                  observed = verified_completed_daily_frame(clean_daily_history(primary), now=now)
+                  last = observed.iloc[-1]
+                  print(f"PUBLIC_EOD_RAW symbol={sym} session={expected} " +
+                        " ".join(f"{k}={float(last[k])}/{float(official[sym][k])}" for k in fields))
+                  if official_daily_bar_matches(last, official[sym]):
+                      continue
+              except (PortfolioDoctorError, TypeError, ValueError, KeyError, IndexError):
+                  pass
+              prefix = primary.loc[primary.index.date == previous] if primary is not None else None
+              if prefix is not None and len(prefix) == 1:
+                  print(f"PUBLIC_EOD_PRIOR symbol={sym} session={previous} " +
+                        " ".join(f"{k}={float(prefix.iloc[-1][k])}/{float(prior[sym][k])}" for k in fields))
+              repaired = reconcile_public_final_bar(primary, prior=prior.get(sym),
+                  latest=official[sym], prior_day=previous, session=expected, now=now)
+              if repaired is not None:
+                  recovered[sym] = repaired
+              else:
+                  print(f"PUBLIC_EOD_RECOVERY_WITHHELD symbol={sym} reason=unverified_prior_or_final")
           for sym in symbols:
               raw = recovered.get(sym, frames.get(sym))
               try:
@@ -86,12 +110,17 @@ jobs:
               prices = official_daily_bar_matches(row, ref)
               volume = float(row["Volume"]) == ref["Volume"]
               rsi = wilder_rsi_values(frame["Close"])[-1]
-              print(f"PUBLIC_EOD symbol={sym} session={expected} yahoo_close={float(row['Close']):.2f} nse_close={ref['Close']:.2f} ohlc_match={prices} volume_match={volume} rows={len(frame)} rsi={rsi}")
+              source = ("official_recovery" if sym in recovered else
+                        "alternate_history" if sym in individual else "raw_yahoo")
+              print(f"PUBLIC_EOD symbol={sym} session={expected} source={source} accepted_close={float(row['Close']):.2f} nse_close={ref['Close']:.2f} ohlcv_match={prices} volume_match={volume} rows={len(frame)} rsi={rsi}")
               if prices and volume and rsi is not None and 0 <= rsi <= 100:
                   matched += 1
-                  raw_matched += int(sym not in recovered)
+                  raw_matched += int(source == "raw_yahoo")
+                  alternate_matched += int(source == "alternate_history")
+                  official_recovered_matched += int(source == "official_recovery")
           print(f"PUBLIC_EOD_RAW_MATCHED={raw_matched}/{len(symbols)}")
-          print(f"PUBLIC_EOD_OFFICIAL_RECOVERED={len(recovered)}")
+          print(f"PUBLIC_EOD_ALTERNATE_MATCHED={alternate_matched}/{len(symbols)}")
+          print(f"PUBLIC_EOD_OFFICIAL_RECOVERED={official_recovered_matched}/{len(symbols)}")
           print(f"PUBLIC_EOD_MATCHED={matched}/{len(symbols)}")
           if matched != len(symbols):
               raise SystemExit("Public sample incomplete or mismatched; no release approval")
@@ -120,10 +149,10 @@ jobs:
           import json
           from datetime import datetime
           import pandas as pd
-          from central_incremental_probe import run_probe
-          from market_data import bulk_history, recover_verified_eod_frames
-          from portfolio_doctor_bhavcopy import official_daily_bar_matches, reconcile_rejected_current_day
-          from research_pdf_price_guard import public_pdf_reference
+          from central_incremental_probe import run_probe, reconcile_public_final_bar, recovered_incremental_parity, recover_missing_prior_seed
+          from market_data import bulk_history
+          from portfolio_doctor_bhavcopy import official_daily_bar_matches
+          from msk_doctor_daily_v4 import DoctorDailyRows
           from msk_history_incremental_pilot import merge_verified_history
           from portfolio_doctor_live import IST, expected_doctor_session, previous_doctor_session
           from msk_chart_release import validated_daily_history
@@ -133,11 +162,12 @@ jobs:
           now = datetime.now(IST)
           session = expected_doctor_session(now)
           prior = previous_doctor_session(session)
+          reference = DoctorDailyRows(symbols, now)
           official = {}
           for day in (prior, session):
-              rows = public_pdf_reference(day, symbols)
+              rows = reference(day, symbols)
               official[day] = rows
-              print(f"INCREMENTAL_NSE session={day} coverage={len(rows)}/10", flush=True)
+              print(f"INCREMENTAL_NSE source=NSE_FINAL_UDIFF_V4 session={day} coverage={len(rows)}/10", flush=True)
           if any(len(rows) != len(symbols) for rows in official.values()):
               raise SystemExit("Incomplete official NSE coverage; no certification")
 
@@ -150,11 +180,12 @@ jobs:
           report = run_probe(symbols, prior.isoformat(), [session.isoformat()], fetch=observe)
           agrees = official_daily_bar_matches
 
+          seeds = recover_missing_prior_seed(symbols, captured.get("1y", {}),
+              prior=prior, references=official[prior])
+          print(f"INCREMENTAL_PRIOR_SEEDS_RECOVERED={len(seeds)}", flush=True)
           certified = recovered = 0
-          needs_recovery = [s for s in symbols if validated_daily_history(captured["1y"].get(s), session.isoformat()) is None]
-          repaired_frames = recover_verified_eod_frames(captured["1y"], needs_recovery, now=now) if needs_recovery else {}
           for symbol, record in report["symbols"].items():
-              full = captured["1y"].get(symbol)
+              full = captured.get("1y", {}).get(symbol)
               daily = validated_daily_history(full, session.isoformat())
               prior_ref = official[prior][symbol]
               latest_ref = official[session][symbol]
@@ -162,44 +193,35 @@ jobs:
                           and agrees(daily.loc[pd.Timestamp(prior)], prior_ref)
                           and agrees(daily.iloc[-1], latest_ref))
               record["official_two_session_match"] = bool(verified)
+              if daily is not None and pd.Timestamp(prior) in daily.index:
+                  record["raw_prior_ohlcv"] = {
+                      k: [float(daily.loc[pd.Timestamp(prior), k]), float(prior_ref[k])]
+                      for k in ("Open", "High", "Low", "Close", "Volume")}
               if verified and record["status"] == "matched":
                   certified += 1
-              # Exercise the production reconciliation contract on an absent
-              # or rejected latest bar. Keep this separate from raw parity.
+              # The raw final bar can be present but wrong. Recover it only
+              # from an independently matched preceding session; never label
+              # the replacement as an independent Yahoo match.
+              seed = seeds.get(symbol)
+              if seed is not None:
+                  record["prior_seed_retry"] = True
+                  # Force official final reconstruction; never count a retried
+                  # baseline as the original independent raw parity result.
+                  full = seed.loc[seed.index <= pd.Timestamp(prior)].copy()
               if not verified and full is not None:
-                  repaired = repaired_frames.get(symbol) if daily is None else reconcile_rejected_current_day(
-                      daily, prior=prior_ref, latest=latest_ref, previous_day=prior,
-                      expected_day=session, now=now)
-                  strict = (repaired is not None and len(repaired) >= 60
-                            and pd.Timestamp(prior) in repaired.index
-                            and agrees(repaired.loc[pd.Timestamp(prior)], prior_ref)
-                            and agrees(repaired.iloc[-1], latest_ref))
+                  repaired = reconcile_public_final_bar(full, prior=prior_ref,
+                      latest=latest_ref, prior_day=prior, session=session, now=now)
+                  strict = repaired is not None and len(repaired) >= 60
                   record["official_one_day_recovery"] = bool(strict)
-                  # Reconstruct the incremental delta using the same exact official
-                  # candle only after the independent prior overlap agrees.
-                  # Compare every bar to the repaired full series.
-                  delta = captured["5d"].get(symbol)
-                  parity = False
-                  if strict and delta is not None:
-                      delta = delta.loc[delta.index <= pd.Timestamp(prior)].copy()
-                      if (not delta.empty and delta.index[-1] == pd.Timestamp(prior)
-                              and agrees(delta.iloc[-1], prior_ref)):
-                          cols = ["Open","High","Low","Close","Volume"]
-                          latest = pd.DataFrame([{k:latest_ref[k] for k in cols}],
-                                                index=[pd.Timestamp(session)])
-                          incoming = pd.concat([delta, latest])
-                          prefix = full.loc[full.index <= pd.Timestamp(prior)]
-                          merged = merge_verified_history(prefix, incoming, prior.isoformat(),
-                                      session.isoformat(), [session.isoformat()])
-                          if merged is not None:
-                              try:
-                                  pd.testing.assert_frame_equal(merged, repaired, check_exact=True,
-                                      check_dtype=False, check_freq=False)
-                                  parity = True
-                              except AssertionError:
-                                  pass
-                  record["official_recovery_incremental_parity"] = parity
-                  recovered += int(strict and parity)
+                  delta = captured.get("5d", {}).get(symbol)
+                  parity = strict and recovered_incremental_parity(full, delta, repaired,
+                      prior=prior_ref, latest=latest_ref, prior_day=prior, session=session)
+                  record["official_recovery_incremental_parity"] = bool(parity)
+                  recovered += int(parity)
+                  if daily is not None:
+                      record["raw_final_ohlcv"] = {
+                          k: [float(daily.iloc[-1][k]), float(latest_ref[k])]
+                          for k in ("Open", "High", "Low", "Close", "Volume")}
           report["official_and_incremental_certified"] = certified
           report["official_one_day_recovered_separate"] = recovered
           report["full_validated_rows"] = sum(x["full_rows"] for x in report["symbols"].values())
