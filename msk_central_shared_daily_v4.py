@@ -141,7 +141,8 @@ class PostgresArchiveStore:
             if not row[3]:
                 return "already_archived"
             newer = db.execute(f"""SELECT count(*) FROM {TABLE}
-                WHERE session>%s AND NOT conflict AND encode(sha256(raw),'hex')=digest""",
+                WHERE session>%s AND raw IS NOT NULL AND NOT conflict
+                  AND encode(sha256(raw),'hex')=digest""",
                 (restored.session,)).fetchone()[0]
             if newer < PROTECTED_RECENT_SESSIONS:
                 return "withheld_recent"
