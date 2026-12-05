@@ -180,6 +180,17 @@ class MagazineMonthlyTests(unittest.TestCase):
         self.assertFalse(rows)
         self.assertIn("outside accepted window", errors[0])
 
+    def test_source_pack_without_source_root_does_not_create_issue_directory(self):
+        output_dir = self.root / "out"
+        source_pack = self.root / "source_pack.json"
+        source_pack.write_text(json.dumps({"issue": "2026-12"}), encoding="utf-8")
+        with self.assertRaisesRegex(MagazineError, "--source-root required"):
+            generate(
+                "2026-12", output_dir, source_pack=source_pack,
+                now=datetime(2026, 12, 7, 2, 30, tzinfo=timezone.utc),
+            )
+        self.assertFalse((output_dir / "2026-12").exists())
+
     def test_missing_source_pack_only_creates_unapproved_draft(self):
         output = generate(
             "2026-12", self.root / "out",
