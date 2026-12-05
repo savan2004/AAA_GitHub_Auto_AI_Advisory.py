@@ -11,7 +11,7 @@ import io
 import json
 import math
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime
 from decimal import Decimal
 
 from msk_central_admission_v4 import verified_coverage
@@ -22,6 +22,7 @@ from scripts.msk_central_750_pilot import ROSTERS, parse_total
 
 FIELDS = ("Open", "High", "Low", "Close", "Volume")
 COLUMNS = ("OPNPRIC", "HGHPRIC", "LWPRIC", "CLSPRIC", "TTLTRADGVOL")
+PRICE_FIELDS = ("Open", "High", "Low", "Close")
 
 
 def select_candidate(core, total, series, master, session):
@@ -62,39 +63,91 @@ def official_bars(raw, session, identities, series):
     return bars, sorted(rejected)
 
 
+def compare_history(frame, day, reference, *, symbol, source,
+                    identity_verified=True, identity_evidence="requested ticker mapping"):
+    """Classify one raw source by exact identity, session, and OHLCV fields."""
+    import pandas as pd
+
+    result = {
+        "symbol": symbol,
+        "source": source,
+        "expected_session": day.isoformat(),
+        "identity": {
+            "expected_symbol": symbol,
+            "expected_provider_ticker": symbol + ".NS",
+            "verified": bool(identity_verified),
+            "evidence": identity_evidence,
+        },
+        "status": "missing_history",
+        "observed_session": None,
+        "expected_ohlcv": {},
+        "observed_ohlcv": {},
+        "mismatched_fields": [],
+    }
+    if not identity_verified:
+        result["status"] = "identity_mismatch"
+        return result
+    if frame is None:
+        return result
+    if not isinstance(frame, pd.DataFrame) or frame.empty:
+        result["status"] = "empty_history"
+        return result
+    if not frame.columns.is_unique or not all(field in frame.columns for field in FIELDS):
+        result["status"] = "missing_or_duplicate_columns"
+        result["missing_fields"] = sorted(set(FIELDS) - set(frame.columns))
+        return result
+    if not isinstance(frame.index, pd.DatetimeIndex):
+        result["status"] = "invalid_date_index"
+        return result
+    dates = frame.index
+    if dates.hasnans:
+        result["status"] = "invalid_date_index"
+        return result
+    if dates.tz is not None:
+        dates = dates.tz_convert("Asia/Kolkata").tz_localize(None)
+    dates = dates.normalize()
+    if not dates.is_monotonic_increasing or not dates.is_unique:
+        result["status"] = "duplicate_or_unsorted_sessions"
+        return result
+    target = pd.Timestamp(day)
+    result["observed_session"] = dates[-1].date().isoformat()
+    positions = [i for i, stamp in enumerate(dates) if stamp == target]
+    if not positions:
+        result["status"] = "session_missing"
+        return result
+    row = frame.iloc[positions[0]]
+    mismatches = []
+    for field in FIELDS:
+        try:
+            actual = float(row[field])
+            expected = float(reference[field])
+        except (TypeError, ValueError, OverflowError):
+            actual = None
+            expected = float(reference[field])
+        result["expected_ohlcv"][field] = expected
+        result["observed_ohlcv"][field] = actual
+        valid = actual is not None and math.isfinite(actual)
+        if field == "Volume":
+            valid = valid and actual >= 0 and actual == int(actual) and actual == expected
+        else:
+            valid = valid and math.isclose(actual, expected, rel_tol=1e-6, abs_tol=.01)
+        if not valid:
+            mismatches.append(field)
+    result["mismatched_fields"] = mismatches
+    result["status"] = "matched" if not mismatches else "field_mismatch"
+    return result
+
+
 def latest_matches(frame, day, reference):
     """Daily-only corroboration, not a full-history or technical certification."""
-    import pandas as pd
-    from portfolio_doctor_bhavcopy import official_daily_bar_matches
-    try:
-        if (frame is None or frame.empty or not frame.columns.is_unique
-                or not all(f in frame.columns for f in FIELDS)
-                or not isinstance(frame.index, pd.DatetimeIndex)
-                or frame.index.hasnans or not frame.index.is_monotonic_increasing):
-            return False
-        dates = frame.index
-        if dates.tz is not None:
-            dates = dates.tz_convert("Asia/Kolkata").tz_localize(None)
-        dates = dates.normalize()
-        if not dates.is_unique:
-            return False
-        prior = frame.loc[dates <= pd.Timestamp(day)]
-        if prior.empty or dates[dates <= pd.Timestamp(day)][-1].date() != day:
-            return False
-        row = prior.iloc[-1]
-        o,h,l,c,v = (float(row[f]) for f in FIELDS)
-        if (not all(math.isfinite(x) for x in (o,h,l,c,v))
-                or min(o,h,l,c) <= 0 or not l <= min(o,c) <= max(o,c) <= h
-                or v < 0 or v != int(v)):
-            return False
-        return official_daily_bar_matches(row, reference)
-    except (ValueError, TypeError, KeyError, AttributeError, IndexError, OverflowError):
-        return False
+    return compare_history(frame, day, reference, symbol="UNKNOWN", source="test") ["status"] == "matched"
 
 
 def audit(session):
     from market_data import bulk_history
     from scripts.msk_central_non_eq_recovery import alternate_histories
+    from smart_chart_eod_recovery import yahoo_host_history
+
     core, core_receipt = load_core()
     master, master_receipt = load_master()
     for roster_url in ROSTERS:
@@ -119,31 +172,96 @@ def audit(session):
             continue
     else:
         raise ValueError("completed official archive unavailable")
-    matched, routes = {}, {}
-    # Unadjusted raw secondary data only: never call an NSE-based history repair.
+
+    matched, routes, diagnostics = {}, {}, {}
+    frame_cache = {}
+
+    def record(symbol, route, frame, *, identity_evidence):
+        frame_cache[(symbol, route)] = frame
+        comparison = compare_history(frame, session, official[symbol], symbol=symbol,
+                                     source=route, identity_evidence=identity_evidence)
+        diagnostics.setdefault(symbol, {})[route] = comparison
+        if comparison["status"] == "matched":
+            matched[symbol], routes[symbol] = admitted[symbol], route
+        return comparison
+
+    # Primary Yahoo bulk retrieval; preserve every frame for exact diagnostics
+    # and later retries rather than refetching or silently replacing it.
     for offset in range(0, len(admitted), 50):
-        batch = list(admitted)[offset:offset+50]
+        batch = list(admitted)[offset:offset + 50]
         frames = bulk_history(batch, period="5d", chunk_size=50, retries=0,
                               max_fallbacks=0, cache_ttl=0, adjusted=False,
                               download_timeout=12)
-        for s in batch:
-            if s in official and latest_matches(frames.get(s), session, official[s]):
-                matched[s], routes[s] = admitted[s], "yahoo_bulk"
-        print("MSK_V4_COHORT_PROGRESS checked=%d corroborated=%d" %
-              (min(offset+50,len(admitted)),len(matched)), flush=True)
-    # All unresolved non-EQ members first; then at most five EQ alternatives.
-    # This is bounded even if the secondary provider is entirely unavailable.
-    pending = [s for s in admitted if s in official and s not in matched]
-    retry = [s for s in pending if kinds[s] != "EQ"][:10]
-    retry += [s for s in pending if kinds[s] == "EQ"][:5]
-    for s in retry:
-        for route, load in alternate_histories(s, session):
+        for symbol in batch:
+            if symbol in official:
+                record(symbol, "yahoo_bulk_50", frames.get(symbol),
+                       identity_evidence="market_data ticker-key mapping from requested .NS ticker")
+        print("MSK_V4_COHORT_PROGRESS phase=bulk checked=%d corroborated=%d" %
+              (min(offset + 50, len(admitted)), len(matched)), flush=True)
+
+    # Retry only failures, using the existing Yahoo bulk collector with smaller
+    # 10-ticker transport batches. This addresses partial/omitted multi-ticker
+    # responses without changing the source, cohort, price basis, or gate.
+    pending = [symbol for symbol in admitted if symbol in official and symbol not in matched]
+    bulk_retry = pending[:]
+    for offset in range(0, len(bulk_retry), 50):
+        batch = bulk_retry[offset:offset + 50]
+        frames = bulk_history(batch, period="5d", chunk_size=10, retries=0,
+                              max_fallbacks=0, cache_ttl=0, adjusted=False,
+                              download_timeout=12)
+        for symbol in batch:
+            comparison = record(symbol, "yahoo_bulk_10_retry", frames.get(symbol),
+                                 identity_evidence="market_data ticker-key mapping; 10-symbol retry")
+            if comparison["status"] == "matched":
+                print("MSK_V4_COHORT_RECOVERED symbol=%s source=yahoo_bulk_10_retry session=%s" %
+                      (symbol, session), flush=True)
+        print("MSK_V4_COHORT_PROGRESS phase=small-batch-retry checked=%d/%d corroborated=%d" %
+              (min(offset + 50, len(bulk_retry)), len(bulk_retry), len(matched)), flush=True)
+
+    # Existing direct Yahoo chart-host route, raw only (no NSE stitching). It
+    # is the same provider family, so it contributes at most one Yahoo source
+    # match per identity, never an additional independent source count.
+    direct_retry = [symbol for symbol in admitted if symbol in official and symbol not in matched]
+    for index, symbol in enumerate(direct_retry, 1):
+        try:
+            frame = yahoo_host_history(symbol + ".NS", str(session))
+        except Exception:
+            frame = None
+        comparison = record(symbol, "yahoo_chart_hosts_raw", frame,
+                            identity_evidence="Yahoo chart metadata validated by existing host reader")
+        if comparison["status"] == "matched":
+            print("MSK_V4_COHORT_RECOVERED symbol=%s source=yahoo_chart_hosts_raw session=%s" %
+                  (symbol, session), flush=True)
+        if index % 25 == 0:
+            print("MSK_V4_COHORT_PROGRESS phase=chart-hosts checked=%d/%d corroborated=%d" %
+                  (index, len(direct_retry), len(matched)), flush=True)
+
+    # Preserve the existing very small TejHQ diagnostic budget. Its own module
+    # documents that records may derive from NSE bhavcopy, so matching values
+    # are reported separately and are NOT counted as independent corroboration.
+    tejhq_agreements = {}
+    unresolved = [symbol for symbol in admitted if symbol in official and symbol not in matched]
+    non_eq_retry = [symbol for symbol in unresolved if kinds[symbol] != "EQ"][:10]
+    eq_retry = [symbol for symbol in unresolved if kinds[symbol] == "EQ"][:5]
+    for symbol in non_eq_retry + eq_retry:
+        for route, load in alternate_histories(symbol, session):
+            if route == "yahoo_direct":
+                continue  # already queried and recorded above
             try:
-                if latest_matches(load(), session, official[s]):
-                    matched[s], routes[s] = admitted[s], route
-                    break
+                frame = load()
             except Exception:
-                continue
+                frame = None
+            comparison = record(symbol, route, frame,
+                                identity_evidence="existing TejHQ NSE/exchange metadata validation")
+            if comparison["status"] == "matched":
+                tejhq_agreements[symbol] = admitted[symbol]
+                # The record is diagnostic only; remove any accidental eligibility.
+                matched.pop(symbol, None)
+                routes.pop(symbol, None)
+                print("MSK_V4_COHORT_SOURCE_AGREEMENT_NOT_INDEPENDENT symbol=%s source=%s session=%s" %
+                      (symbol, route, session), flush=True)
+            break
+
     report = {
         "session": session.isoformat(), "production": False,
         "candidate_only": True, "full_history_independently_verified": False,
@@ -151,11 +269,25 @@ def audit(session):
         "extended": verified_coverage(admitted, matched, target=700),
         "official_identity_core": len(set(core) & official.keys()),
         "official_identity_total": len(official),
-        "missing_official": sorted(set(admitted)-official.keys()),
+        "missing_official": sorted(set(admitted) - official.keys()),
         "rejected_official": rejected,
-        "missing_corroboration": sorted(set(admitted)-matched.keys()),
-        "non_eq": {s: {"series":kinds[s], "corroborated":s in matched}
-                   for s in core if kinds[s]!="EQ"},
+        "missing_corroboration": sorted(set(admitted) - matched.keys()),
+        "failure_classifications": {
+            symbol: {
+                "isin": admitted[symbol],
+                "series": kinds[symbol],
+                "session": session.isoformat(),
+                "sources": diagnostics.get(symbol, {}),
+            }
+            for symbol in sorted(set(admitted) & set(official) - set(matched))
+        },
+        "source_agreement_not_independent": {
+            symbol: {"isin": isin, "session": session.isoformat(),
+                     "reason": "existing TejHQ route may share NSE bhavcopy origin"}
+            for symbol, isin in sorted(tejhq_agreements.items())
+        },
+        "non_eq": {s: {"series": kinds[s], "corroborated": s in matched}
+                   for s in core if kinds[s] != "EQ"},
         "routes": {r: list(routes.values()).count(r) for r in sorted(set(routes.values()))},
         "core_receipt": core_receipt, "master_receipt": master_receipt,
         "total_roster_sha256": hashlib.sha256(roster_raw).hexdigest(),
@@ -163,7 +295,14 @@ def audit(session):
         "archive_url": url,
         "candidate_extras": list(extras),
         "cohort_sha256": hashlib.sha256(json.dumps(list(admitted.items()),
-                     separators=(",",":")).encode()).hexdigest(),
+                     separators=(",", ":")).encode()).hexdigest(),
+        "diagnostic_counts": {
+            route: sum(1 for per_symbol in diagnostics.values()
+                      if route in per_symbol)
+            for route in sorted({route for per_symbol in diagnostics.values()
+                                 for route in per_symbol})
+        },
+        "transport_frames_cached": len(frame_cache),
     }
     return report
 
