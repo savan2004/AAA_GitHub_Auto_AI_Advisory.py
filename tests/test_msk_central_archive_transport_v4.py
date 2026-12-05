@@ -3,7 +3,7 @@ from datetime import timedelta
 from unittest.mock import Mock, patch
 from test_msk_final_cash_evidence import archive, DAY
 from msk_central_archive_transport_v4 import (
-    ARCHIVES, _database_identity, acquire, cold_database_dsn, mode,
+    ARCHIVES, _database_identity, _scheduled_archive_dsn, acquire, cold_database_dsn, mode,
 )
 from msk_central_shared_daily_v4 import SourceArchive
 from msk_central_evidence_v4 import official_url
@@ -166,3 +166,29 @@ class ColdPublicationTests(unittest.TestCase):
             cold_database_dsn(hot,explicit=hot)
         with self.assertRaises(ValueError):
             cold_database_dsn(hot,explicit=hot.replace("msk_index_research","cold"),logical_name="msk_v4_archive_cold")
+
+class ScheduledReaderCredentialTests(unittest.TestCase):
+    writer = "postgresql://owner:fixture@ep-demo.example.neon.tech/msk_index_research?sslmode=require"
+    reader = "postgresql://msk_v4_archive_reader:fixture@ep-demo-pooler.example.neon.tech/msk_index_research?sslmode=require"
+
+    def test_writer_and_reader_use_separate_connections(self):
+        with patch.dict("os.environ", {"MSK_INDEX_DATABASE_URL": self.writer,
+                        "MSK_V4_ARCHIVE_READER_URL": self.reader}, clear=True):
+            self.assertEqual(_scheduled_archive_dsn("writer"), self.writer)
+            self.assertEqual(_scheduled_archive_dsn("reader"), self.reader)
+
+    def test_reader_fails_closed_without_correct_scoped_dsn(self):
+        for bad in ("", self.writer, self.reader.replace("ep-demo-pooler", "ep-other"),
+                    self.reader.replace("msk_index_research", "msk_v4_archive_cold"),
+                    self.reader.replace("sslmode=require", "sslmode=disable"),
+                    self.reader + "&user=owner", self.reader + "&options=-crole%3Downer",
+                    self.reader.replace(".neon.tech/", ".neon.tech:4444/")):
+            with self.subTest(case=bad.split("@")[-1]):
+                with patch.dict("os.environ", {"MSK_INDEX_DATABASE_URL": self.writer,
+                                "MSK_V4_ARCHIVE_READER_URL": bad}, clear=True):
+                    with self.assertRaisesRegex(ValueError, "no owner fallback"):
+                        _scheduled_archive_dsn("reader")
+
+    def test_writer_does_not_require_reader_configuration(self):
+        with patch.dict("os.environ", {"MSK_INDEX_DATABASE_URL": self.writer}, clear=True):
+            self.assertEqual(_scheduled_archive_dsn("writer"), self.writer)

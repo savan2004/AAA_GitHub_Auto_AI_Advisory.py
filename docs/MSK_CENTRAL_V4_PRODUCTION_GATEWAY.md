@@ -207,3 +207,22 @@ these actual databases, actual scheduled writer/readers, 500/700 runtime
 migration and delivery. The GitHub connector cannot configure repository
 secrets or variables. No flags changed. An independent longer-term backup
 is still required for project-level disaster recovery.
+
+
+## Scheduled reader isolation — final release gate
+
+Market Health and Sector Report archive reads use the separate repository
+secret `MSK_V4_ARCHIVE_READER_URL` (the existing restricted
+`msk_v4_archive_reader` login for the same research Neon database).
+The ordinary research DSN remains necessary for writing each product's own
+snapshot, but is never used as a fallback for shared archive reads in reader
+mode. The reader must use TLS, the exact named role and same database/endpoint.
+The existing disabled mode is unchanged. The writer and the two readers
+emit full source digests in the producer-ready evidence for exact-session
+comparison. These are logs, not proof of a production run until observed.
+
+Provision the repository secret outside source control, verify the approved
+200 extra identities and writer preflight, and collect the three scheduled
+run receipts on the same completed session before public activation.
+Railway's Doctor-specific reader variable does not automatically configure
+GitHub Actions. Never copy a credential into a commit, PR comment or log.

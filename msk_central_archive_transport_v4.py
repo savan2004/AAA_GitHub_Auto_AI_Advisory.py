@@ -117,8 +117,7 @@ def scheduled_archive(session, *, prepare_admission=False):
     expected=expected_doctor_session(now)
     if type(session) is not date or session>expected or not doctor_trading_session(session):
         return None
-    dsn=os.getenv("MSK_INDEX_DATABASE_URL","")
-    _database_identity(dsn)
+    dsn=_scheduled_archive_dsn(role)
     import psycopg
     store=PostgresArchiveStore(lambda:psycopg.connect(dsn,connect_timeout=5))
     completed = lambda day: day <= expected and doctor_trading_session(day)
@@ -191,6 +190,36 @@ def _database_identity(dsn):
     return endpoint.removesuffix("-pooler") + separator + suffix, database
 
 
+def _scheduled_archive_dsn(role):
+    """Use a separate, narrowly scoped credential for scheduled archive reads.
+
+    The research owner connection is still needed by the existing snapshot
+    writers; it must never be a fallback for the archive reader.
+    """
+    writer = os.getenv("MSK_INDEX_DATABASE_URL", "")
+    identity = _database_identity(writer)
+    if role == "writer":
+        return writer
+    if role != "reader":
+        raise ValueError("unknown scheduled archive role")
+    reader = os.getenv("MSK_V4_ARCHIVE_READER_URL", "")
+    try:
+        parsed = urlsplit(reader)
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        if (_database_identity(reader) != identity
+                or identity[1] != "msk_index_research"
+                or unquote(parsed.username or "") != "msk_v4_archive_reader"
+                or not parsed.password or parsed.port not in (None, 5432)
+                or parsed.fragment
+                or set(query) - {"sslmode", "channel_binding"}
+                or query.get("sslmode") != ["require"]
+                or ("channel_binding" in query and query["channel_binding"] != ["require"])):
+            raise ValueError("invalid reader configuration")
+    except (ValueError, TypeError):
+        raise ValueError("dedicated TLS V4 archive reader required; no owner fallback") from None
+    return reader
+
+
 def require_completed_archive(product, session, *, now=None, retrieve=None):
     """Mandatory producer preflight in enabled mode, before any output or scan.
 
@@ -215,5 +244,5 @@ def require_completed_archive(product, session, *, now=None, retrieve=None):
     if (not isinstance(source,SourceArchive) or source.session!=session
             or source.observed_on>stamp.astimezone(IST).date()):
         raise RuntimeError("V4 exact-session archive unavailable; output withheld")
-    LOG.info("MSK_V4_PRODUCER_READY product=%s session=%s sha=%s",product,session,source.digest[:12])
+    LOG.info("MSK_V4_PRODUCER_READY product=%s session=%s sha=%s",product,session,source.digest)
     return source
