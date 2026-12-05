@@ -115,6 +115,17 @@ class LocalPostgresTests(unittest.TestCase):
         with self.connect() as db:
             db.execute(f"TRUNCATE {TABLE}")
 
+    def test_scheduled_writer_lock_is_exclusive_and_released_after_failure(self):
+        competitor = PostgresArchiveStore(self.connect)
+        with self.assertRaisesRegex(RuntimeError, "first writer failed"):
+            with self.store.writer_slot() as first:
+                self.assertTrue(first)
+                with competitor.writer_slot() as second:
+                    self.assertFalse(second)
+                raise RuntimeError("first writer failed")
+        with competitor.writer_slot() as second:
+            self.assertTrue(second)
+
     def test_durable_restart_idempotence_and_conflict(self):
         get=Mock(return_value=archive())
         self.assertEqual(gateway(self.store).collect(DAY,observed_on=OBSERVED,fetch=get)["status"],"stored")

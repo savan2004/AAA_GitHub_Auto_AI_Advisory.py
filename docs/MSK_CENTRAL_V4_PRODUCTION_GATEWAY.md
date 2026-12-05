@@ -49,6 +49,26 @@ The eight roles do not automatically switch production data paths.
   versioned migration, shared full OHLCV history, index history, fundamentals
   and remaining product activation are still pending.
 
+### Final acceptance controls
+
+The scheduled Buzz writer runs at 17:00 IST with an 08:05 catch-up. Sector
+Report is scheduled at 17:30 IST and Market Health at 18:15 IST. These are
+configured times. Runs can start late. In enabled mode a reader requires the
+exact completed session and withholds when the writer has not committed it.
+A global PostgreSQL writer lease covers source acquisition and cold restore.
+Historical requests on the writer process are read-only. A verified existing
+cold copy can restore a missing hot entry without another provider download.
+
+The independent `MSK_V4_ADMISSION_ENABLED=1` setting can prepare the public
+admission registry at writer preflight. Only explicitly requested public equity
+symbols in `MSK_V4_REQUESTED_PUBLIC_EXTRAS` can fill the 200 extra slots. The
+registry reuses the existing core and extra admissions across restarts. This
+does not change the Stocks Buzz cache or its existing public scan denominator.
+Daily release evidence needs at least 496/500 or 695/700 exact independently
+verified identities and OHLCV, plus the existing product-specific gates. The
+audit reports actual counts and never treats exchange-row presence as a second
+source. Both runtime settings remain disabled until approval.
+
 ## Portfolio Doctor durable archive option
 
 The normal Doctor parent can opt in through `MSK_DOCTOR_V4_DURABLE_ENABLED=1`

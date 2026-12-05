@@ -106,7 +106,7 @@ def cold_database_dsn(hot_dsn, *, explicit="", logical_name=""):
     return target
 
 
-def scheduled_archive(session):
+def scheduled_archive(session, *, prepare_admission=False):
     """Explicit opt-in, TLS MSK research Neon, reviewed session calendar."""
     role=mode()
     if role=="off":
@@ -121,20 +121,60 @@ def scheduled_archive(session):
     _database_identity(dsn)
     import psycopg
     store=PostgresArchiveStore(lambda:psycopg.connect(dsn,connect_timeout=5))
+    completed = lambda day: day <= expected and doctor_trading_session(day)
+    if role != "writer" or session != expected:
+        return acquire(store, session, observed_on=now.date(), completed=completed, role="reader")
+    with store.writer_slot() as acquired:
+        if not acquired:
+            LOG.info("MSK_V4_WRITER_BUSY session=%s", session)
+            return None
+        source = _collect_scheduled(store, dsn, session, now.date(), completed)
+        if source is not None and prepare_admission and os.getenv("MSK_V4_ADMISSION_ENABLED") == "1":
+            _update_admission(store.connect)
+        return source
+
+
+def _update_admission(connect):
+    from msk_central_admission_v4 import AdmissionStore
+    from msk_central_data_v4 import CORE_LIMIT, TOTAL_LIMIT
+    admission = AdmissionStore(connect)
+    requested = os.getenv("MSK_V4_REQUESTED_PUBLIC_EXTRAS", "")
+    symbols = [part.strip() for part in requested.split(",") if part.strip()]
+    if len(symbols) > TOTAL_LIMIT - CORE_LIMIT:
+        raise ValueError("public extra request exceeds cap")
+    admission.initialize()
+    if admission.read(allow_unseeded=True) is None:
+        admission.seed_official_core()
+    outcomes = admission.admit_requested_public_equities(symbols) if symbols else {}
+    state = admission.read()
+    LOG.info("MSK_V4_ADMISSION core=%s extended=%s request_withheld=%s",
+             len(state["core"]), len(state["core"]) + len(state["extras"]),
+             sum(outcome.startswith("withheld_") for outcome in outcomes.values()))
+
+
+def _collect_scheduled(store, dsn, session, observed_on, completed):
+    store.initialize()
     cold = None
-    if role=="writer":
-        store.initialize()
-        if os.getenv("MSK_V4_COLD_ENABLED") == "1":
-            from msk_central_archive_backup_v4 import PostgresColdArchive
-            cold_dsn = cold_database_dsn(dsn,
-                explicit=os.getenv("MSK_V4_COLD_DATABASE_URL",""),
-                logical_name=os.getenv("MSK_V4_COLD_DATABASE_NAME",""))
-            cold = PostgresColdArchive(lambda:psycopg.connect(cold_dsn,connect_timeout=5))
-            cold.initialize()
-            store.enable_archival()
-    return acquire(store,session,observed_on=now.date(),
-                   completed=lambda day:day<=expected and doctor_trading_session(day),
-                   role=role,cold=cold)
+    if os.getenv("MSK_V4_COLD_ENABLED") == "1":
+        import psycopg
+        from msk_central_archive_backup_v4 import PostgresColdArchive, make_hot_room
+        from msk_final_cash_evidence import rows_from_archive
+        cold_dsn = cold_database_dsn(dsn,
+            explicit=os.getenv("MSK_V4_COLD_DATABASE_URL", ""),
+            logical_name=os.getenv("MSK_V4_COLD_DATABASE_NAME", ""))
+        cold = PostgresColdArchive(lambda: psycopg.connect(cold_dsn, connect_timeout=5))
+        cold.initialize()
+        store.enable_archival()
+        if store.lookup(session)[0] == "missing":
+            restored = cold.restore(session)
+            if restored is not None:
+                if (restored.session != session or restored.observed_on > observed_on
+                        or not rows_from_archive(restored.raw, session)):
+                    raise RuntimeError("Invalid cold source; no download or hot write")
+                make_hot_room(store, cold)
+                if store.retain(restored) not in ("stored", "reused"):
+                    return None
+    return acquire(store, session, observed_on=observed_on, completed=completed, role="writer", cold=cold)
 
 
 def _database_identity(dsn):
@@ -168,7 +208,10 @@ def require_completed_archive(product, session, *, now=None, retrieve=None):
     stamp=now or datetime.now(IST)
     if type(session) is not date or session!=expected_doctor_session(stamp):
         raise RuntimeError("V4 completed session mismatch; output withheld")
-    source=(retrieve or scheduled_archive)(session)
+    if retrieve is not None:
+        source = retrieve(session)
+    else:
+        source = scheduled_archive(session, prepare_admission=role == "writer")
     if (not isinstance(source,SourceArchive) or source.session!=session
             or source.observed_on>stamp.astimezone(IST).date()):
         raise RuntimeError("V4 exact-session archive unavailable; output withheld")

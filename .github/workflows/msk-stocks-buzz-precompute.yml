@@ -111,6 +111,8 @@ jobs:
       MSK_V4_COLD_DATABASE_URL: ${{ secrets.MSK_V4_COLD_DATABASE_URL }}
       MSK_V4_COLD_DATABASE_NAME: ${{ vars.MSK_V4_COLD_DATABASE_NAME }}
       MSK_V4_COLD_ENABLED: ${{ vars.MSK_V4_COLD_ENABLED }}
+      MSK_V4_ADMISSION_ENABLED: ${{ vars.MSK_V4_ADMISSION_ENABLED }}
+      MSK_V4_REQUESTED_PUBLIC_EXTRAS: ${{ vars.MSK_V4_REQUESTED_PUBLIC_EXTRAS }}
       MSK_BUZZ_ALLOW_SECONDARY_EOD: 'true'
       MSK_RESEARCH_ONLY: '1'
       # Explicit opt-in after V4 isolated/live acceptance; unset keeps current behavior.

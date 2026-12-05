@@ -1,7 +1,5 @@
 name: MSK Central Public Data Evidence
 on:
-  push:
-    branches: ['chatgpt/msk-v4-archive-transport-20261202']
     paths:
       - '.github/workflows/msk-central-public-data-evidence.yml'
   pull_request:

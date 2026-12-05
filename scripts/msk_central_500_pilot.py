@@ -9,6 +9,7 @@ from scripts.msk_central_100_pilot import run, daily_shadow_coverage, summarize
 from scripts.msk_central_250_pilot import load_membership as load_first250, discover_priority, free_ai_discover
 from scripts.msk_central_500_evidence import ROSTERS, fetch, _roster_details, probe
 from msk_central_missing_v4 import build_recovery_bank, write_recovery_bank
+from msk_central_admission_v4 import audited_daily_coverage
 
 
 def select_core(first, roster):
@@ -64,6 +65,7 @@ def identity_audit(report, session, *, audit=probe):
     rows = {s: dict(row, latest_raw_ohlcv_match=row.get("latest_raw_ohlcv_match") is True and s not in excluded)
             for s,row in stocks.items()}
     gate = daily_shadow_coverage(rows, completed=report.get("completed",0), target=500)
+    gate["release_coverage"] = audited_daily_coverage(rows, target=500)
     gate["exact_identity_audit_consistent"] = bool(consistent)
     gate["unverified_symbols"] = sorted(s for s,r in rows.items()
                                         if r.get("batch_status") != "observed" or not r["latest_raw_ohlcv_match"])

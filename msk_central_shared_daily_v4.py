@@ -5,6 +5,7 @@ not collect private holdings, call AI, approve trades or enable a live route.
 The caller owns independently verified current roster identities and calendar.
 A daily bar is not proof of independently verified full history/fundamentals.
 """
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
@@ -22,6 +23,7 @@ MAX_SESSIONS = 8
 PROTECTED_RECENT_SESSIONS = 4
 TABLE = "public.msk_v4_public_daily_archive"
 LOCK = 40701052
+WRITER_LOCK = 40701054
 
 
 @dataclass(frozen=True)
@@ -45,8 +47,8 @@ class SourceArchive:
 class PostgresArchiveStore:
     """Dedicated public-research DB only; injected connection factory.
 
-    Explicit initialize/write paths, no schema creation on reads. No network
-    under database locks. Conflicting documents fail closed for the session.
+    Explicit initialize/write paths, no schema creation on reads. Retention
+    transactions never fetch sources. Conflicting documents fail closed.
     Retention is bounded; no automatic deletion of referenced evidence.
     """
     def __init__(self, connect):
@@ -63,6 +65,14 @@ class PostgresArchiveStore:
                 raw BYTEA CHECK (octet_length(raw) BETWEEN 1 AND {MAX_ARCHIVE}),
                 conflict BOOLEAN NOT NULL DEFAULT FALSE,
                 CHECK (observed_on >= session))""")
+
+    @contextmanager
+    def writer_slot(self):
+        """Serialize scheduled acquisition across all sessions and runners."""
+        with self.connect() as db:
+            db.execute("SET LOCAL statement_timeout = '5000ms'")
+            acquired = db.execute("SELECT pg_try_advisory_xact_lock(%s)", (WRITER_LOCK,)).fetchone()[0]
+            yield acquired is True
 
     def load(self, session):
         return self.lookup(session)[1]

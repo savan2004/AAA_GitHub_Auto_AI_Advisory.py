@@ -132,13 +132,37 @@ class AdmissionStore:
             return "withheld_unverified_identity"
         return self._admit(symbol,value[0],receipt)
 
-    def read(self):
+    def admit_requested_public_equities(self, symbols, *, get=fetch, now=None):
+        """Use one official security-master receipt for a bounded public batch."""
+        from msk_central_security_master_v4 import load_master
+        requested = tuple(dict.fromkeys(normalize_symbol(symbol) for symbol in symbols))
+        if len(requested) > TOTAL_LIMIT - CORE_LIMIT or any(not SYMBOL.fullmatch(s) for s in requested):
+            raise ValueError("invalid public extra requests")
+        state = self.read()
+        admitted = set(state["core"]) | set(state["extras"])
+        pending = [symbol for symbol in requested if symbol not in admitted]
+        outcomes = {symbol: "reused" for symbol in requested if symbol in admitted}
+        if not pending:
+            return outcomes
+        stamp = now or datetime.now(timezone.utc)
+        if stamp.tzinfo is None:
+            raise ValueError("timezone-aware retrieval time required")
+        rows, receipt = load_master(fetch=get, now=stamp)
+        for symbol in pending:
+            value = rows.get(symbol)
+            outcomes[symbol] = (self._admit(symbol, value[0], receipt)
+                                if value and value[1] <= stamp.date() else "withheld_unverified_identity")
+        return outcomes
+
+    def read(self, *, allow_unseeded=False):
         """One atomic read transaction; partial or inconsistent membership fails closed."""
         with self.connect() as db:
             db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             db.execute("SET LOCAL statement_timeout = '5000ms'")
             meta=db.execute(f"SELECT receipt FROM {META} WHERE singleton=TRUE").fetchone()
             rows=db.execute(f"SELECT slot,symbol,isin FROM {TABLE} ORDER BY slot").fetchall()
+        if allow_unseeded and not meta and not rows:
+            return None
         if (not meta or not CORE_LIMIT<=len(rows)<=TOTAL_LIMIT
                 or [r[0] for r in rows]!=list(range(1,len(rows)+1))):
             raise ValueError("incomplete persistent admission")
@@ -148,3 +172,23 @@ class AdmissionStore:
         return {"core":dict(list(identities.items())[:CORE_LIMIT]),
                 "extras":dict(list(identities.items())[CORE_LIMIT:]),
                 "receipt":meta[0]}
+
+
+def verified_coverage(admitted, verified, *, target):
+    """Count only exact admitted identities from independently verified receipts."""
+    if target not in (CORE_LIMIT, TOTAL_LIMIT) or len(admitted) > target:
+        raise ValueError("invalid acceptance cohort")
+    minimum = (992 * target + 999) // 1000
+    matched = sum(_identity(symbol, isin) and verified.get(symbol) == isin
+                  for symbol, isin in admitted.items())
+    return {"target": target, "admitted": len(admitted), "verified": matched,
+            "minimum": minimum, "missing": target - matched,
+            "eligible": len(admitted) == len(set(admitted.values())) == target and matched >= minimum}
+
+
+def audited_daily_coverage(rows, *, target):
+    """Apply the acceptance floor after the probe's identity and OHLCV audit."""
+    admitted = {symbol: row.get("isin") for symbol, row in rows.items()}
+    verified = {symbol: admitted[symbol] for symbol, row in rows.items()
+                if row.get("batch_status") == "observed" and row.get("latest_raw_ohlcv_match") is True}
+    return verified_coverage(admitted, verified, target=target)

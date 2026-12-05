@@ -3,7 +3,8 @@ import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from msk_central_admission_v4 import AdmissionStore,TABLE,META
+from unittest.mock import patch
+from msk_central_admission_v4 import AdmissionStore,TABLE,META,verified_coverage
 from scripts.msk_central_500_evidence import ROSTERS
 from msk_central_security_master_v4 import SOURCES
 
@@ -11,6 +12,17 @@ CORE={f"CORE{i:03d}":f"IN{i:010d}" for i in range(500)}
 RECEIPT={"sha256":"a"*64,"source_url":ROSTERS[0],"regular_core_count":500,
          "official_roster_count":501,"overflow_not_collected":{"OVERFLOW":"IN0000009999"}}
 EXTRA={"sha256":"b"*64,"source_url":SOURCES[0],"retrieved_at":"2026-12-03T12:00:00+00:00"}
+
+class AcceptanceFloorTests(unittest.TestCase):
+    def test_exact_integer_threshold_and_identity(self):
+        for target, required in ((500,496),(700,695)):
+            admitted = {f"STOCK{i}": f"IN{i:010d}" for i in range(target)}
+            verified = dict(list(admitted.items())[:required])
+            self.assertTrue(verified_coverage(admitted, verified, target=target)["eligible"])
+            verified["STOCK0"] = "IN9999999999"
+            self.assertFalse(verified_coverage(admitted, verified, target=target)["eligible"])
+            self.assertFalse(verified_coverage(dict(list(admitted.items())[:-1]), admitted,
+                                               target=target)["eligible"])
 
 @unittest.skipUnless(os.getenv("MSK_V4_TEST_LOCAL_POSTGRES")=="1","isolated PostgreSQL only")
 class AdmissionTests(unittest.TestCase):
@@ -63,6 +75,19 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(self.store.admit_requested_public_equity("UNKNOWN",get=lambda *_:b"bad"),
                          "withheld_unverified_identity")
         self.assertEqual(len(self.store.read()["extras"]),0)
+
+    def test_runtime_batch_fetches_master_once_and_reuses_admission(self):
+        self.assertIsNone(self.store.read(allow_unseeded=True))
+        self.store._seed(CORE,RECEIPT)
+        stamp = datetime.fromisoformat(EXTRA["retrieved_at"])
+        rows = {"EXTRA1": ("IN0000011000", stamp.date()),
+                "EXTRA2": ("IN0000011001", stamp.date())}
+        with patch("msk_central_security_master_v4.load_master", return_value=(rows, EXTRA)) as load:
+            self.assertEqual(self.store.admit_requested_public_equities(rows, now=stamp),
+                             {"EXTRA1": "stored", "EXTRA2": "stored"})
+            self.assertEqual(self.store.admit_requested_public_equities(rows, now=stamp),
+                             {"EXTRA1": "reused", "EXTRA2": "reused"})
+        load.assert_called_once()
 
     @unittest.skipUnless(os.getenv("MSK_V4_REAL_ARCHIVE_REPLAY")=="1","explicit official roster replay")
     def test_actual_official_roster_persistent_seed(self):
