@@ -53,6 +53,11 @@ class MagazineMonthlyTests(unittest.TestCase):
         self.assertIn('python scripts/msk_magazine_nse.py --issue "$ISSUE" --output-dir "$SOURCE_STAGE"', workflow)
         self.assertIn('cp -a "$SOURCE_STAGE/." "$ROOT/sources/"', workflow)
         self.assertNotIn('magazine_artifacts/$ISSUE/sources/source_pack.json', workflow)
+        nse_call = 'python scripts/msk_magazine_nse.py --issue "$ISSUE" --output-dir "$SOURCE_STAGE"'
+        generator_call = 'python scripts/msk_magazine_monthly.py --issue "$ISSUE" --scheduled'
+        source_copy = 'cp -a "$SOURCE_STAGE/." "$ROOT/sources/"'
+        self.assertLess(workflow.index(nse_call), workflow.index(generator_call))
+        self.assertLess(workflow.index(generator_call), workflow.index(source_copy))
         self.assertNotIn("gh release publish", workflow)
         self.assertNotIn("sendDocument", workflow)
 
