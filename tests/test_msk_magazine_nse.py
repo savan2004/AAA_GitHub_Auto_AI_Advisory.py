@@ -9,12 +9,12 @@ import requests
 from scripts.msk_magazine_nse import _decode_source, collect
 from scripts.msk_magazine_monthly import generate, validate_evidence
 
-HEADER = b"Index Name,Index Date,Open,High,Low,Closing,Points Change,Change(%),Volume\n"
+HEADER = b"Index Name,Index Date,Open Index Value,High Index Value,Low Index Value,Closing Index Value,Points Change,Change(%),Volume,Turnover (Rs. Cr.),P/E,P/B,Div Yield\n"
 DATA = HEADER + (
-    b"Nifty 50,30-11-2026,25000,25200,24900,25100.25,100.25,0.4,0\n"
-    b"Nifty Bank,30-11-2026,60000,61000,59000,60500.50,500.50,0.8,0\n"
-    b"Nifty Midcap 150,30-11-2026,22000,22600,21900,22550.75,550.75,2.5,0\n"
-    b"Nifty Smallcap 250,30-11-2026,17000,17500,16900,17300.20,300.20,1.7,0\n"
+    b"Nifty 50,30-11-2026,25000,25200,24900,25100.25,100.25,0.4,0,1000,20,4,1\n"
+    b"Nifty Bank,30-11-2026,60000,61000,59000,60500.50,500.50,0.8,0,1000,18,3,1\n"
+    b"Nifty Midcap 150,30-11-2026,22000,22600,21900,22550.75,550.75,2.5,0,1000,30,5,1\n"
+    b"Nifty Smallcap 250,30-11-2026,17000,17500,16900,17300.20,300.20,1.7,0,1000,25,4,1\n"
 )
 
 
@@ -56,6 +56,12 @@ class NseCollectorTests(unittest.TestCase):
         self.assertEqual(rows[0]["value"], "25100.25")
         self.assertEqual(rows[0]["observed"], date(2026, 11, 30))
         self.assertEqual(meta["total_rows"], 4)
+
+    def test_legacy_closing_header_remains_supported(self):
+        legacy = DATA.replace(b"Closing Index Value", b"Closing")
+        rows, _ = _decode_source(legacy)
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(rows[0]["value"], "25100.25")
 
     def test_valid_official_archive_creates_source_pack(self):
         session = FakeSession()
