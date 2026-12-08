@@ -43,8 +43,10 @@ def _decode_source(body: bytes) -> tuple[list[dict], dict]:
     reader = csv.DictReader(io.StringIO(content))
     fields = reader.fieldnames or []
     lookup = {field.strip().casefold(): field for field in fields if field}
-    required = ("index name", "index date", "closing")
-    if any(name not in lookup for name in required):
+    # NSE official index-close exports label this field "Closing Index Value".
+    # Keep the short "Closing" alias for older captured fixtures/exports.
+    close_field = lookup.get("closing index value") or lookup.get("closing")
+    if "index name" not in lookup or "index date" not in lookup or close_field is None:
         raise ValueError("NSE CSV required columns not found")
     result = []
     raw_lines = content.splitlines()
@@ -59,7 +61,7 @@ def _decode_source(body: bytes) -> tuple[list[dict], dict]:
             observed = datetime.strptime(day, "%d-%m-%Y").date()
         except ValueError:
             raise ValueError("NSE source has unparseable index date")
-        close = (row.get(lookup["closing"]) or "").strip()
+        close = (row.get(close_field) or "").strip()
         try:
             value = Decimal(close.replace(",", ""))
             if not value.is_finite() or value <= 0:
