@@ -496,6 +496,30 @@ class OvernightLedgerTests(unittest.TestCase):
         self.assertIn("SCREENING COMPLETE — NO QUALIFYING SETUP TODAY",msg)
         self.assertNotIn("1. TEST",msg)
 
+        # The actual button may deliver a verified no-setup result without
+        # promoting the report to trade readiness, even with a newer row present.
+        from msk_daily_reports import render_latest_profile
+        self.store.save_report("2026-10-30", "aggressive", "PARTIAL", {}, "NEWER PARTIAL")
+        with patch.object(n,"EvidenceStore",return_value=nullcontext(self.store)):
+            output = render_latest_profile("aggressive", now=datetime(2026,10,30,16,45,tzinfo=n.IST))
+            self.assertIn("SCREENING COMPLETE — NO QUALIFYING SETUP TODAY", output)
+            self.assertIn("No stock met the Small Cap entry rules", output)
+            self.assertIn("Financial reviews: 100/100", output)
+            self.assertIn("Data as of 2026-10-29", output)
+            self.assertNotIn("1. TEST", output)
+            for sym in universe["symbols"][:5]:
+                row = self.store.row(self.day, "aggressive", sym)
+                row["price_reason"] = "ok"
+                row["fundamental"]["profit_growth"] = 14.0
+                self.store.write_row(self.day, "aggressive", sym, row)
+            watchlist = render_latest_profile("aggressive", now=datetime(2026,10,30,16,45,tzinfo=n.IST))
+            self.assertIn("No stock met the Small Cap entry rules", watchlist)
+            self.assertEqual(watchlist.count("Status: <b>WAIT</b>"), 5)
+            self.assertNotIn("Status: <b>BUY</b>", watchlist)
+            self.store.write_row(self.day,"aggressive",universe["symbols"][0],{})
+            with self.assertRaisesRegex(ValueError, "smallcap100_index_evidence_not_ready"):
+                render_latest_profile("aggressive", now=datetime(2026,10,30,16,45,tzinfo=n.IST))
+
     def test_current_complete_rule_gated_watchlist_and_risk_limit(self):
         universe=make_universe("aggressive",100)
         h=n._member_hash(universe)
@@ -722,6 +746,24 @@ class OvernightLedgerTests(unittest.TestCase):
             self.assertEqual(n._session(),date(2026,10,29))
             clock.now.return_value=datetime(2026,11,2,7,40,tzinfo=n.IST)
             self.assertEqual(n._session(),date(2026,10,30))
+
+    def test_delayed_morning_job_stays_on_its_original_nse_session(self):
+        from datetime import timezone
+
+        # 8 December's readiness job actually started at 19:06 IST.
+        delayed = datetime(2026,12,8,13,36,tzinfo=timezone.utc)
+        self.assertEqual(n._session(now=delayed), date(2026,12,8))
+        for slot in ("05:13", "07:13", "08:05"):
+            with self.subTest(slot=slot):
+                self.assertEqual(n._session(now=delayed, scheduled_time=slot), date(2026,12,7))
+        late_evening = datetime(2026,12,9,1,30,tzinfo=n.IST)
+        self.assertEqual(n._session(now=late_evening, scheduled_time="22:13"), date(2026,12,8))
+        self.assertEqual(n._session(now=delayed, scheduled_time="17:13"), date(2026,12,8))
+
+    def test_button_session_uses_reviewed_exchange_holiday_and_final_file_buffer(self):
+        self.assertEqual(n._session(now=datetime(2026,12,9,16,59,tzinfo=n.IST)), date(2026,12,8))
+        self.assertEqual(n._session(now=datetime(2026,12,9,17,0,tzinfo=n.IST)), date(2026,12,9))
+        self.assertEqual(n._session(now=datetime(2026,12,25,19,0,tzinfo=n.IST)), date(2026,12,24))
 
 
 

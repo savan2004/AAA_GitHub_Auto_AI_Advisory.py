@@ -1132,8 +1132,8 @@ def deliver_daily_reports(chat_id, profiles):
                            profile, type(exc).__name__)
             # Never invent actionable prices in a missing-data scenario.
             safe_send(chat_id,
-                      "⛔ STATUS: SCREENING COMPLETE — NO QUALIFYING SETUP TODAY\\n"
-                      "Latest completed-session data is not accessible. "
+                      "⏳ STATUS: VERIFIED REPORT PENDING\n"
+                      "The latest completed-session report is unavailable. "
                       "No prices or BUY calls can be confirmed.")
 
 
