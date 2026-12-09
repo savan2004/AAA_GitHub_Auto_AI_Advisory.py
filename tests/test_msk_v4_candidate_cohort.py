@@ -1,11 +1,52 @@
 """Synthetic regression tests for fixed-cohort daily evidence diagnostics."""
 import unittest
+import json
 from datetime import date
+from unittest.mock import Mock
 import pandas as pd
 from scripts.msk_v4_candidate_cohort import compare_history, latest_matches, select_candidate
 
 
 class CandidateCohortTests(unittest.TestCase):
+    def test_raw_dated_yahoo_row_is_compared_without_history_gate(self):
+        from smart_chart_eod_recovery import yahoo_daily_session_frames, yahoo_host_history
+        session = date(2026, 12, 8)
+        target = pd.Timestamp("2026-12-08 09:15", tz="Asia/Kolkata")
+        reference = dict(Open=100., High=105., Low=99., Close=103., Volume=1000.)
+
+        def response(**identity):
+            meta = dict(symbol="TEST.NS", currency="INR", exchangeTimezoneName="Asia/Kolkata",
+                        dataGranularity="1d", exchangeName="NSI")
+            meta.update(identity)
+            data = {"chart": {"result": [{"meta": meta, "timestamp": [int(target.timestamp())],
+                    "indicators": {"quote": [{k.lower(): [v] for k, v in reference.items()}]}}]}}
+            reply = Mock(status_code=200)
+            reply.iter_content.return_value = [json.dumps(data).encode()]
+            context = Mock()
+            context.__enter__ = Mock(return_value=reply)
+            context.__exit__ = Mock(return_value=False)
+            return context
+
+        get = Mock(side_effect=[response(exchangeName="BSE"), response()])
+        frames = list(yahoo_daily_session_frames("TEST.NS", session, get=get))
+        self.assertEqual(len(frames), 1)
+        _, frame = frames[0]
+        self.assertTrue(latest_matches(frame, session, reference))
+        self.assertEqual(get.call_args.kwargs["params"]["interval"], "1d")
+        self.assertEqual(get.call_args.kwargs["params"]["period2"] - get.call_args.kwargs["params"]["period1"],
+                         3 * 24 * 60 * 60)
+        self.assertIsNone(yahoo_host_history("TEST.NS", session, get=Mock(side_effect=[response(), response()])))
+
+    def test_partial_dated_bar_is_withheld_and_reports_missing_close(self):
+        day = date(2026, 12, 8)
+        ref = dict(Open=100., High=105., Low=99., Close=103., Volume=1000.)
+        partial = pd.DataFrame([dict(ref, Close=float("nan"))], index=pd.DatetimeIndex([day]))
+        result = compare_history(partial, day, ref, symbol="TEST", source="yahoo_dated")
+        self.assertEqual(result["status"], "field_mismatch")
+        self.assertEqual(result["mismatched_fields"], ["Close"])
+        self.assertIsNone(result["observed_ohlcv"]["Close"])
+        json.dumps(result, allow_nan=False)
+
     def test_candidate_admission_preserves_core_and_requires_eq_master(self):
         day = date(2026, 12, 4)
         core = {f"C{i:03}": f"IN{i:010}" for i in range(500)}

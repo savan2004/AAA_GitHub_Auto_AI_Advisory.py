@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/msk-central-public-data-evidence.yml'
+      - 'scripts/msk_official_eod_evidence.py'
+      - 'tests/test_msk_official_eod_evidence.py'
       - 'market_data.py'
       - 'central_incremental_probe.py'
       - 'msk_doctor_daily_v4.py'
@@ -37,7 +39,9 @@ jobs:
       - name: Install existing market data dependencies
         run: python -m pip install numpy==1.26.4 pandas==2.2.2 requests==2.32.3 yfinance==0.2.61 curl_cffi==0.7.4
       - name: Verify offline conflict recovery and strict incremental parity
-        run: python -m unittest discover -s tests -p 'test_central_v4_conflict_recovery.py' -v
+        run: |
+          python -m unittest discover -s tests -p 'test_central_v4_conflict_recovery.py' -v
+          python -m unittest discover -s tests -p 'test_msk_official_eod_evidence.py' -v
       - name: Cross-check actual completed NSE bars against Yahoo
         run: |
           python - <<'PY'
@@ -45,7 +49,7 @@ jobs:
           from market_data import bulk_history, recover_missing_public_histories
           from central_incremental_probe import reconcile_public_final_bar
           from portfolio_doctor_bhavcopy import official_daily_bar_matches
-          from msk_doctor_daily_v4 import DoctorDailyRows
+          from scripts.msk_official_eod_evidence import load_official_eod
           from portfolio_doctor_live import IST, expected_doctor_session, previous_doctor_session, verified_completed_daily_frame, PortfolioDoctorError
           from msk_core_data_guard import wilder_rsi_values
           from msk_history_quality import clean_daily_history
@@ -53,9 +57,9 @@ jobs:
           symbols = ["DMART", "TCS", "INFY"]
           now = datetime.now(IST)
           expected = expected_doctor_session(now)
+          previous = previous_doctor_session(expected)
           # Predetermine V4 final archive evidence; never choose sources by Yahoo agreement.
-          reference = DoctorDailyRows(symbols, now)
-          official = reference(expected, symbols)
+          official, prior = load_official_eod(symbols, now)
           print(f"OFFICIAL_EOD source=NSE_FINAL_UDIFF_V4 session={expected} coverage={len(official)}/{len(symbols)}")
           frames = bulk_history(symbols, "1y", chunk_size=3, retries=0,
                                 max_fallbacks=0, download_timeout=12)
@@ -66,10 +70,6 @@ jobs:
           raw_matched = 0
           alternate_matched = 0
           official_recovered_matched = 0
-          previous = previous_doctor_session(expected)
-          prior = reference(previous, symbols)
-          if len(official) != len(symbols) or len(prior) != len(symbols):
-              raise SystemExit("Incomplete V4 final archive identity/coverage; no release approval")
           recovered = {}
           fields = ("Open", "High", "Low", "Close", "Volume")
           for sym in symbols:

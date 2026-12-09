@@ -5,13 +5,14 @@ The proposed extras are the first 200 sorted current Total Market EQ names
 outside the reviewed core, checked against the official equity security master.
 This is a candidate roster, not the owner's production admission configuration.
 """
+import argparse
 import csv
 import hashlib
 import io
 import json
 import math
 import zipfile
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 from msk_central_admission_v4 import verified_coverage
@@ -125,7 +126,7 @@ def compare_history(frame, day, reference, *, symbol, source,
             actual = None
             expected = float(reference[field])
         result["expected_ohlcv"][field] = expected
-        result["observed_ohlcv"][field] = actual
+        result["observed_ohlcv"][field] = actual if actual is not None and math.isfinite(actual) else None
         valid = actual is not None and math.isfinite(actual)
         if field == "Volume":
             valid = valid and actual >= 0 and actual == int(actual) and actual == expected
@@ -146,7 +147,7 @@ def latest_matches(frame, day, reference):
 def audit(session):
     from market_data import bulk_history
     from scripts.msk_central_non_eq_recovery import alternate_histories
-    from smart_chart_eod_recovery import yahoo_host_history
+    from smart_chart_eod_recovery import yahoo_daily_session_frames
 
     core, core_receipt = load_core()
     master, master_receipt = load_master()
@@ -218,20 +219,21 @@ def audit(session):
         print("MSK_V4_COHORT_PROGRESS phase=small-batch-retry checked=%d/%d corroborated=%d" %
               (min(offset + 50, len(bulk_retry)), len(bulk_retry), len(matched)), flush=True)
 
-    # Existing direct Yahoo chart-host route, raw only (no NSE stitching). It
-    # is the same provider family, so it contributes at most one Yahoo source
-    # match per identity, never an additional independent source count.
+    # The day-only comparison can use one raw row. The chart history gate
+    # requires at least 55 days and would discard otherwise usable evidence.
     direct_retry = [symbol for symbol in admitted if symbol in official and symbol not in matched]
     for index, symbol in enumerate(direct_retry, 1):
-        try:
-            frame = yahoo_host_history(symbol + ".NS", str(session))
-        except Exception:
-            frame = None
-        comparison = record(symbol, "yahoo_chart_hosts_raw", frame,
-                            identity_evidence="Yahoo chart metadata validated by existing host reader")
-        if comparison["status"] == "matched":
-            print("MSK_V4_COHORT_RECOVERED symbol=%s source=yahoo_chart_hosts_raw session=%s" %
-                  (symbol, session), flush=True)
+        for host, frame in yahoo_daily_session_frames(symbol + ".NS", session):
+            route = f"yahoo_chart_raw:{host}"
+            comparison = record(symbol, route, frame,
+                                identity_evidence="Yahoo chart NSE ticker, exchange, timezone and interval")
+            if comparison["status"] == "matched":
+                print(f"MSK_V4_COHORT_RECOVERED symbol={symbol} source={route} session={session}", flush=True)
+                break
+        else:
+            if not any(key.startswith("yahoo_chart_raw:") for key in diagnostics[symbol]):
+                record(symbol, "yahoo_chart_raw", None,
+                       identity_evidence="No response with verified Yahoo NSE daily metadata")
         if index % 25 == 0:
             print("MSK_V4_COHORT_PROGRESS phase=chart-hosts checked=%d/%d corroborated=%d" %
                   (index, len(direct_retry), len(matched)), flush=True)
@@ -309,7 +311,15 @@ def audit(session):
 
 if __name__ == "__main__":
     from portfolio_doctor_live import IST, expected_doctor_session
-    day = expected_doctor_session(datetime.now(IST))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--session", type=date.fromisoformat,
+                        help="Replay a completed session against current verified roster identities")
+    args = parser.parse_args()
+    from portfolio_doctor_live import doctor_trading_session
+    latest = expected_doctor_session(datetime.now(IST))
+    day = args.session or latest
+    if day > latest or not doctor_trading_session(day):
+        parser.error("session must be a completed NSE trading session")
     result = audit(day)
     print("MSK_V4_COHORT_EVIDENCE " + json.dumps(result, sort_keys=True), flush=True)
     with open("msk_v4_candidate_cohort.json", "w", encoding="utf-8") as out:
