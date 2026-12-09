@@ -111,10 +111,11 @@ def _score(f, t):
         (trend, momentum, valuation, earnings, liquidity_risk), WEIGHTS)), 1)
 
 
-def _ranked(profile, records, stats, session):
+def _ranked(profile, records, stats, session, *, watch_only=False):
     hash_value = stats.get("membership_hash")
     if not isinstance(hash_value, str) or len(hash_value) != 16:
         return []
+    signals = ("WAIT",) if watch_only else ("WAIT", "CONDITIONAL BUY")
     candidates = []
     for sym, r in records.items():
         if not isinstance(r, dict) or r.get("membership_hash") != hash_value:
@@ -124,7 +125,7 @@ def _ranked(profile, records, stats, session):
         t, f = r.get("technical"), r.get("fundamental")
         if not isinstance(t, dict) or not isinstance(f, dict) or t.get("asof") != str(session):
             continue
-        if t.get("signal") not in ("WAIT", "CONDITIONAL BUY"):
+        if t.get("signal") not in signals:
             continue
         entry, sl, t1, t2, ltp = (_num(t.get(key)) for key in
                                    ("entry", "sl", "t1", "t2", "ltp"))
@@ -367,8 +368,8 @@ def format_report(profile, records, stats, session, *, now=None, breadth=None, q
                       or fresh!=stats.get("price_fresh"))
         coverage_note = (f"Financial reviews: {reviewed}/{expected}; "
                          f"current-session price records: {fresh}/{expected}.")
-    ranked = [] if incomplete or no_candidates else _ranked(profile, records, stats, day)
-    quotes = {} if incomplete or no_candidates else (quotes or {})
+    ranked = [] if incomplete else _ranked(profile, records, stats, day, watch_only=no_candidates)
+    quotes = {} if incomplete else (quotes or {})
     if profile == "conservative" and len(ranked) == 5:
         return _large_cap_telegram_print(ranked, day, now, breadth, quotes, cap)
     label = (f"As of {day.isoformat()} close" if day == now.date()
@@ -386,12 +387,17 @@ def format_report(profile, records, stats, session, *, now=None, breadth=None, q
         "🎯 <b>TOP 5 RANKED CANDIDATES</b>",
         "━━━━━━━━━━━━━━━━━━━━━━━",
     ]
+    if no_candidates and not incomplete:
+        lines.append("Index review complete. No stock met the Small Cap entry rules.")
+        if coverage_note:
+            lines.append(coverage_note)
     if incomplete:
         lines.append("Verified index research is incomplete. No ranking issued.")
         lines.append(coverage_note)
     elif len(ranked) < 5:
-        lines.append(f"NO QUALIFYING SETUP TODAY: {len(ranked)}/5 companies "
-                     "have complete financial, price, risk and liquidity evidence.")
+        if not no_candidates:
+            lines.append(f"NO QUALIFYING SETUP TODAY: {len(ranked)}/5 companies "
+                         "have complete financial, price, risk and liquidity evidence.")
     else:
         for i, (score, sym, sector, t) in enumerate(ranked, 1):
             entry, sl, t1, t2 = (_num(t[k]) for k in ("entry", "sl", "t1", "t2"))
@@ -485,7 +491,7 @@ def render_latest_profile(profile, *, now=None):
     except (ValueError, RuntimeError, OSError, ImportError, KeyError, TypeError):
         pass
     no_candidates = report["state"] == "NO_CANDIDATES"
-    candidates = [] if no_candidates else _ranked(profile, rows, report["stats"], session)
+    candidates = _ranked(profile, rows, report["stats"], session, watch_only=no_candidates)
     quotes = (_intraday_quotes([sym for _score, sym, _sector, _tech in candidates], now)
               if len(candidates) == 5 else {})
     return format_report(profile, rows, report["stats"], session,

@@ -592,8 +592,8 @@ def readiness_check(store, session=None, profiles=PROFILES, *, allow_no_candidat
             "candidate_count" not in stats or
             (type(stats["candidate_count"]) is int and
              0<=stats["candidate_count"]<=min(5,ledger_validated)))
-        # A client may show a verified no-setup result, but it cannot pass
-        # the scheduled candidate-readiness gate or publish a ranked list.
+        # A client may show a verified no-setup result with a WAIT watchlist.
+        # This state cannot pass the scheduled candidate-readiness gate.
         state = (row or {}).get("state")
         state_ready = state == "READY"
         if profile=="aggressive":

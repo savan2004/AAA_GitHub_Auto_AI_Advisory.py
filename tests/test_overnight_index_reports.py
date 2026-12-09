@@ -503,8 +503,19 @@ class OvernightLedgerTests(unittest.TestCase):
         with patch.object(n,"EvidenceStore",return_value=nullcontext(self.store)):
             output = render_latest_profile("aggressive", now=datetime(2026,10,30,16,45,tzinfo=n.IST))
             self.assertIn("SCREENING COMPLETE — NO QUALIFYING SETUP TODAY", output)
+            self.assertIn("No stock met the Small Cap entry rules", output)
+            self.assertIn("Financial reviews: 100/100", output)
             self.assertIn("Data as of 2026-10-29", output)
             self.assertNotIn("1. TEST", output)
+            for sym in universe["symbols"][:5]:
+                row = self.store.row(self.day, "aggressive", sym)
+                row["price_reason"] = "ok"
+                row["fundamental"]["profit_growth"] = 14.0
+                self.store.write_row(self.day, "aggressive", sym, row)
+            watchlist = render_latest_profile("aggressive", now=datetime(2026,10,30,16,45,tzinfo=n.IST))
+            self.assertIn("No stock met the Small Cap entry rules", watchlist)
+            self.assertEqual(watchlist.count("Status: <b>WAIT</b>"), 5)
+            self.assertNotIn("Status: <b>BUY</b>", watchlist)
             self.store.write_row(self.day,"aggressive",universe["symbols"][0],{})
             with self.assertRaisesRegex(ValueError, "smallcap100_index_evidence_not_ready"):
                 render_latest_profile("aggressive", now=datetime(2026,10,30,16,45,tzinfo=n.IST))
