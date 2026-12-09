@@ -2,7 +2,8 @@
 
 Never use portfolio storage, manufacture stocks, or send Telegram messages.
 A miss or corrupt cache returns None; an independently computed real scan is
-required to create/refresh the public-market snapshot.
+required to create/refresh the public-market snapshot. The Buzz snapshot has an
+independent public-data pipeline and must not depend on Central V4 rollout.
 """
 import hashlib
 import json
@@ -64,9 +65,6 @@ def _verified(payload, expected=None):
                 raise ValueError("Invalid Buzz symbol")
             if entry.get("kind") != ("BREAKOUT" if category == "breakouts" else "WATCH"):
                 raise ValueError("Wrong Buzz setup classification")
-            # Legacy snapshots still require all three ordered trade levels.
-            # New structure-v2 observations may explicitly withhold all levels;
-            # an actual structure may omit only its unsupported second target.
             level_status = entry.get("level_status")
             if level_status not in (None, "OBSERVATION_ONLY", "STRUCTURE"):
                 raise ValueError("Invalid Buzz level status")
@@ -184,22 +182,18 @@ def load_verified_scan():
 
 
 def main():
-    """Run after NSE close from scheduled GitHub Actions; never send Telegram."""
-    from msk_central_archive_transport_v4 import mode, scheduled_archive
-    # Seed the shared daily source even if the Buzz report itself is cached.
-    # Only the designated scheduled writer may create/retain the source.
-    if mode()=="writer":
-        from stocks_buzz import _last_completed_session
-        if scheduled_archive(_last_completed_session()) is None:
-            raise RuntimeError("V4 exact-session archive unavailable; shared source withheld")
+    """Scheduled completed-session scan, durable write, and no Telegram send.
+
+    This product's scan has its own existing completed-EOD acquisition and
+    strict coverage gate. Do not make its availability contingent on optional
+    Central V4 shared-archive mode or rollout status.
+    """
     existing = load_verified_scan()
     if existing is not None:
         print("BUZZ_PRECOMPUTE_REUSED session=%s count=%s/%s" % (
               existing["data_session"], existing["downloaded"], existing["universe_size"]))
         return
     from stocks_buzz import run_scan
-    # The scan calculates and validates data but must not perform a second
-    # implicit save: the scheduled worker owns exactly one required Neon write.
     result = run_scan(save_snapshot=False)
     save_verified_scan(result)
     print("BUZZ_PRECOMPUTE_OK session=%s count=%s/%s" % (
