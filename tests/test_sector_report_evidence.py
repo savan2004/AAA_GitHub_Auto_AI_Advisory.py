@@ -1,6 +1,8 @@
 import unittest
+import tempfile
 from datetime import date,datetime
-from unittest.mock import Mock
+from pathlib import Path
+from unittest.mock import Mock, patch
 import numpy as np
 import pandas as pd
 from sector_report_evidence import index_frame,equity_frame,verify_sector_history,recover_index_archive_tail
@@ -16,6 +18,41 @@ CSV="Index Name,Index Date,Closing Index Value\nNIFTY 50,03-12-2026,100\nNIFTY I
 INDICES=[("Nifty 50","^NSEI",None,"broad"),("Nifty IT","^CNXIT",None,"sector")]
 
 class SectorEvidence(unittest.TestCase):
+    def test_index_price_technicals_and_chart_without_volume(self):
+        with patch.dict("os.environ", {"MSK_RESEARCH_ONLY": "1"}):
+            from research_engine import compute_technicals
+        from report_charts import chart_technical
+
+        idx = pd.bdate_range(end=DAY, periods=220)
+        close = 100 + np.linspace(0, 30, len(idx)) + np.sin(np.arange(len(idx)))
+        prices = pd.DataFrame({"Open": close - .2, "High": close + 1,
+                               "Low": close - 1, "Close": close}, index=idx)
+        traded = prices.assign(Volume=1000)
+        technicals = compute_technicals(prices, None, include_volume=False)
+        normal = compute_technicals(traded, None)
+        for key in ("ema50", "ema200", "weekly_trend", "weekly_rsi", "adx", "rsi", "pivots"):
+            self.assertEqual(technicals[key], normal[key])
+        self.assertIsNotNone(technicals["weekly_trend"])
+        self.assertNotIn("vol_ratio", technicals)
+        self.assertNotIn("accumulation", technicals)
+        self.assertIn("vol_ratio", normal)
+        with self.assertRaises(KeyError):
+            compute_technicals(prices, None)
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            "os.environ", {"MSK_REPORT_CHART_DIR": directory}
+        ):
+            chart = chart_technical(prices, "NIFTY 50", technicals, unit="", include_volume=False)
+            self.assertIsNotNone(chart)
+            self.assertTrue(Path(chart).read_bytes().startswith(b"\x89PNG"))
+
+    def test_infra_uses_the_official_infrastructure_index_name(self):
+        indices = INDICES[:1] + [("Nifty Infra", "^CNXINFRA", None, "sector")]
+        archive = CSV + "Nifty Infrastructure,03-12-2026,100\n"
+        got = verify_sector_history({"^NSEI": frame(), "^CNXINFRA": frame(), "GOOD": frame()},
+            indices, ["GOOD"], DAY, get_index_archive=lambda _: archive,
+            get_cash=lambda *_: {"GOOD.NS": OFF})
+        self.assertIn("^CNXINFRA", got)
+
     def test_index_close_mismatch_missing_interior_and_stale(self):
         data=frame()
         self.assertIsNotNone(index_frame(data,DAY,100))
@@ -40,6 +77,37 @@ class SectorEvidence(unittest.TestCase):
             verify_sector_history(hist,INDICES,["GOOD"],DAY,get_index_archive=lambda d:CSV,get_cash=lambda *_:{})
         with self.assertRaisesRegex(ValueError,"Nifty 50"):
             verify_sector_history(hist,INDICES,["GOOD"],DAY,get_index_archive=lambda d:CSV.replace("NIFTY 50","OTHER"),get_cash=get)
+
+    def test_rejected_complete_equity_tail_uses_verified_overlap_only(self):
+        from portfolio_doctor_live import previous_doctor_session
+
+        prior = previous_doctor_session(DAY)
+        anchor = previous_doctor_session(prior)
+        original = frame()
+        official = {}
+        for day in (DAY, prior, anchor):
+            row = original.loc[pd.Timestamp(day)].to_dict()
+            row["PreviousClose"] = original.loc[pd.Timestamp(previous_doctor_session(day)), "Close"]
+            official[day] = {"GOOD.NS": row}
+
+        def verify(candidate):
+            return verify_sector_history({"^NSEI": original, "GOOD": candidate},
+                INDICES[:1], ["GOOD"], DAY, allow_recovery=True,
+                get_index_archive=lambda day: CSV, get_cash=lambda day, _: official.get(day, {}))
+
+        bad = original.copy()
+        bad.loc[[pd.Timestamp(prior), pd.Timestamp(DAY)], "Volume"] = 1100
+        restored = verify(bad)["GOOD"]
+        pd.testing.assert_frame_equal(restored, original, check_dtype=False, check_freq=False)
+        self.assertEqual(bad.iloc[-1]["Volume"], 1100)
+
+        # Exact dates and provider history are necessary. An official candle
+        # cannot fill a conflicting partial observation or an unverified prefix.
+        partial = bad.copy()
+        partial.loc[pd.Timestamp(DAY), ["High", "Close"]] = [200, np.nan]
+        self.assertNotIn("GOOD", verify(partial))
+        official[anchor]["GOOD.NS"]["Volume"] += 1
+        self.assertNotIn("GOOD", verify(bad))
 
     def test_exact_calendar_cutoff(self):
         self.assertEqual(expected_doctor_session(datetime(2026,12,3,16,30,tzinfo=IST)),date(2026,12,2))

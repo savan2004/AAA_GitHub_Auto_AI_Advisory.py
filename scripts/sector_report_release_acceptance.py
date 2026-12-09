@@ -1,6 +1,8 @@
 """Actual public-sector acceptance; no database writes or Telegram sends."""
 import hashlib
 import logging
+import math
+import statistics
 import tempfile
 from pathlib import Path
 from decimal import Decimal
@@ -17,6 +19,8 @@ def main():
     histories=collect()
     report=assemble(histories)
     _check_metadata(report,expected=session)
+    if not {"Nifty 50", "Nifty Bank"} <= report["tech"].keys() or not report["charts"]["nifty"]:
+        raise ValueError("Nifty 50 and Bank Nifty technicals or Nifty chart missing")
     # Independent arithmetic cross-check on the admitted histories: latest
     # returns and EMA recurrence; no reuse of the report's calculation helpers.
     checked=0
@@ -39,13 +43,40 @@ def main():
             if abs(float(ema)-float(row[field]))>max(.00001,abs(float(ema))*1e-10):
                 raise ValueError("Independent EMA calculation mismatch: "+name+" "+field)
             checked+=1
+    # Recalculate price-only indicators from the verified OHLC for both
+    # broad indices. Wilder seeds use the first fourteen observations.
+    def wilder_last(values):
+        result = statistics.mean(values[:14])
+        for value in values[14:]:
+            result = (13 * result + value) / 14
+        return result
+
+    for name in ("Nifty 50", "Nifty Bank"):
+        frame = histories[report["idx"][name]["tkr"]]
+        high, low, close = (frame[k].tolist() for k in ("High", "Low", "Close"))
+        ranges = [high[0] - low[0]] + [
+            max(h - l, abs(h - p), abs(l - p)) for h, l, p in zip(high[1:], low[1:], close)
+        ]
+        moves = [b - a for a, b in zip(close, close[1:])]
+        gain = wilder_last([max(change, 0.0) for change in moves])
+        loss = wilder_last([max(-change, 0.0) for change in moves])
+        rsi = 100 * gain / (gain + loss) if gain + loss else 50.0
+        tech = report["tech"][name]
+        estimates = {"atr": (wilder_last(ranges), 0.005000001), "rsi": (rsi, 0.050000001)}
+        for field, (expected, tolerance) in estimates.items():
+            if not math.isclose(tech[field], expected, rel_tol=0, abs_tol=tolerance):
+                raise ValueError(f"Independent {field} calculation mismatch: {name}")
+            checked += 1
+        if "vol_ratio" in tech or not math.isfinite(tech["adx"]):
+            raise ValueError(f"Unexpected volume or missing directional indicator: {name}")
     with tempfile.TemporaryDirectory() as tmp:
         path=Path(tmp)/"sector_acceptance.pdf"
         build_pdf(report,str(path))
         pages,size=_check_file(path,session=session)
         reader=PdfReader(str(path),strict=True)
         combined=" ".join(" ".join((p.extract_text() or "").split()) for p in reader.pages)
-        for heading in ("Sector rotation scorecard","Sector breadth","Top gainers","Top decliners","Methodology"):
+        for heading in ("Sector rotation scorecard","Sector breadth","Top gainers","Top decliners","Methodology",
+                        "Index Technical View", "Other broad indices"):
             if heading not in combined:
                 raise ValueError("Missing report exhibit "+heading)
         print("MSK_SECTOR_RELEASE_ACCEPTANCE session=%s indices=%d/%d equities=%d/%d independent_calculations=%d pages=%d bytes=%d sha256=%s production=false" %

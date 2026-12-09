@@ -9,6 +9,7 @@ from stocks_buzz_benchmark import archive_close, load_index_archive, recover_ind
 from smart_chart_eod_recovery import final_archive_rows, ArchiveRecovery
 
 LOG=logging.getLogger(__name__)
+OFFICIAL_INDEX_NAMES = {"^CNXINFRA": "Nifty Infrastructure"}
 
 
 def index_frame(frame,session,official_close):
@@ -138,15 +139,51 @@ def equity_frame(frame,session,official):
     checked=validated_daily_history(frame,str(session))
     if checked is None or len(checked)<60:
         return None
+    return checked if _equity_bar_matches(checked.iloc[-1], official) else None
+
+
+def _equity_bar_matches(row, official):
     try:
-        last=checked.iloc[-1]
-        if not all(math.isclose(float(last[k]),float(official[k]),rel_tol=0,abs_tol=.01)
+        if not all(math.isclose(float(row[k]),float(official[k]),rel_tol=0,abs_tol=.01)
                    for k in ("Open","High","Low","Close")):
-            return None
-        volume=float(last["Volume"])
-        return checked if volume.is_integer() and volume==float(official["Volume"]) else None
+            return False
+        volume=float(row["Volume"])
+        return volume.is_integer() and volume==float(official["Volume"])
     except (KeyError,ValueError,TypeError,OverflowError):
+        return False
+
+
+def _recover_rejected_equity_tail(frame, ticker, recovery):
+    """Discard only proven conflicting complete rows before archive recovery."""
+    from msk_chart_release import REQUIRED
+    from portfolio_doctor_live import previous_doctor_session
+
+    if not isinstance(frame.index, pd.DatetimeIndex) or not frame.columns.is_unique:
         return None
+    dates = frame.index
+    if dates.tz is not None:
+        dates = dates.tz_convert("Asia/Kolkata").tz_localize(None)
+    dates = dates.normalize()
+    if dates.hasnans or not dates.is_unique or not dates.is_monotonic_increasing:
+        return None
+    rejected = []
+    day = recovery.expected
+    for _ in range(3):
+        stamp = pd.Timestamp(day)
+        if stamp in dates:
+            row = frame.iloc[dates.get_loc(stamp)][list(REQUIRED)]
+            if not np.isfinite(pd.to_numeric(row, errors="coerce").to_numpy(dtype=float)).all():
+                break  # Keep partial observations for the existing stitch checks.
+            if day not in recovery.archives:
+                recovery.archives[day] = recovery.fetch(day, recovery.symbols)
+            official = recovery.archives[day].get(ticker)
+            if official is None or _equity_bar_matches(row, official):
+                break
+            rejected.append(stamp)
+        day = previous_doctor_session(day)
+    if rejected:
+        return recovery(ticker, frame.loc[~dates.isin(rejected)])
+    return None
 
 
 def verify_sector_history(hist,indices,symbols,session,*,allow_recovery=False,
@@ -171,18 +208,19 @@ def verify_sector_history(hist,indices,symbols,session,*,allow_recovery=False,
             archive_cache[day]=get_index_archive(day)
         return archive_cache[day]
     for name,ticker,*_ in indices:
+        official_name = OFFICIAL_INDEX_NAMES.get(ticker, name).upper()
         try:
-            expected=archive_close(archive,session,name.upper())
+            expected=archive_close(archive,session,official_name)
         except (ValueError,KeyError,TypeError):
             LOG.warning("MSK_SECTOR_INDEX_EVIDENCE_MISSING ticker=%s session=%s",ticker,session)
             continue
         valid=index_frame(hist.get(ticker),session,expected)
         if valid is None and allow_recovery:
-            valid=recover_index_archive_tail(hist.get(ticker),name.upper(),session,cached_archive)
+            valid=recover_index_archive_tail(hist.get(ticker),official_name,session,cached_archive)
             if valid is not None:
                 LOG.info("MSK_SECTOR_INDEX_ARCHIVE_TAIL_RECOVERED ticker=%s session=%s",ticker,session)
         if valid is None and allow_recovery:
-            rows=recover(name.upper(),session,archive_text=archive)
+            rows=recover(official_name,session,archive_text=archive)
             if rows:
                 valid=index_frame(pd.DataFrame(rows,columns=["Date","Open","High","Low","Close"]).set_index("Date"),session,expected)
         if valid is not None:
@@ -196,6 +234,7 @@ def verify_sector_history(hist,indices,symbols,session,*,allow_recovery=False,
     if not cash:
         raise ValueError("Official NSE cash archive unavailable; sector report withheld")
     recovery=ArchiveRecovery(wanted,session,fetch=get_cash) if allow_recovery else None
+    recovered_equities = 0
     if recovery is not None:
         recovery.archives[session]=cash
     for symbol in symbols:
@@ -207,11 +246,17 @@ def verify_sector_history(hist,indices,symbols,session,*,allow_recovery=False,
         valid=equity_frame(candidate,session,official)
         if valid is None and recovery is not None and candidate is not None:
             try:
-                valid=equity_frame(recovery(ticker,candidate),session,official)
+                repaired = recovery(ticker, candidate)
+                if repaired is None:
+                    repaired = _recover_rejected_equity_tail(candidate, ticker, recovery)
+                valid = equity_frame(repaired, session, official)
+                if valid is not None:
+                    recovered_equities += 1
             except Exception as exc:
                 LOG.warning("MSK_SECTOR_EQUITY_RECOVERY_FAILED symbol=%s type=%s",symbol,type(exc).__name__)
         if valid is not None:
             out[symbol]=valid
-    LOG.info("MSK_SECTOR_OFFICIAL_EOD session=%s indices=%d/%d equities=%d/%d historical_independent=false",
-             session,sum(t in out for _,t,*_ in indices),len(indices),sum(s in out for s in symbols),len(symbols))
+    LOG.info("MSK_SECTOR_OFFICIAL_EOD session=%s indices=%d/%d equities=%d/%d recovered_equities=%d historical_independent=false",
+             session,sum(t in out for _,t,*_ in indices),len(indices),sum(s in out for s in symbols),len(symbols),
+             recovered_equities)
     return out

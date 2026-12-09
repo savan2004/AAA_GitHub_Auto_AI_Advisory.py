@@ -60,7 +60,9 @@ class ReportCalculations(unittest.TestCase):
                 return {"text": "Nifty trend is weak", "supportive": False}
         class Engine:
             @staticmethod
-            def compute_technicals(*a):
+            def compute_technicals(*a, include_volume):
+                if include_volume:
+                    raise AssertionError("Index technicals must use price only")
                 return {"trend": "down"}
             @staticmethod
             def compute_risk(*a):
@@ -93,6 +95,7 @@ class ReportCalculations(unittest.TestCase):
         self.assertEqual(len(report["idx"]),7)
         self.assertNotIn("Nifty IT",report["idx"])
         self.assertIn("Nifty Auto",report["idx"])
+        self.assertEqual(set(report["tech"]), {"Nifty 50", "Nifty Bank"})
         self.assertEqual(report["index_coverage"],(7,8))
         self.assertIn("Nifty IT",report["missing_indices"])
 
@@ -176,10 +179,22 @@ class ReportCalculations(unittest.TestCase):
         self.assertIn("if sector_count < 5:",SOURCE)
 
     def test_movers_are_full_width_and_report_explicitly_warns_on_freshness(self):
-        self.assertIn('("Top gainers", R["gainers"], True)', SOURCE)
-        self.assertIn('("Top decliners", R["losers"], False)', SOURCE)
-        self.assertNotIn('Table([[tbl(R["gainers"]', SOURCE)
-        self.assertIn('22 * mm, 65 * mm, 28 * mm, 29 * mm, 29 * mm', SOURCE)
+        from reportlab.lib.units import mm
+        from reportlab.platypus import Table
+        from sector_report import _exhibit_movers
+
+        story = []
+        mover = {"sym": "DEEPAKFERT", "grp": "Chemicals & Materials", "ltp": 1500,
+                 "r1m": 10, "r3m": 20}
+        _exhibit_movers({"gainers": [mover], "losers": [mover]}, story)
+        tables = [item for item in story if isinstance(item, Table) and len(item._argW) == 5]
+        self.assertEqual(len(tables), 2)
+        for table in tables:
+            width, _ = table.wrap(178 * mm, 200 * mm)
+            self.assertAlmostEqual(width, 173 * mm)
+            ticker = table._cellvalues[1][0][0]
+            self.assertEqual(ticker.getPlainText(), "DEEPAKFERT")
+            self.assertEqual(len(ticker.blPara.lines), 1)
         self.assertIn('DATA DATE WARNING', SOURCE)
         self.assertIn('<b>Data quality:</b>', SOURCE)
 

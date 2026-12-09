@@ -12,14 +12,14 @@ from portfolio_doctor_diagnostics import (diagnose_portfolio, industry_exposure,
                                           weighted_secondary_portfolio_ratios)
 
 IST = timezone(timedelta(hours=5, minutes=30))
-NAVY = HexColor('#132338')
+NAVY = HexColor('#0B2545')
 BLUE = HexColor('#1769A9')
-INK = HexColor('#233346')
-MUTED = HexColor('#637489')
-PANEL = HexColor('#F1F5F9')
-BORDER = HexColor('#DDE5ED')
-GREEN = HexColor('#168257')
-RED = HexColor('#BD4040')
+INK = HexColor('#1A1F27')
+MUTED = HexColor('#5A6472')
+PANEL = HexColor('#F2F4F7')
+BORDER = HexColor('#D6DBE3')
+GREEN = HexColor('#1B8A5A')
+RED = HexColor('#C62828')
 WHITE = HexColor('#FFFFFF')
 
 
@@ -101,6 +101,12 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
                  and row.get("symbol") in held][:10]
     holding_pages = (len(holdings) + 4) // 5
     total_pages = (5 if has_risk else 4) + holding_pages - 1 + len(companies)
+    from portfolio_doctor_allocation import allocation_review
+    preferences = peers.get("doctor_preferences")
+    review = allocation_review(holdings, peers, preferences)
+    appendix = bool(peers.get("roster_observed") or preferences)
+    model_keys = sorted(review["stocks"].keys() | review["proposed"].keys()) if review["cash"] is not None else []
+    total_pages += int(appendix) + (len(model_keys) + 14) // 15
     out = io.BytesIO()
     pdf = canvas.Canvas(out, pagesize=A4, pageCompression=1)
     w, h = A4
@@ -139,7 +145,9 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
             pdf.showPage()
         page_no += 1
         pdf.setFillColor(NAVY)
-        pdf.roundRect(33, h - 114, w - 66, 78, 9, stroke=0, fill=1)
+        # Same navy masthead and square institutional section styling as Stock Research.
+        pdf.rect(0, h - 13, w, 13, stroke=0, fill=1)
+        pdf.rect(left, h - 114, right - left, 78, stroke=0, fill=1)
         text_fit('MSK | PORTFOLIO DOCTOR', left + 5, h - 68, w - 112, 17, True, WHITE)
         text_fit(title.upper(), left + 5, h - 92, w - 112, 10, True, HexColor('#90D7FF'))
         y = h - 140
@@ -162,18 +170,6 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
             y -= leading
 
 
-    def fact(label, value, *, note=None, accent=INK):
-        """Readable label/value row, with optional client-facing meaning."""
-        nonlocal y
-        pdf.setFillColor(MUTED)
-        pdf.setFont('Helvetica-Bold', 8)
-        pdf.drawString(left, y, label)
-        text_fit(value, left + 150, y, right - left - 155, 9, True, accent)
-        y -= 17
-        if note:
-            line(note, 8.3, leading=14, color=MUTED)
-            y -= 4
-
     def risk_bullet(value, *, color=INK):
         """Identical dot geometry, indentation and baseline for every risk row."""
         nonlocal y
@@ -185,9 +181,10 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
     def subhead(value):
         nonlocal y
         y -= 7
-        pdf.setFillColor(BLUE)
-        pdf.roundRect(left, y - 6, 4, 17, 2, stroke=0, fill=1)
-        text_fit(value, left + 12, y, right - left - 14, 11, True, NAVY)
+        text_fit(value, left, y, right - left, 11, True, NAVY)
+        pdf.setStrokeColor(NAVY)
+        pdf.setLineWidth(0.8)
+        pdf.line(left, y - 5, right, y - 5)
         y -= 23
 
     def money(value):
@@ -356,28 +353,22 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
 
     # PAGE 1: meaningful quantitative summary; all source data is verified.
     new_page('01 / PORTFOLIO DASHBOARD', 'Generated {} | As-of: completed daily closing prices'.format(stamp))
-    width = (right - left - 20) / 3
-    for index, (label, metric, color) in enumerate((
-        ('INVESTED', compact_money(invested), NAVY),
-        ('LAST-CLOSE VALUE', compact_money(value), NAVY),
-        ('UNREALISED P/L', compact_money(pnl), GREEN if pnl >= 0 else RED),
+    # Research-style full-width financial table; amounts are never abbreviated.
+    subhead('YOUR MONEY AT A GLANCE | PORTFOLIO SUMMARY')
+    for i, (label, amount, accent) in enumerate((
+        ('You invested', money(invested), INK),
+        ('Value at last close', money(value), INK),
+        ('Change in value', 'Rs {:+,.2f} ({:+.2f}%)'.format(pnl, 100 * pnl / invested),
+         GREEN if pnl >= 0 else RED),
     )):
-        x = left + index * (width + 10)
-        pdf.setFillColor(PANEL)
-        pdf.roundRect(x, y - 66, width, 70, 6, stroke=0, fill=1)
-        text_fit(label, x + 10, y - 16, width - 20, 7.6, True, MUTED)
-        text_fit(metric, x + 10, y - 44, width - 20, 13, True, color)
-    y -= 91
-    if len(top) > 5:
-        line('YOUR MONEY AT A GLANCE', 8, True, 12, NAVY)
-    else:
-        subhead('YOUR MONEY AT A GLANCE')
-    fact('You invested', money(invested))
-    fact('Value at last close', money(value))
-    pnl_pct = 100 * pnl / invested if invested > 0 else 0.0
-    fact('Change in value', 'Rs {:+,.2f} ({:+.2f}%)'.format(pnl, pnl_pct),
-         note='This is a paper gain/loss, not money received from selling.',
-         accent=GREEN if pnl >= 0 else RED)
+        pdf.setFillColor(PANEL if i % 2 == 0 else WHITE)
+        pdf.rect(left, y - 9, right - left, 22, stroke=0, fill=1)
+        line(label + ' ' + amount, 9, True, 22, accent)
+        pdf.setStrokeColor(BORDER)
+        pdf.setLineWidth(0.4)
+        pdf.line(left, y + 13, right, y + 13)
+    line('This is a paper gain/loss, not money received from selling.', 8, leading=12, color=MUTED)
+    line('This report describes evidence; it does not choose investments for you.', 8, leading=12, color=MUTED)
     if companies:
         subhead('VALUE-WEIGHTED PORTFOLIO FUNDAMENTALS (SECONDARY)')
         pe_ratio, roe_ratio = ratios.get('pe'), ratios.get('roe')
@@ -390,17 +381,15 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
             pe_coverage, roe_coverage), 8)
         line('Screener.in secondary; issuer financials NOT reconciled.', 8, color=MUTED)
     if len(top) > 5:
-        line('WHAT NEEDS YOUR ATTENTION', 8, True, 12, NAVY)
+        line('WHAT NEEDS YOUR ATTENTION | EXECUTIVE DIAGNOSIS (PRICE-BASED)', 8, True, 12, NAVY)
     else:
-        subhead('WHAT NEEDS YOUR ATTENTION')
+        subhead('WHAT NEEDS YOUR ATTENTION | EXECUTIVE DIAGNOSIS (PRICE-BASED)')
     biggest = top[0]
     line('{} positions | Largest: {} at {:.1f}% of value.'.format(
         len(holdings), biggest['symbol'], biggest['weight']), 9)
     if biggest['weight'] > 40:
         line('Concentration warning: a single holding exceeds the illustrative 40% threshold.', 9,
              color=RED)
-    line('This report describes what the data shows. It does not choose investments for you.', 8,
-         color=MUTED)
     if len(top) > 5:
         line('CURRENT HOLDING ALLOCATION', 8, True, 12, NAVY)
     else:
@@ -430,61 +419,61 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
             '{} (+{})'.format(gain[0], money(gain[1])) if gain else 'None',
             '{} ({})'.format(loss[0], money(loss[1])) if loss else 'None'), 8.2)
 
-    # Five readable holding cards per page; the 10-stock cap remains unchanged.
+    # Five holding cards per page, no omitted stocks.
     for part in range(holding_pages):
         new_page('{:02d} / YOUR STOCKS, ONE BY ONE{}'.format(
             2 + part, ' (CONTINUED)' if part else ''),
-            'Each stock is shown using its last verified daily closing price.')
+            'Your stocks, one by one. Technicals use verified completed daily closing prices.')
         for row in holdings[part * 5:(part + 1) * 5]:
             card_top = y
             pdf.setFillColor(PANEL)
-            pdf.roundRect(left - 2, card_top - 110, right - left + 4, 114, 7, stroke=0, fill=1)
-            text_fit(row['symbol'], left + 3, card_top - 18,
-                     right - left - 135, 12, True, NAVY)
-            diagnostic = insights['by_symbol'][row['symbol']]
-            priority = diagnostic['priority']
-            label_color = RED if priority == 'HIGH FLAGS' else (BLUE if priority == 'WATCH FLAGS' else GREEN)
-            pdf.setFillColor(label_color)
-            pdf.roundRect(right - 120, card_top - 24, 111, 16, 4, stroke=0, fill=1)
-            text_fit(priority, right - 115, card_top - 20, 100, 7, True, WHITE)
-            line('Shares {:g} | Average purchase {}'.format(
-                row['qty'], money(row['buy'])), 8.8, leading=14)
-            line('Last close {} ({}) | Value {}'.format(
-                money(row['close']), row['date'], money(row['value'])), 8.8, leading=14)
+            # Flat, ruled research rows instead of rounded portfolio cards.
+            pdf.setFillColor(WHITE)
+            pdf.rect(left - 2, card_top - 110, right - left + 4, 114, stroke=0, fill=1)
+            pdf.setFillColor(PANEL)
+            pdf.rect(left - 2, card_top - 6, right - left + 4, 10, stroke=0, fill=1)
+            pdf.setStrokeColor(BORDER)
+            pdf.setLineWidth(0.5)
+            pdf.line(left, card_top - 110, right, card_top - 110)
+            # Print the exact share count; no scientific notation or
+            # rounded compact quantity. BSE must be visibly distinguished.
+            holding_symbol = ('BSE:' if row.get('exchange') == 'BSE' else '') + row['symbol']
+            label = '{} | Qty {:f} | Average purchase {}'.format(
+                holding_symbol, row['qty'], money(row['buy']))
+            line(label, 10, True, 17, NAVY)
+            line('Last close Rs {:,.2f} ({}) | Value {}'.format(
+                row['close'], row['date'], money(row['value'])), 9, leading=14)
             line('Gain/loss Rs {:+,.2f} ({:+.2f}%) | Weight {:.1f}%'.format(
-                row['pnl'], row['pnl_pct'], row['weight']), 8.8, leading=14,
+                row['pnl'], row['pnl_pct'], row['weight']), 9, leading=14,
                 color=GREEN if row['pnl'] >= 0 else RED)
             ema50 = row.get('ema50')
             ema200 = (by_company.get(row['symbol']) or {}).get('ema200')
             trend = _trend_label(row['close'], row['ema20'], ema50, ema200)
-            if trend.startswith('Above EMA20/50'):
-                trend_text = 'Above both short- and medium-term averages'
-            elif trend.startswith('Below EMA20/50'):
-                trend_text = 'Below both short- and medium-term averages'
-            elif trend.startswith('Above EMA20'):
-                trend_text = 'Above EMA20'
-            elif trend.startswith('Below EMA20'):
-                trend_text = 'Below EMA20'
-            else:
-                trend_text = 'Mixed trend; averages do not agree'
-            line('Recent price trend: {}.'.format(trend_text), 8.2, leading=13)
             rsi = 'N/A' if row['rsi14'] is None else '{:.1f}'.format(row['rsi14'])
+            line('EMA20 Rs {:.2f} | EMA50 {} | RSI (momentum): {}'.format(
+                row['ema20'], 'Rs {:.2f}'.format(ema50) if ema50 is not None else 'N/A',
+                rsi), 8, leading=13)
+            line('Trend: ' + trend, 7.8, leading=12)
             movement = row.get('return20')
-            twenty = 'N/A' if movement is None else '{:+.1f}%'.format(movement)
-            line('RSI (momentum): {} | 20-session change {}'.format(rsi, twenty), 8.2, leading=13)
-            line('20-session range: {} to {}'.format(
-                money(row['low20']), money(row['high20'])), 8.2, leading=13)
-            source = str(row.get('price_source') or '').strip()
-            if source.startswith('BSE:'):
-                source_text = 'Source: BSE exact ticker'
-            elif source.startswith('NSE EOD'):
-                source_text = 'Source: NSE official daily file'
-            elif source:
-                source_text = 'Source: {}'.format(source[:32])
+            twenty = ' | 20-session change {:+.1f}%'.format(movement) if movement is not None else ''
+            line('20-close high Rs {:.2f} | low Rs {:.2f}{}'.format(
+                row['high20'], row['low20'], twenty), 8, leading=14)
+            if str(row.get('price_source') or '').startswith('BSE:'):
+                line('Source: BSE exact ticker; INR completed daily OHLCV.', 7.5, leading=12)
+            elif str(row.get('price_source') or '').startswith('NSE EOD'):
+                line('Source: NSE official daily file; historical OHLC cross-checked.', 7.5, leading=12)
             else:
-                source_text = 'Source: verified completed daily prices'
-            text_fit('Flag: {} | {}'.format(_flag_reason(row, diagnostic), source_text),
-                     left + 3, card_top - 104, right - left - 6, 7.2, True, label_color)
+                line('Source: ' + str(row.get('price_source') or 'verified completed daily prices'), 7.5, leading=12)
+            # Colored review flag communicates *which rule fired*, not a trade.
+            diagnostic = insights['by_symbol'][row['symbol']]
+            priority = diagnostic['priority']
+            label_color = RED if priority == 'HIGH FLAGS' else (BLUE if priority == 'WATCH FLAGS' else GREEN)
+            # Position the flag below the full numeric/technical/source lines.
+            text_fit(_flag_reason(row, diagnostic), left + 3, card_top - 103,
+                     right - left - 139, 7.8, True, label_color)
+            pdf.setFillColor(label_color)
+            pdf.rect(right - 120, card_top - 107, 111, 16, stroke=0, fill=1)
+            text_fit(priority, right - 115, card_top - 103, 100, 7, True, WHITE)
             y = min(card_top - 118, y - 7)
 
     # PAGE 3: sample coverage, vetted signals and non-vetted comparisons separately.
@@ -554,7 +543,19 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
              color=MUTED)
     else:
         line('Unavailable: official membership, same-industry peers or fresh data not verified.', 9)
+        subhead('CURRENT INDUSTRY ALLOCATION')
+        if exposures:
+            line('Official roster labels; weighted by verified current value, not target allocation.', 8)
+            for group in exposures:
+                line('{} | {:.1f}% of current value'.format(
+                    group['industry'], group['weight']), 8, leading=14)
+        else:
+            line('Unclassified / no verified roster | 100% of current value', 8)
+            line('Broad sector: Unknown / unclassified = 100% of current value ({}).'.format(
+                money(review["total"])), 8, color=MUTED)
     subhead('INTERPRETING THE SHORTLIST')
+    if not appendix:
+        line('Model portfolio unavailable: no approved model and selected profile for this report.', 8)
     line('NOT a ranking of all 500 companies; {} of {} same-industry peers attempted.'.format(
         peers.get('screened', 0), peers.get('pool', 0)), 8)
     line('Technical strength is not fundamental quality, suitability or expected returns.', 8)
@@ -612,7 +613,7 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
     else:
         line('Fundamentals: issuer and secondary financial facts unavailable.', 8)
     line('Company governance: NOT independently verified.', 8)
-    line('Sector target weights, tax impact, health score and replacements: NOT CALCULATED.', 8)
+    line('Tax impact and an overall portfolio health score are not calculated.', 8)
     line('Privacy: PDF created in memory for one request; MSK does not store holdings.', 8)
 
     if has_risk:
@@ -758,6 +759,48 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         else:
             line('No verified same-industry peer shares all 21 closing dates.', 8)
             line('Peer valuation and financial quality are unverified.', 8, color=MUTED)
+    if appendix:
+        new_page('CURRENT AND PROPOSED ALLOCATION', 'Allocation uses the verified current value of the submitted holdings.')
+        if preferences:
+            line(f'Selected profile: {preferences[0]} risk | {preferences[1]} months', 8)
+        line(review["status"], 10, True)
+        subhead('CURRENT HOLDINGS AND ROSTER INDUSTRY')
+        labels = (peers.get("held_industries") or {}) if peers.get("roster_verified") is True else {}
+        for row in holdings:
+            exchange = row.get("exchange", "NSE")
+            label = labels.get(row["symbol"]) if exchange == "NSE" else None
+            line(f'Current holding {exchange}:{row["symbol"]} | qty {row["qty"]:f} | '
+                 f'{row["weight"]:.2f}% | {label or "Unclassified"}', 8, leading=13)
+        subhead('BROAD SECTOR / NSE MACRO-ECONOMIC SECTOR')
+        total = review["total"]
+        for sector in sorted(review["sectors"].keys() | review["targets"].keys()):
+            current_amount = review["sectors"].get(sector, 0)
+            current = 100 * current_amount / total
+            value = f'{sector} | current {current:.2f}% ({money(current_amount)})'
+            if review["cash"] is not None:
+                target_amount = review["targets"].get(sector, 0)
+                value += f' | proposed {100 * target_amount / total:.2f}% ({money(target_amount)})'
+            line(value, 8, leading=12)
+        line(f'Current total: {money(total)} (100.00%).', 8, True, leading=13)
+        if review["cash"] is not None:
+            line(f'Modeled cash {money(review["cash"])} ({100 * review["cash"] / total:.2f}%). '
+                 f'Positions plus cash: {money(total)}.', 9, True)
+        line('Current weights cover submitted holdings. Holding amounts rounded to paise (half up).', 8)
+        if peers.get("roster_observed"):
+            line('Nifty 500 roster retrieved ' + peers["roster_observed"] + ' | ' + peers["roster_url"], 7)
+        line('Broad grouping: NSE Indices Industry Classification Structure, July 2023. '
+             'An unmatched holding remains in the unknown bucket.', 8)
+        for start in range(0, len(model_keys), 15):
+            new_page('ILLUSTRATIVE REBALANCING', review["status"])
+            line('Model prices use the approved completed session. Costs, brokerage, slippage and taxes are excluded.', 8)
+            for key in model_keys[start:start+15]:
+                qty, value, close = review["stocks"].get(key, (0, 0, 0))
+                target, amount, price = review["proposed"].get(key, (0, 0, close))
+                line(f'{key[0]}:{key[1]}  |  current {100*value/total:.2f}%  |  proposed {100*amount/total:.2f}%'
+                     f'  |  target {target} shares / {money(amount)}', 8.5, True, leading=13)
+                line(f'Illustrative change {target-qty:+f} shares at {money(price)}'
+                     f'  |  amount {money(amount-value)}', 8, leading=17)
+            line('Illustration only. No automatic orders.', 8)
     footer()
     pdf.save()
     data = out.getvalue()

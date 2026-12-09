@@ -180,8 +180,10 @@ def secondary_trailing_eps(quarters, *, last_price, trailing_pe):
     return total
 
 
-def compute_technicals(df: pd.DataFrame, nifty: Optional[pd.DataFrame]) -> dict:
-    c, h, l, v = df["Close"], df["High"], df["Low"], df["Volume"]
+def compute_technicals(df: pd.DataFrame, nifty: Optional[pd.DataFrame], *, include_volume=True) -> dict:
+    """Calculate price technicals, with volume signals only for traded instruments."""
+    c, h, l = df["Close"], df["High"], df["Low"]
+    v = df["Volume"] if include_volume else None
     n = len(c)
     ltp, prev = float(c.iloc[-1]), float(c.iloc[-2])
     t: dict = {"ltp": round(ltp, 2), "chg": round((ltp / prev - 1) * 100, 2) if prev else 0.0,
@@ -237,8 +239,10 @@ def compute_technicals(df: pd.DataFrame, nifty: Optional[pd.DataFrame]) -> dict:
     wk_trend, wk_rsi = None, None
     try:
         if isinstance(df.index, pd.DatetimeIndex):
-            wk = df.resample("W-FRI").agg({"Open": "first", "High": "max", "Low": "min",
-                                           "Close": "last", "Volume": "sum"}).dropna()
+            weekly = {"Open": "first", "High": "max", "Low": "min", "Close": "last"}
+            if include_volume:
+                weekly["Volume"] = "sum"
+            wk = df.resample("W-FRI").agg(weekly).dropna()
             if len(wk) >= 20:
                 wc = wk["Close"]
                 w_fast, w_slow = float(ema(wc, 10).iloc[-1]), float(ema(wc, 30).iloc[-1])
@@ -259,20 +263,21 @@ def compute_technicals(df: pd.DataFrame, nifty: Optional[pd.DataFrame]) -> dict:
              dist_high=round((ltp / hi52 - 1) * 100, 1))
 
     # ── volume & accumulation ───────────────────────────────────────────
-    v20 = float(v.iloc[-21:-1].mean()) if n > 21 else float(v.mean())
-    v50 = float(v.iloc[-51:-1].mean()) if n > 51 else v20
-    vr = float(v.iloc[-1]) / v20 if v20 > 0 else None
-    d = c.diff()
-    up_v = float(v.iloc[-20:][d.iloc[-20:] > 0].sum())
-    dn_v = float(v.iloc[-20:][d.iloc[-20:] < 0].sum())
-    udr = up_v / dn_v if dn_v > 0 else None
-    obv = (np.sign(d.fillna(0)) * v).cumsum()
-    t.update(vol_avg20=int(v20), vol_avg50=int(v50), vol_ratio=_f(vr),
-             updown_vol=_f(udr),
-             accumulation=("ACCUMULATION" if udr and udr >= 1.3 else
-                           "DISTRIBUTION" if udr and udr <= 0.77 else "BALANCED"),
-             obv_rising=bool(obv.iloc[-1] > obv.iloc[-21]) if n > 21 else None,
-             traded_cr=round(float((c.iloc[-21:-1] * v.iloc[-21:-1]).mean()) / 1e7, 1) if n > 21 else None)
+    if v is not None:
+        v20 = float(v.iloc[-21:-1].mean()) if n > 21 else float(v.mean())
+        v50 = float(v.iloc[-51:-1].mean()) if n > 51 else v20
+        vr = float(v.iloc[-1]) / v20 if v20 > 0 else None
+        d = c.diff()
+        up_v = float(v.iloc[-20:][d.iloc[-20:] > 0].sum())
+        dn_v = float(v.iloc[-20:][d.iloc[-20:] < 0].sum())
+        udr = up_v / dn_v if dn_v > 0 else None
+        obv = (np.sign(d.fillna(0)) * v).cumsum()
+        t.update(vol_avg20=int(v20), vol_avg50=int(v50), vol_ratio=_f(vr),
+                 updown_vol=_f(udr),
+                 accumulation=("ACCUMULATION" if udr and udr >= 1.3 else
+                               "DISTRIBUTION" if udr and udr <= 0.77 else "BALANCED"),
+                 obv_rising=bool(obv.iloc[-1] > obv.iloc[-21]) if n > 21 else None,
+                 traded_cr=round(float((c.iloc[-21:-1] * v.iloc[-21:-1]).mean()) / 1e7, 1) if n > 21 else None)
 
     # ── pivots & support / resistance ───────────────────────────────────
     H, L, C = float(h.iloc[-1]), float(l.iloc[-1]), ltp

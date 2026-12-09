@@ -355,7 +355,8 @@ def analyze(hist: Dict[str, pd.DataFrame], now=None) -> dict:
             continue
         try:
             df = hist[m["tkr"]]
-            R["tech"][name] = eng.compute_technicals(df, nifty if name != "Nifty 50" else None)
+            R["tech"][name] = eng.compute_technicals(
+                df, nifty if name != "Nifty 50" else None, include_volume=False)
             R["tech"][name]["risk"] = eng.compute_risk(df, nifty if name != "Nifty 50" else None)
         except Exception as e:
             logger.warning(f"technicals {name} failed: {e}")
@@ -607,7 +608,7 @@ def _cover(R, story):
                                    rg.AMBER_H if v.get("risk")=="ELEVATED" else rg.GREEN_H), "ctr")])
         extra += [("BACKGROUND", (3, i), (3, i), heat(v["r1m"], 6)), ("BACKGROUND", (4, i), (4, i), heat(v["r3m"], 12)),
                   ("BACKGROUND", (5, i), (5, i), heat(v["rel3m"], 8))]
-    widths = [36 * mm, 25 * mm, 12 * mm, 16 * mm, 16 * mm, 19 * mm, 21 * mm, 17 * mm, 16 * mm]
+    widths = [32 * mm, 25 * mm, 12 * mm, 16 * mm, 16 * mm, 19 * mm, 21 * mm, 17 * mm, 20 * mm]
     story.append(rg.table(data, widths, extra=extra + [("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3)]))
     story.append(rg.P("Stance = relative rotation ranking, NOT a portfolio weight or investment recommendation. "
                       "Risk = trend, last-20-session annualised volatility and sampled 50EMA breadth "
@@ -659,7 +660,8 @@ def _exhibit_index_table(R, story):
     extra += [("LINEBELOW", (0, n_broad), (-1, n_broad), 1.0, rg.NAVY),
               ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3)]
     story.append(rg.table(data, widths, zebra=False, extra=extra))
-    story.append(rg.P(f"Source: Yahoo Finance daily closes; {BRAND} calculations. Broad indices listed first, then sectors ranked by 3-month return.", "tiny"))
+    story.append(rg.P(f"Sources: Yahoo Finance history and official NSE session archives. {BRAND} calculations. "
+                      "Broad indices listed first, then sectors ranked by 3-month return.", "tiny"))
 
 
 def _with_chart(story, title, sub, path):
@@ -696,7 +698,7 @@ def _exhibit_breadth(R, story):
                        f"Measured on {R['n_stocks']} tracked constituents (not the whole market)", R["charts"].get("breadth")):
         story += rg.section("Exhibit 4 — Sector breadth & breakouts", f"Measured on {R['n_stocks']} tracked constituents")
     story.append(Spacer(1, 5))
-    hdr = [Tp("Constituent group", "h"), Tp("Valid/map", "hr"), Tp("% > 50EMA", "hr"), Tp("% > 200EMA", "hr"), Tp("Near 52W high", "hr"),
+    hdr = [Tp("Constituent group", "h"), Tp("Coverage", "hr"), Tp("% > 50EMA", "hr"), Tp("% > 200EMA", "hr"), Tp("Near 52W high", "hr"),
            Tp("Median 1M", "hr"), Tp("Median 3M", "hr"), Tp("Breakouts", "hr"), Tp("Watch", "hr")]
     data, extra = [hdr], []
     for i, (k, b) in enumerate(sorted(R["breadth"].items(), key=lambda kv: -(kv[1]["p50"] or 0)), start=1):
@@ -705,9 +707,9 @@ def _exhibit_breadth(R, story):
                      Tp(_pct(b["med1m"]), "r"), Tp(_pct(b["med3m"]), "r"), Tp(str(b["breakouts"]), "rb"), Tp(str(b["watch"]), "r")])
         extra += [("BACKGROUND", (2, i), (2, i), heat((b["p50"] or 50) - 50, 40)),
                   ("BACKGROUND", (5, i), (5, i), heat(b["med1m"], 6)), ("BACKGROUND", (6, i), (6, i), heat(b["med3m"], 12))]
-    widths = [44 * mm, 13 * mm, 17 * mm, 18 * mm, 20 * mm, 17 * mm, 17 * mm, 20 * mm, 12 * mm]
+    widths = [42 * mm, 15 * mm, 17 * mm, 18 * mm, 20 * mm, 17 * mm, 17 * mm, 20 * mm, 12 * mm]
     story.append(rg.table(data, widths, zebra=False, extra=extra + [("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3)]))
-    story.append(rg.P("Valid/map = aligned, usable stock price histories / configured sample tickers, "
+    story.append(rg.P("Coverage = aligned, usable stock price histories / configured sample tickers, "
                       "NOT a full NSE constituent list. 200EMA percent denominator excludes companies "
                       "without 200 completed sessions. Breakouts/watch use Stocks Buzz criteria.", "tiny"))
 
@@ -736,7 +738,7 @@ def _exhibit_movers(R, story):
             ])
         # 173 mm < 178 mm content width: does not overlap the adjacent column.
         story.append(rg.table(
-            data, [22 * mm, 65 * mm, 28 * mm, 29 * mm, 29 * mm],
+            data, [30 * mm, 57 * mm, 28 * mm, 29 * mm, 29 * mm],
             extra=[("LEFTPADDING", (0, 0), (-1, -1), 5),
                    ("RIGHTPADDING", (0, 0), (-1, -1), 5)],
         ))
@@ -864,6 +866,7 @@ def build_pdf(R: dict, path: str) -> str:
     _exhibit_breadth(R, story)
     _exhibit_movers(R, story)
     _nifty_technical(R, story)
+    story.append(PageBreak())
     _outlook(R, story)
     doc = SimpleDocTemplate(path, pagesize=rg.A4, topMargin=19 * mm, bottomMargin=18 * mm, leftMargin=16 * mm, rightMargin=16 * mm,
                             title="Index & Sectoral Update", author=BRAND)
@@ -894,7 +897,8 @@ def assemble(hist: Dict[str, pd.DataFrame]) -> dict:
     nifty_t = R["tech"].get("Nifty 50")
     R["charts"] = {
         "returns": chart_returns(R), "rrg": chart_rrg(R), "breadth": chart_breadth(R),
-        "nifty": charts.chart_technical(R["nifty_df"], "NIFTY 50", nifty_t, unit="") if nifty_t else None,
+        "nifty": charts.chart_technical(R["nifty_df"], "NIFTY 50", nifty_t, unit="",
+                                        include_volume=False) if nifty_t else None,
     }
     return R
 
