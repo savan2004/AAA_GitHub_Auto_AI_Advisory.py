@@ -336,7 +336,8 @@ def _large_cap_telegram_print(ranked, session, now, breadth, quotes, risk_limit)
     return output
 
 
-def format_report(profile, records, stats, session, *, now=None, breadth=None, quotes=None):
+def format_report(profile, records, stats, session, *, now=None, breadth=None, quotes=None,
+                  no_candidates=False):
     """Fresh rendering for each request, no fabricated price levels or winners."""
     if profile not in NAMES:
         raise ValueError("unknown_profile")
@@ -366,8 +367,8 @@ def format_report(profile, records, stats, session, *, now=None, breadth=None, q
                       or fresh!=stats.get("price_fresh"))
         coverage_note = (f"Financial reviews: {reviewed}/{expected}; "
                          f"current-session price records: {fresh}/{expected}.")
-    ranked = [] if incomplete else _ranked(profile, records, stats, day)
-    quotes = {} if incomplete else (quotes or {})
+    ranked = [] if incomplete or no_candidates else _ranked(profile, records, stats, day)
+    quotes = {} if incomplete or no_candidates else (quotes or {})
     if profile == "conservative" and len(ranked) == 5:
         return _large_cap_telegram_print(ranked, day, now, breadth, quotes, cap)
     label = (f"As of {day.isoformat()} close" if day == now.date()
@@ -464,18 +465,16 @@ def render_latest_profile(profile, *, now=None):
         raise ValueError("unknown_profile")
     from overnight_index_reports import EvidenceStore, readiness_check, _session
     now = now or datetime.now(IST)
+    session = _session(now=now)
     with EvidenceStore() as store:
-        report = store.get_report(profile)
+        report = store.get_report(profile, day=session)
         if not report:
-            raise ValueError("no_completed_market_session")
-        if str(report.get("day")) != str(_session(now=now)):
             raise ValueError("no_current_completed_market_session")
         if profile in ("moderate", "aggressive"):
             # Midcap150 and Smallcap250 old ledgers must never be relabeled
             # as current official 100-member rankings. Verify exact session,
             # membership count, issuer hash, full review and fresh coverage.
-            if (str(report.get("day")) != str(_session(now=now)) or
-                    not readiness_check(store, report["day"], (profile,))["ready"]):
+            if not readiness_check(store, session, (profile,), allow_no_candidates=True)["ready"]:
                 kind = "midcap100" if profile == "moderate" else "smallcap100"
                 raise ValueError(kind + "_index_evidence_not_ready")
         rows = store.rows(report["day"], profile)
@@ -485,9 +484,9 @@ def render_latest_profile(profile, *, now=None):
         breadth = _load_daily_snapshot(str(report["day"]))
     except (ValueError, RuntimeError, OSError, ImportError, KeyError, TypeError):
         pass
-    now = now or datetime.now(IST)
-    candidates = _ranked(profile, rows, report["stats"], report["day"])
+    no_candidates = report["state"] == "NO_CANDIDATES"
+    candidates = [] if no_candidates else _ranked(profile, rows, report["stats"], session)
     quotes = (_intraday_quotes([sym for _score, sym, _sector, _tech in candidates], now)
               if len(candidates) == 5 else {})
-    return format_report(profile, rows, report["stats"], report["day"],
-                         now=now, breadth=breadth, quotes=quotes)
+    return format_report(profile, rows, report["stats"], session,
+                         now=now, breadth=breadth, quotes=quotes, no_candidates=no_candidates)

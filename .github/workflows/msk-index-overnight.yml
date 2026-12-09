@@ -1,7 +1,7 @@
 name: MSK Overnight Full Index EOD Pipeline
 
 # GitHub schedules run ONLY after this file is merged to main.
-# IST: 16:13 collect, 22:13 retry, 05:13 retry, 07:13 finalize.
+# IST: 17:13 collect, 22:13 retry, 05:13 retry, 07:13 finalize.
 # Schedules may be delayed. No 08:00 SLA without an external watchdog.
 on:
   pull_request:
@@ -28,7 +28,7 @@ on:
         default: all
         options: [all, conservative, moderate, aggressive]
   schedule:
-    - cron: '43 10 * * 1-5'  # 16:13 IST weekdays
+    - cron: '43 11 * * 1-5'  # 17:13 IST, after the reviewed EOD buffer
     - cron: '43 16 * * 1-5'  # 22:13 IST weekdays
     - cron: '43 23 * * 0-5'  # 05:13 IST Mon-Sat; includes Friday-close retry
     - cron: '43 1 * * 1-6'   # 07:13 IST Mon-Sat; Friday report ready Saturday
@@ -229,13 +229,18 @@ jobs:
         run: python -m pip install 'psycopg[binary]>=3.2,<3.4' 'requests>=2.32,<3'
       - name: Check readiness imports before database query
         run: python -m overnight_index_reports --help
-      - name: Fail when any of the 100/150/250 reports is missing or incomplete
-        run: python -m overnight_index_reports check-readiness --profile all
+      - name: Verify the previous session at the scheduled morning checkpoint
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          slot=()
+          if [ "$EVENT_NAME" = schedule ]; then slot=(--scheduled-time 08:05); fi
+          python -m overnight_index_reports check-readiness --profile all "${slot[@]}"
 
   collect:
     if: >-
       (github.event_name == 'schedule' && (
-       github.event.schedule == '43 10 * * 1-5' ||
+       github.event.schedule == '43 11 * * 1-5' ||
        github.event.schedule == '43 16 * * 1-5' ||
        github.event.schedule == '43 23 * * 0-5')) ||
       (github.event_name == 'workflow_dispatch' && inputs.mode == 'collect')
@@ -272,20 +277,24 @@ jobs:
         run: pip install -r requirements.txt
       - name: Enable secondary keyless bhavcopy ONLY after evening publication
         run: |
-          if [ "${{ github.event.schedule }}" = "43 10 * * 1-5" ]; then
+          if [ "${{ github.event.schedule }}" = "43 11 * * 1-5" ]; then
             echo "MSK_INDEX_TEJ_FALLBACK=0" >> "$GITHUB_ENV"
           else
             echo "MSK_INDEX_TEJ_FALLBACK=1" >> "$GITHUB_ENV"
           fi
       - name: Review ALL constituent fundamentals and fresh daily candles
+        env:
+          CRON_SLOT: ${{ github.event.schedule }}
         run: |
-          if [ "${{ github.event.schedule }}" = "43 23 * * 0-5" ]; then
-            BUDGET_HOURS=1.35   # 05:13 IST collector must finish before 07:13
-          else
-            BUDGET_HOURS=4.3
-          fi
+          slot=()
+          BUDGET_HOURS=4.3
+          case "$CRON_SLOT" in
+            '43 11 * * 1-5') slot=(--scheduled-time 17:13) ;;
+            '43 16 * * 1-5') slot=(--scheduled-time 22:13) ;;
+            '43 23 * * 0-5') slot=(--scheduled-time 05:13); BUDGET_HOURS=1.35 ;;
+          esac
           python -m overnight_index_reports run \
-            --profile '${{ matrix.profile }}' --pause 0.8 --budget-hours "$BUDGET_HOURS"
+            --profile '${{ matrix.profile }}' --pause 0.8 --budget-hours "$BUDGET_HOURS" "${slot[@]}"
       - name: Alarm if collection failed
         if: failure()
         run: echo "::error::Index ${{ matrix.cap }} collection failed; no Top5 forced."
@@ -322,7 +331,12 @@ jobs:
       - name: Install database and constituent parsing libraries
         run: pip install 'psycopg[binary]>=3.2,<3.4' requests
       - name: Finalize strict full-index reports and missing-data ledger
-        run: python -m overnight_index_reports finalize --profile '${{ matrix.profile }}'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          slot=()
+          if [ "$EVENT_NAME" = schedule ]; then slot=(--scheduled-time 07:13); fi
+          python -m overnight_index_reports finalize --profile '${{ matrix.profile }}' "${slot[@]}"
 
   morning-import-smoke:
     # Reproduce the scheduled readiness imports using ONLY its installed
