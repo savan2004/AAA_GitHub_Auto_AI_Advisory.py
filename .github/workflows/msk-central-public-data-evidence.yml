@@ -150,12 +150,13 @@ jobs:
           from datetime import datetime
           import pandas as pd
           from central_incremental_probe import run_probe, reconcile_public_final_bar, recovered_incremental_parity, recover_missing_prior_seed
-          from market_data import bulk_history
+          from market_data import bulk_history, to_yahoo
           from portfolio_doctor_bhavcopy import official_daily_bar_matches
           from msk_doctor_daily_v4 import DoctorDailyRows
           from msk_history_incremental_pilot import merge_verified_history
           from portfolio_doctor_live import IST, expected_doctor_session, previous_doctor_session
           from msk_chart_release import validated_daily_history
+          from smart_chart_eod_recovery import yahoo_host_history
 
           symbols = ["DMART", "TCS", "INFY", "RELIANCE", "SBIN", "HDFCBANK",
                      "ICICIBANK", "ITC", "LT", "ASIANPAINT"]
@@ -183,7 +184,17 @@ jobs:
           seeds = recover_missing_prior_seed(symbols, captured.get("1y", {}),
               prior=prior, references=official[prior])
           print(f"INCREMENTAL_PRIOR_SEEDS_RECOVERED={len(seeds)}", flush=True)
+
+          def check_recovery(full, delta, prior_ref, latest_ref):
+              repaired = reconcile_public_final_bar(full, prior=prior_ref,
+                  latest=latest_ref, prior_day=prior, session=session, now=now)
+              strict = repaired is not None and len(repaired) >= 60
+              parity = strict and recovered_incremental_parity(full, delta, repaired,
+                  prior=prior_ref, latest=latest_ref, prior_day=prior, session=session)
+              return strict, parity
+
           certified = recovered = 0
+          chart_attempts = 0
           for symbol, record in report["symbols"].items():
               full = captured.get("1y", {}).get(symbol)
               daily = validated_daily_history(full, session.isoformat())
@@ -208,14 +219,19 @@ jobs:
                   # Force official final reconstruction; never count a retried
                   # baseline as the original independent raw parity result.
                   full = seed.loc[seed.index <= pd.Timestamp(prior)].copy()
-              if not verified and full is not None:
-                  repaired = reconcile_public_final_bar(full, prior=prior_ref,
-                      latest=latest_ref, prior_day=prior, session=session, now=now)
-                  strict = repaired is not None and len(repaired) >= 60
-                  record["official_one_day_recovery"] = bool(strict)
+              if not verified:
                   delta = captured.get("5d", {}).get(symbol)
-                  parity = strict and recovered_incremental_parity(full, delta, repaired,
-                      prior=prior_ref, latest=latest_ref, prior_day=prior, session=session)
+                  strict, parity = check_recovery(full, delta, prior_ref, latest_ref)
+                  if not parity and delta is not None and not delta.empty and chart_attempts < 3:
+                      chart_attempts += 1
+                      # Request only completed history through the prior session.
+                      # Both routes require official NSE OHLCV and exact delta overlap.
+                      dated = yahoo_host_history(to_yahoo(symbol), prior)
+                      dated_strict, parity = check_recovery(dated, delta, prior_ref, latest_ref)
+                      strict = strict or dated_strict
+                      if parity:
+                          record["official_recovery_prefix_source"] = "yahoo_dated_chart"
+                  record["official_one_day_recovery"] = bool(strict)
                   record["official_recovery_incremental_parity"] = bool(parity)
                   recovered += int(parity)
                   if daily is not None:
