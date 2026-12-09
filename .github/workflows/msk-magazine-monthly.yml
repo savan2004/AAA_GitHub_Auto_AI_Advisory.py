@@ -88,20 +88,33 @@ jobs:
         env:
           ISSUE: ${{ steps.schedule.outputs.issue }}
         run: |
-          python scripts/msk_magazine_nse.py --issue "$ISSUE" --output-dir "magazine_artifacts/$ISSUE/sources"
+          # Keep downloaded source bytes outside the final issue directory:
+          # the generator creates magazine_artifacts/$ISSUE itself and must
+          # refuse any pre-existing destination rather than overwrite it.
+          SOURCE_STAGE="$RUNNER_TEMP/msk-magazine-$ISSUE/sources"
+          mkdir -p "$SOURCE_STAGE"
+          python scripts/msk_magazine_nse.py --issue "$ISSUE" --output-dir "$SOURCE_STAGE"
       - name: Create a 16-page UNAPPROVED monthly draft only
         if: steps.schedule.outputs.due == 'true'
         env:
           ISSUE: ${{ steps.schedule.outputs.issue }}
         run: |
+          set -euo pipefail
+          SOURCE_STAGE="$RUNNER_TEMP/msk-magazine-$ISSUE/sources"
           SOURCE_ARGS=()
-          if [ -f "magazine_artifacts/$ISSUE/sources/source_pack.json" ]; then
-            SOURCE_ARGS=(--source-pack "magazine_artifacts/$ISSUE/sources/source_pack.json" --source-root "magazine_artifacts/$ISSUE/sources")
+          if [ -f "$SOURCE_STAGE/source_pack.json" ]; then
+            SOURCE_ARGS=(--source-pack "$SOURCE_STAGE/source_pack.json" --source-root "$SOURCE_STAGE")
           fi
           if [ "${{ github.event_name }}" = "schedule" ]; then
             python scripts/msk_magazine_monthly.py --issue "$ISSUE" --scheduled --output-dir magazine_artifacts "${SOURCE_ARGS[@]}"
           else
             python scripts/msk_magazine_monthly.py --issue "$ISSUE" --output-dir magazine_artifacts "${SOURCE_ARGS[@]}"
+          fi
+          # Preserve source bytes and failed-fetch diagnostics with the PDF.
+          ROOT="magazine_artifacts/$ISSUE"
+          mkdir -p "$ROOT/sources"
+          if [ -d "$SOURCE_STAGE" ]; then
+            cp -a "$SOURCE_STAGE/." "$ROOT/sources/"
           fi
       - name: Retain PDF and per-page evidence gates as GitHub run artifact
         if: steps.schedule.outputs.due == 'true'
