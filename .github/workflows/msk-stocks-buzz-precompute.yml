@@ -10,6 +10,7 @@ on:
       - 'msk_final_cash_evidence.py'
       - 'tests/test_msk_final_cash_evidence.py'
       - 'tests/test_stocks_buzz_benchmark.py'
+      - 'tests/test_stocks_buzz_benchmark_response_diagnostics.py'
       - 'tests/test_stocks_buzz_session.py'
       - 'main.py'
       - 'tests/test_stocks_buzz_final_receipt.py'
@@ -24,6 +25,7 @@ on:
       - 'stocks_buzz.py'
       - 'stocks_buzz_benchmark.py'
       - 'tests/test_stocks_buzz_benchmark.py'
+      - 'tests/test_stocks_buzz_benchmark_response_diagnostics.py'
       - 'tests/test_stocks_buzz_session.py'
       - 'main.py'
       - 'tests/test_stocks_buzz_final_receipt.py'
@@ -49,7 +51,51 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_stocks_buzz_snapshot.py' -v
       - run: python -m unittest discover -s tests -p 'test_stocks_buzz_final_receipt.py' -v
       - run: python -m unittest discover -s tests -p 'test_stocks_buzz_benchmark.py' -v
+      - run: python -m unittest discover -s tests -p 'test_stocks_buzz_benchmark_response_diagnostics.py' -v
       - run: python -m unittest discover -s tests -p 'test_msk_final_cash_evidence.py' -v
+  provider-diagnostic-replay:
+    if: github.event_name == 'pull_request' && github.event.pull_request.number == 321
+    needs: snapshot-contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install 'requests>=2.32,<3'
+      - name: Replay completed 4 December session without publication
+        run: |
+          python - <<'PY'
+          import logging
+          from datetime import date
+          import requests
+          from stocks_buzz_benchmark import load_index_archive, archive_close, recover_index, _response_metadata
+          logging.basicConfig(level=logging.INFO)
+          day = date(2026, 12, 4)
+          archive = load_index_archive(day)
+          if not archive:
+              raise SystemExit("Official archive unavailable")
+          expected = archive_close(archive, day)
+          class Probe(requests.Session):
+              observed = None
+              def post(self, *args, **kwargs):
+                  response = super().post(*args, **kwargs)
+                  self.observed = _response_metadata(response)
+                  print("MSK_INDEX_PROVIDER_OBSERVED status=%s media=%s bytes=%s" % self.observed, flush=True)
+                  return response
+          with Probe() as http:
+              rows = recover_index("NIFTY 50", day, http=http, archive_text=archive)
+              if not http.observed or http.observed[0] is None:
+                  raise SystemExit("Provider response not observed")
+          if rows is None:
+              print("MSK_INDEX_PROVIDER_REPLAY diagnostic=observed history=WITHHELD production=false", flush=True)
+          else:
+              assert rows[-1][0] == day and abs(rows[-1][-1] - expected) <= .01
+              print("MSK_INDEX_PROVIDER_REPLAY diagnostic=observed history=VERIFIED production=false", flush=True)
+          PY
   actual-completed-session-scan:
     # Market-data provider failures must not block a tested code-only Render release.
     # They still fail the actual scheduled research job, never force-pass data.
@@ -64,6 +110,8 @@ jobs:
       MSK_INDEX_DATABASE_URL: ${{ secrets.MSK_INDEX_DATABASE_URL }}
       MSK_BUZZ_ALLOW_SECONDARY_EOD: 'true'
       MSK_RESEARCH_ONLY: '1'
+      # Explicit opt-in after V4 isolated/live acceptance; unset keeps current behavior.
+      MSK_V4_ARCHIVE_MODE: ${{ vars.MSK_V4_SHARED_DAILY_ENABLED == '1' && 'writer' || 'off' }}
       TZ: Asia/Kolkata
       PYTHONUNBUFFERED: '1'
     steps:
