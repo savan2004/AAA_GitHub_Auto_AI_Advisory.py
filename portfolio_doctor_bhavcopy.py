@@ -42,6 +42,64 @@ def _csv_day(raw):
     return None
 
 
+def recover_official_archive_transport(day, wanted, *, opener=None):
+    """Deterministic recovery of transport failures, not an AI price estimate.
+
+    Reuse the central V4's successful bounded urllib transport contract.
+    Only the exact official final archive is allowed; no redirects, alternative
+    dates, private holdings disclosure, external AI calls or persistent writes.
+    The existing Doctor parser validates the downloaded bytes.
+    """
+    from types import SimpleNamespace
+    from urllib.request import Request, build_opener, HTTPRedirectHandler
+    from urllib.error import URLError
+    from time import monotonic
+
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    if type(day) is not date:
+        return {}
+    hosts = (FINAL_ARCHIVE_HOSTS[0], "https://nsearchives.nseindia.in",
+             FINAL_ARCHIVE_HOSTS[1])
+    urls = tuple(host + "/content/cm/" +
+                 f"BhavCopy_NSE_CM_0_0_0_{day:%Y%m%d}_F_0000.csv.zip" for host in hosts)
+    open_url = opener or build_opener(NoRedirect()).open
+    deadline = monotonic() + 18
+
+    for url in urls:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            break
+        try:
+            request = Request(url, headers={"User-Agent":"Mozilla/5.0","Accept":"*/*"})
+            with open_url(request, timeout=min(6, remaining)) as response:
+                if response.status != 200 or response.geturl() != url:
+                    continue
+                chunks = bytearray()
+                while True:
+                    if monotonic() >= deadline:
+                        raise TimeoutError
+                    chunk = response.read(min(65536, 4_000_001-len(chunks)))
+                    if not chunk:
+                        break
+                    chunks.extend(chunk)
+                    if len(chunks) > 4_000_000:
+                        raise ValueError("archive exceeds bound")
+            if not chunks:
+                continue
+            # Feed only the received official ZIP to the existing parser.
+            # Its synthetic transport adapter never fabricates file contents.
+            first = FINAL_ARCHIVE_HOSTS[0] + "/content/cm/" + url.rsplit("/",1)[-1]
+            def archive_bytes(candidate, **kwargs):
+                return SimpleNamespace(ok=candidate == first,content=bytes(chunks) if candidate == first else b"")
+            return fetch_nse_bhavcopy_rows(day,wanted,get=archive_bytes)
+        except (URLError,OSError,ValueError,TypeError,AttributeError):
+            continue
+    return {}
+
+
 def fetch_nse_bhavcopy_rows(day, wanted, *, get=None):
     """Read an official public NSE equity CSV, retaining only requested symbols.
 
@@ -62,6 +120,7 @@ def fetch_nse_bhavcopy_rows(day, wanted, *, get=None):
     if not symbols or len(symbols) > MAX_STOCKS:
         return {}
     url = _BHAV_URL.format(d=day.strftime("%d%m%Y"))
+    allow_recovery = get is None
     get = get or requests.get
     try:
         try:
@@ -86,7 +145,7 @@ def fetch_nse_bhavcopy_rows(day, wanted, *, get=None):
                 if getattr(resp, "ok", False):
                     break
             else:
-                return {}
+                return recover_official_archive_transport(day,symbols) if allow_recovery else {}
             payload = resp.content
             if not 0 < len(payload) <= 4_000_000:
                 return {}
@@ -113,7 +172,7 @@ def fetch_nse_bhavcopy_rows(day, wanted, *, get=None):
         headers = [normalized(h) for h in (reader.fieldnames or [])]
         required = {"SYMBOL", "SERIES", "DATE1", "OPEN_PRICE", "HIGH_PRICE",
                     "LOW_PRICE", "CLOSE_PRICE", "PREV_CLOSE", "TTL_TRD_QNTY"}
-        if not required.issubset(headers):
+        if not required.issubset(headers) or len(headers) != len(set(headers)):
             return {}
         seen = set()
         rows = {}
@@ -140,7 +199,7 @@ def fetch_nse_bhavcopy_rows(day, wanted, *, get=None):
             }
             if (any(fields[k] is None or fields[k] <= 0 for k in
                     ("Open", "High", "Low", "Close", "PreviousClose")) or
-                    fields["Volume"] is None or fields["Volume"] < 0 or
+                    fields["Volume"] is None or fields["Volume"] < 0 or not fields["Volume"].is_integer() or
                     fields["High"] < max(fields["Open"], fields["Low"], fields["Close"]) or
                     fields["Low"] > min(fields["Open"], fields["High"], fields["Close"])):
                 return {}

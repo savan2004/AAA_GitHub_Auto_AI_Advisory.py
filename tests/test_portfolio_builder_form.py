@@ -132,25 +132,25 @@ class BuilderFormTests(unittest.TestCase):
                         completed = []
                         ns["send_private_builder_beta"] = lambda uid, entry, h: completed.append(
                             (uid, entry["amount"], entry["risk"], h))
-                        ns["_builder_form"][UID] = {"mode": "private_beta", "step": "amount",
+                        ns["_builder_form"][UID] = {"mode": "private_beta", "step": "amount", "token": "abcdef123456",
                                                     "until": clock.t + 180}
                         self.assertTrue(ns["portfolio_builder_form_text"](msg("1000000"), "1000000"))
                         self.assertIn("Step 2/3", sent[-1][1])
                         self.assertEqual([b.text for b in sent[-1][2]["reply_markup"].buttons],
                                          ["Low", "Medium", "High"])
-                        ns["portfolio_builder_option"](click("builder|risk|" + risk), "risk|" + risk)
+                        ns["portfolio_builder_option"](click("builder|risk|" + risk + "|abcdef123456"), "risk|" + risk + "|abcdef123456")
                         self.assertIn("Step 3/3", sent[-1][1])
                         self.assertEqual([b.text for b in sent[-1][2]["reply_markup"].buttons],
                                          ["6 months", "18 months", "36 months", "60 months"])
-                        ns["portfolio_builder_option"](click("builder|horizon|" + horizon),
-                                                       "horizon|" + horizon)
+                        ns["portfolio_builder_option"](click("builder|horizon|" + horizon + "|abcdef123456"),
+                                                       "horizon|" + horizon + "|abcdef123456")
                         self.assertEqual(completed, [(UID, "1000000", risk, horizon)])
                         self.assertEqual(len(ack), 2)
                         self.assertFalse(submitted)
 
     def test_owner_preview_gate_and_invalid_amount(self):
         ns, sent, submitted, _, msg, click, clock = harness()
-        ns["_builder_form"][UID] = {"mode": "private_beta", "step": "amount",
+        ns["_builder_form"][UID] = {"mode": "private_beta", "step": "amount", "token": "abcdef123456",
                                     "until": clock.t + 180}
         with patch.dict(os.environ, {"MSK_BUILDER_V2_PREVIEW_ENABLED": "0"}):
             self.assertTrue(ns["portfolio_builder_form_text"](msg("1000000"), "1000000"))
@@ -158,17 +158,51 @@ class BuilderFormTests(unittest.TestCase):
         self.assertIn("unavailable", sent[-1][1])
         with patch.dict(os.environ, {"MSK_BUILDER_V2_PREVIEW_ENABLED": "1",
                                      "MSK_BUILDER_V2_PREVIEW_USER_ID": str(UID)}):
-            ns["_builder_form"][UID] = {"mode": "private_beta", "step": "amount",
+            ns["_builder_form"][UID] = {"mode": "private_beta", "step": "amount", "token": "abcdef123456",
                                         "until": clock.t + 180}
             ns["portfolio_builder_form_text"](msg("15000001"), "15000001")
             self.assertEqual(ns["_builder_form"][UID]["step"], "amount")
             ns["portfolio_builder_form_text"](msg("15000000"), "15000000")
-            ns["portfolio_builder_option"](click("builder|risk|extreme"), "risk|extreme")
+            ns["portfolio_builder_option"](click("builder|risk|extreme|abcdef123456"), "risk|extreme|abcdef123456")
             self.assertEqual(ns["_builder_form"][UID]["step"], "risk")
-            ns["portfolio_builder_option"](click("builder|risk|low"), "risk|low")
-            ns["portfolio_builder_option"](click("builder|horizon|72"), "horizon|72")
+            ns["portfolio_builder_option"](click("builder|risk|low|abcdef123456"), "risk|low|abcdef123456")
+            ns["portfolio_builder_option"](click("builder|horizon|72|abcdef123456"), "horizon|72|abcdef123456")
             self.assertEqual(ns["_builder_form"][UID]["step"], "horizon")
         self.assertFalse(submitted)
+
+    def test_owner_main_button_preview_and_stale_buttons(self):
+        with patch("msk_ai_builder_automatic.automatic_available", return_value=False), \
+             patch.dict(os.environ, {"MSK_BUILDER_V2_PREVIEW_ENABLED": "1",
+                                     "MSK_BUILDER_V2_PREVIEW_USER_ID": str(UID)}, clear=True):
+            ns, sent, _, ack, msg, click, clock = harness()
+            ns["portfolio_builder_button"](msg("🏗️ Portfolio Builder"))
+            first = ns["_builder_form"][UID]["token"]
+            self.assertEqual(ns["_builder_form"][UID]["mode"], "private_beta")
+            self.assertIn("TEST MODE", sent[-1][1])
+            ns["portfolio_builder_form_text"](msg("1000000"), "1000000")
+            ns["portfolio_builder_button"](msg("🏗️ Portfolio Builder"))
+            new = ns["_builder_form"][UID]["token"]
+            self.assertNotEqual(first, new)
+            ns["portfolio_builder_form_text"](msg("5000000"), "5000000")
+            for stale in ("risk|high", "risk|high|" + first):
+                ns["portfolio_builder_option"](click("builder|" + stale), stale)
+                self.assertEqual(ns["_builder_form"][UID]["step"], "risk")
+                self.assertIn("earlier session", sent[-1][1])
+            ns["portfolio_builder_option"](click("builder|risk|medium|" + new), "risk|medium|" + new)
+            self.assertEqual(ns["_builder_form"][UID]["risk"], "medium")
+            self.assertEqual(ns["_builder_form"][UID]["step"], "horizon")
+            self.assertTrue(all(b.callback_data.endswith(new)
+                                for b in sent[-1][2]["reply_markup"].buttons))
+
+    def test_unapproved_customer_never_gets_fictional_owner_flow(self):
+        with patch("msk_ai_builder_automatic.automatic_available", return_value=False), \
+             patch.dict(os.environ, {"MSK_BUILDER_V2_PREVIEW_ENABLED": "1",
+                                     "MSK_BUILDER_V2_PREVIEW_USER_ID": str(UID+1)}, clear=True):
+            ns, sent, _, _, msg, _, _ = harness()
+            ns["portfolio_builder_button"](msg("🏗️ Portfolio Builder"))
+            self.assertFalse(ns["_builder_form"])
+            self.assertIn("verified, approved", sent[-1][1])
+            self.assertNotIn("TEST MODE", sent[-1][1])
 
     def test_expired_legacy_form_is_consumed(self):
         ns, sent, submitted, _, msg, _, clock = harness()

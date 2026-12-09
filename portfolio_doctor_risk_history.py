@@ -86,6 +86,15 @@ def calculate_historical_risk(holdings, frames, benchmark_frame=None, *, now=Non
         if not all(math.isfinite(v) for v in (annual_vol, max_dd, current_dd)):
             return _unavailable("Non-finite computed risk")
         raw_change = float(100 * (total.iloc[-1] / total.iloc[0] - 1))
+        # Fixed-current-quantity price history, not actual investor returns.
+        # Contribution in percentage points reconciles to the basket price change.
+        initial_value = float(total.iloc[0])
+        contributions = {
+            symbol: float(100 * quantities[symbol] *
+                          (aligned[symbol].iloc[-1] - aligned[symbol].iloc[0]) / initial_value)
+            for symbol in aligned.columns
+        }
+        downside = float((port_returns.clip(upper=0).pow(2).mean()) ** 0.5 * math.sqrt(252))
         correlation_pairs = []
         if len(holdings) >= 2:
             changes = aligned.pct_change().dropna()
@@ -108,6 +117,11 @@ def calculate_historical_risk(holdings, frames, benchmark_frame=None, *, now=Non
             "current_drawdown_pct": round(current_dd, 2),
             "static_change_pct": round(raw_change, 2),
             "pairs": correlation_pairs[:5],
+            "price_contribution_pp": contributions,
+            "downside_deviation_pct": round(100 * downside, 2),
+            "benchmark_excess_return_pp": None,
+            "benchmark_tracking_error_pct": None,
+            "benchmark_basis": None,
             "beta": None, "beta_coverage": 0, "benchmark_coverage": 0,
             "chart_portfolio": [float(100 * value / total.iloc[0]) for value in total],
             "chart_nifty": None, "chart_dates": [
@@ -147,6 +161,12 @@ def calculate_historical_risk(holdings, frames, benchmark_frame=None, *, now=Non
                         # portfolio risk above remains unchanged and separately
                         # labelled; only these chart arrays use the pair.
                         result["benchmark_coverage"] = len(pair)
+                        result["benchmark_basis"] = "Matched observed price series; not total return"
+                        result["benchmark_excess_return_pp"] = round(float(100 * (
+                            pair["holdings"].iloc[-1] / pair["holdings"].iloc[0] -
+                            pair["nifty"].iloc[-1] / pair["nifty"].iloc[0])), 2)
+                        result["benchmark_tracking_error_pct"] = round(float(
+                            (returns["holdings"] - returns["nifty"]).std(ddof=1) * math.sqrt(252) * 100), 2)
                         result.update({
                             "chart_portfolio": [
                                 float(100 * value / pair["holdings"].iloc[0])
