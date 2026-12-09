@@ -60,7 +60,9 @@ class ReportCalculations(unittest.TestCase):
                 return {"text": "Nifty trend is weak", "supportive": False}
         class Engine:
             @staticmethod
-            def compute_technicals(*a):
+            def compute_technicals(*a, include_volume):
+                if include_volume:
+                    raise AssertionError("Index technicals must use price only")
                 return {"trend": "down"}
             @staticmethod
             def compute_risk(*a):
@@ -93,6 +95,7 @@ class ReportCalculations(unittest.TestCase):
         self.assertEqual(len(report["idx"]),7)
         self.assertNotIn("Nifty IT",report["idx"])
         self.assertIn("Nifty Auto",report["idx"])
+        self.assertEqual(set(report["tech"]), {"Nifty 50", "Nifty Bank"})
         self.assertEqual(report["index_coverage"],(7,8))
         self.assertIn("Nifty IT",report["missing_indices"])
 
@@ -176,10 +179,22 @@ class ReportCalculations(unittest.TestCase):
         self.assertIn("if sector_count < 5:",SOURCE)
 
     def test_movers_are_full_width_and_report_explicitly_warns_on_freshness(self):
-        self.assertIn('("Top gainers", R["gainers"], True)', SOURCE)
-        self.assertIn('("Top decliners", R["losers"], False)', SOURCE)
-        self.assertNotIn('Table([[tbl(R["gainers"]', SOURCE)
-        self.assertIn('22 * mm, 65 * mm, 28 * mm, 29 * mm, 29 * mm', SOURCE)
+        from reportlab.lib.units import mm
+        from reportlab.platypus import Table
+        from sector_report import _exhibit_movers
+
+        story = []
+        mover = {"sym": "DEEPAKFERT", "grp": "Chemicals & Materials", "ltp": 1500,
+                 "r1m": 10, "r3m": 20}
+        _exhibit_movers({"gainers": [mover], "losers": [mover]}, story)
+        tables = [item for item in story if isinstance(item, Table) and len(item._argW) == 5]
+        self.assertEqual(len(tables), 2)
+        for table in tables:
+            width, _ = table.wrap(178 * mm, 200 * mm)
+            self.assertAlmostEqual(width, 173 * mm)
+            ticker = table._cellvalues[1][0][0]
+            self.assertEqual(ticker.getPlainText(), "DEEPAKFERT")
+            self.assertEqual(len(ticker.blPara.lines), 1)
         self.assertIn('DATA DATE WARNING', SOURCE)
         self.assertIn('<b>Data quality:</b>', SOURCE)
 
@@ -201,21 +216,40 @@ class SectorCompletedSessionCache(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             pdf = os.path.join(folder, "sector.pdf")
-            with open(pdf, "wb") as out:
-                out.write(b"%PDF-" + b"x" * 2048)
+            from reportlab.pdfgen import canvas
+            import hashlib
+            c=canvas.Canvas(pdf,pageCompression=0)
+            for i in range(3):
+                c.drawString(45,800,"Sectoral Update 13-Nov-2026")
+                for j in range(120):
+                    c.drawString(45,780-j*5,"Offline structural fixture; not live market data.")
+                c.showPage()
+            c.save()
             previous = {"path": pdf, "ts": 1.0,
-                        "session": date(2026, 11, 13), "summary": ["market"]}
+                        "session": date(2026, 11, 13), "summary": ["market"],
+                        "sha256":hashlib.sha256(Path(pdf).read_bytes()).hexdigest()}
             collect = Mock(side_effect=AssertionError("repeated slow download"))
             ns = load_functions("generate_sector_report_pdf", globals_={
                 "_gen_lock": threading.Lock(), "_cache": previous,
                 "_last_completed_session": lambda: date(2026, 11, 13),
                 "_prune_old_files": Mock(), "collect": collect,
-                "os": os, "time": time, "CACHE_TTL": 1800,
+                "os": os, "time": time, "CACHE_TTL": 1800, "OUTPUT_DIR": folder,
                 "logger": logging.getLogger(__name__),
             })
             self.assertEqual(ns["generate_sector_report_pdf"](),
                              (True, pdf, ["market"]))
             collect.assert_not_called()
+            # Same-size byte tamper must not be returned from warm cache.
+            from sector_report_snapshot import _check_file
+            with open(pdf,"r+b") as out:
+                out.seek(200)
+                old=out.read(1)
+                out.seek(200)
+                out.write(b"Z" if old!=b"Z" else b"Y")
+            with patch("sector_report_snapshot.load_verified_sector_report",return_value=None), \
+                 patch.dict(sys.modules,{"sector_report_drive":types.SimpleNamespace(load_sector_cloud=lambda **kw:None)}):
+                self.assertFalse(ns["generate_sector_report_pdf"]()[0])
+            collect.assert_called_once()
 
     def test_old_session_pdf_is_never_reused(self):
         import os
