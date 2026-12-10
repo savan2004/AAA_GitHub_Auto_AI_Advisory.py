@@ -55,9 +55,35 @@ def is_monthly_due(now: datetime) -> bool:
 
 
 def issue_for(now: datetime) -> str:
-    if now.tzinfo is None:
+    if now.tzinfo is None or now.utcoffset() is None:
         raise MagazineError("Scheduling requires an aware time")
     return now.astimezone(IST).strftime("%Y-%m")
+
+
+def scheduled_issue_mode(now: datetime, event_name: str,
+                        requested_issue: str = "") -> tuple[str, str]:
+    """Resolve first-Monday kickoff, daily continuation, and safe manual runs.
+
+    Scheduled runs do not start a new issue before its first Monday in IST.
+    After kickoff, each daily run continues the current issue in a unique run
+    directory. Manual runs can backfill a current or past issue, never future.
+    """
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise MagazineError("Scheduling requires an aware time")
+    local = now.astimezone(IST)
+    current_issue = local.strftime("%Y-%m")
+    if event_name == "schedule":
+        if local.date() < first_monday(local.year, local.month):
+            return current_issue, "not_due"
+        return current_issue, "first_monday" if is_monthly_due(local) else "continuation"
+    if event_name == "workflow_dispatch":
+        issue = requested_issue.strip() or current_issue
+        if not MONTH_RE.fullmatch(issue):
+            raise MagazineError("Manual issue must use YYYY-MM")
+        if issue > current_issue:
+            raise MagazineError("Manual future issue is not allowed")
+        return issue, "manual"
+    raise MagazineError("Unsupported monthly run event")
 
 
 def load_master(path: Path = DEFAULT_MASTER) -> dict:
