@@ -514,24 +514,24 @@ def load_prepared_report(profile, *, store=None, now=None):
         return (f"⏳ Latest report is dated {date_loaded}; expected completed "
                 f"NSE session {expected}. Overnight report not ready. "
                 "Old rankings will not be presented as fresh.")
-    if record["state"]=="NO_CANDIDATES":
-        return record["text"]+"\n⛔ No Top 5 issued; await a new verified market setup."
-    if record["state"]!="READY":
+    if record["state"] not in ("READY", "NO_CANDIDATES"):
         return record["text"]+"\n⏳ Awaiting next overnight retry."
     # Telegram must apply the same real-ledger gate as morning CI. A report
     # labelled READY is not proof that its official company rows still exist.
     try:
         if store is not None:
-            check=readiness_check(store,expected,(profile,))
+            check=readiness_check(store,expected,(profile,), allow_no_candidates=True)
         else:
             with EvidenceStore() as owned:
-                check=readiness_check(owned,expected,(profile,))
+                check=readiness_check(owned,expected,(profile,), allow_no_candidates=True)
         if not check["ready"]:
             return ("🛑 Overnight report withheld: saved READY summary does not "
                     "match complete current-session company evidence.")
     except Exception as exc:
         LOG.warning("Telegram index readiness unavailable (%s)",type(exc).__name__)
         return "⚠️ Overnight research validation unavailable. Top 5 withheld."
+    if record["state"]=="NO_CANDIDATES":
+        return record["text"]+"\n⛔ No Top 5 issued; await a new verified market setup."
     return record["text"]
 
 
@@ -593,7 +593,8 @@ def readiness_check(store, session=None, profiles=PROFILES, *, allow_no_candidat
             (type(stats["candidate_count"]) is int and
              0<=stats["candidate_count"]<=min(5,ledger_validated)))
         # A client may show a verified no-setup result with a WAIT watchlist.
-        # This state cannot pass the scheduled candidate-readiness gate.
+        # This state cannot pass the strict candidate-readiness gate. A caller
+        # explicitly checking report availability may accept it with full ledger proof.
         state = (row or {}).get("state")
         state_ready = state == "READY"
         if profile=="aggressive":
@@ -621,21 +622,28 @@ def main(argv=None):
     session_args = parser.add_mutually_exclusive_group()
     session_args.add_argument("--session",help="Expected completed NSE session YYYY-MM-DD")
     session_args.add_argument("--scheduled-time",help="Original job slot HH:MM in IST")
+    parser.add_argument("--allow-no-candidates", action="store_true",
+                        help="Check report availability, not entry qualification")
     parser.add_argument("--pause",type=float,default=.8)
     parser.add_argument("--budget-hours",type=float,default=4.5)
     opts=parser.parse_args(argv)
+    if opts.allow_no_candidates and opts.action != "check-readiness":
+        parser.error("--allow-no-candidates requires check-readiness")
+    if not math.isfinite(opts.budget_hours) or opts.budget_hours <= 0:
+        parser.error("--budget-hours must be finite and positive")
     profiles=PROFILES if opts.profile=="all" else (opts.profile,)
     day = _session(opts.session, scheduled_time=opts.scheduled_time) if opts.action != "status" else None
     with EvidenceStore() as store:
         if opts.action=="check-readiness":
-            summary=readiness_check(store,day,profiles)
+            summary=readiness_check(store,day,profiles,
+                                    allow_no_candidates=opts.allow_no_candidates)
             print(_json(summary),flush=True)
             return 0 if summary["ready"] else 2
         for profile in profiles:
             if opts.action=="run":
                 result=collect_profile(profile,store,day,
                     delay_s=max(0,opts.pause),
-                    max_seconds=max(1,opts.budget_hours)*3600)
+                    max_seconds=max(0.05,opts.budget_hours)*3600)
                 # Keep the durable summary in sync with every completed
                 # collection/retry; never wait for tomorrow's finalize slot.
                 # Use the exact same session even if the clock crosses midnight.

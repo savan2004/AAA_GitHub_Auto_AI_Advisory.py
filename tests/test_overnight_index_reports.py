@@ -520,6 +520,51 @@ class OvernightLedgerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "smallcap100_index_evidence_not_ready"):
                 render_latest_profile("aggressive", now=datetime(2026,10,30,16,45,tzinfo=n.IST))
 
+    def test_report_availability_cli_accepts_only_verified_no_setup(self):
+        universe=make_universe("aggressive",99)
+        digest=n._member_hash(universe)
+        for sym in universe["symbols"]:
+            self.store.write_row(self.day,"aggressive",sym,{
+                "symbol":sym,"membership_hash":digest,"fund_attempted":True,
+                "fund_status":"VALIDATED","fundamental":evidence(),
+                "technical":technical(sym,signal="WAIT")
+            })
+        with patch.object(n,"get_index_universe",return_value=universe):
+            result=n.finalize_profile("aggressive",self.store,self.day)
+        self.assertEqual(result["state"],"NO_CANDIDATES")
+        args=["check-readiness","--profile","aggressive","--session",str(self.day)]
+        with patch.object(n,"EvidenceStore",return_value=nullcontext(self.store)), \
+             patch("builtins.print"):
+            self.assertEqual(n.main(args),2)
+            self.assertEqual(n.main(args+["--allow-no-candidates"]),0)
+            self.store.write_row(self.day,"aggressive",universe["symbols"][0],{})
+            self.assertEqual(n.main(args+["--allow-no-candidates"]),2)
+        message=n.load_prepared_report("aggressive",store=self.store,
+            now=datetime(2026,10,30,8,10,tzinfo=n.IST))
+        self.assertIn("withheld",message.lower())
+
+    def test_recovery_cli_keeps_explicit_session_and_quarter_hour_budget(self):
+        with patch.object(n,"EvidenceStore",return_value=nullcontext(self.store)), \
+             patch.object(n,"collect_profile",return_value={"session":str(self.day)}) as collect, \
+             patch.object(n,"finalize_profile",return_value={"state":"PARTIAL","stats":{}}) as finalize, \
+             patch("builtins.print"):
+            n.main(["run","--profile","moderate","--session",str(self.day),
+                    "--budget-hours","0.25"])
+        collect.assert_called_once_with("moderate",self.store,self.day,
+                                       delay_s=0.8,max_seconds=900)
+        finalize.assert_called_once_with("moderate",self.store,str(self.day))
+
+    def test_scheduled_finalizer_resumes_only_incomplete_same_session(self):
+        workflow=(Path(__file__).resolve().parent.parent /
+                  ".github/workflows/msk-index-overnight.yml").read_text(encoding="utf-8")
+        self.assertIn('slot=(--scheduled-time 08:05 --allow-no-candidates)',workflow)
+        self.assertIn('_session(scheduled_time="07:13")',workflow)
+        self.assertIn('needs_recovery=false',workflow)
+        self.assertIn('if [ "$rc" -ne 2 ]; then exit "$rc"; fi',workflow)
+        self.assertEqual(workflow.count("if: steps.finalize.outputs.needs_recovery == 'true'"),2)
+        self.assertIn('--session "$SESSION" --pause 0.8 --budget-hours 0.25',workflow)
+        self.assertIn('--session "$SESSION" --allow-no-candidates',workflow)
+
     def test_current_complete_rule_gated_watchlist_and_risk_limit(self):
         universe=make_universe("aggressive",100)
         h=n._member_hash(universe)
