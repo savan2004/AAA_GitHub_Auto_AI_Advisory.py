@@ -103,7 +103,30 @@ def collect(issue: str, output_dir: Path, *, now: date | None = None,
     if month_start > now:
         raise ValueError("Future issue cannot collect sources")
     dest = Path(output_dir)
+    if dest.is_symlink():
+        raise ValueError("NSE output directory must not be a symlink")
+    if dest.exists() and not dest.is_dir():
+        raise ValueError("NSE output directory must be a directory")
     dest.mkdir(parents=True, exist_ok=True)
+    # A failed refresh must never leave an older source_pack.json active.
+    # Preserve its exact bytes under a content-addressed stale name, then
+    # remove the active pointer before making any network request.
+    stale_source_pack_sha256 = None
+    active_pack = dest / "source_pack.json"
+    if active_pack.is_symlink() or (active_pack.exists() and not active_pack.is_file()):
+        raise ValueError("Existing source_pack.json is not a regular file")
+    if active_pack.is_file():
+        previous_bytes = active_pack.read_bytes()
+        stale_source_pack_sha256 = hashlib.sha256(previous_bytes).hexdigest()
+        stale_dir = dest / "stale_source_packs"
+        stale_dir.mkdir(parents=True, exist_ok=True)
+        archived_pack = stale_dir / f"source_pack_{stale_source_pack_sha256}.json"
+        if archived_pack.exists():
+            if archived_pack.read_bytes() != previous_bytes:
+                raise ValueError("Stale source-pack checksum path contains different bytes")
+        else:
+            archived_pack.write_bytes(previous_bytes)
+        active_pack.unlink()
     target = previous_month_end(year, month)
     failures = []
     for d in range(lookback_days + 1):
@@ -139,6 +162,7 @@ def collect(issue: str, output_dir: Path, *, now: date | None = None,
                 pack = {"issue": issue, "source": "NSE daily official indices CSV",
                         "source_date": day.isoformat(),
                         "retrieved_at": datetime.now(IST).isoformat(),
+                        "previous_source_pack_archived_sha256": stale_source_pack_sha256,
                         "evidence_status": "SOURCE_BYTES_CAPTURED; HUMAN REVIEW REQUIRED",
                         "observations": observations, "meta": meta}
                 (dest / "source_pack.json").write_text(
@@ -149,7 +173,8 @@ def collect(issue: str, output_dir: Path, *, now: date | None = None,
             except (requests.RequestException, UnicodeError, ValueError, OSError) as e:
                 failures.append(f"{day.isoformat()} {urlsplit(url).hostname}: {type(e).__name__} {e}")
     result = {"success": False, "observations": 0,
-              "failures": failures, "reason": "No validated official NSE archive obtained"}
+              "failures": failures, "reason": "No validated official NSE archive obtained",
+              "stale_source_pack_archived_sha256": stale_source_pack_sha256}
     (dest / "source_fetch_failures.json").write_text(
         json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return result
