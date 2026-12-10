@@ -234,7 +234,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           slot=()
-          if [ "$EVENT_NAME" = schedule ]; then slot=(--scheduled-time 08:05); fi
+          if [ "$EVENT_NAME" = schedule ]; then slot=(--scheduled-time 08:05 --allow-no-candidates); fi
           python -m overnight_index_reports check-readiness --profile all "${slot[@]}"
 
   collect:
@@ -331,12 +331,38 @@ jobs:
       - name: Install database and constituent parsing libraries
         run: pip install 'psycopg[binary]>=3.2,<3.4' requests
       - name: Finalize strict full-index reports and missing-data ledger
+        id: finalize
         env:
           EVENT_NAME: ${{ github.event_name }}
+          PROFILE: ${{ matrix.profile }}
         run: |
-          slot=()
-          if [ "$EVENT_NAME" = schedule ]; then slot=(--scheduled-time 07:13); fi
-          python -m overnight_index_reports finalize --profile '${{ matrix.profile }}' "${slot[@]}"
+          if [ "$EVENT_NAME" != schedule ]; then
+            python -m overnight_index_reports finalize --profile "$PROFILE"
+            exit 0
+          fi
+          SESSION=$(python -c 'from overnight_index_reports import _session; print(_session(scheduled_time="07:13"))')
+          echo "session=$SESSION" >> "$GITHUB_OUTPUT"
+          python -m overnight_index_reports finalize --profile "$PROFILE" --session "$SESSION"
+          if python -m overnight_index_reports check-readiness --profile "$PROFILE" --session "$SESSION" --allow-no-candidates; then
+            echo "needs_recovery=false" >> "$GITHUB_OUTPUT"
+          else
+            rc=$?
+            if [ "$rc" -ne 2 ]; then exit "$rc"; fi
+            echo "needs_recovery=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install existing collectors only for incomplete scheduled reports
+        if: steps.finalize.outputs.needs_recovery == 'true'
+        run: pip install -r requirements.txt
+      - name: Resume missing evidence once within existing finalizer budget
+        if: steps.finalize.outputs.needs_recovery == 'true'
+        env:
+          SESSION: ${{ steps.finalize.outputs.session }}
+          PROFILE: ${{ matrix.profile }}
+          MSK_INDEX_TEJ_FALLBACK: '1'
+          PYTHONUNBUFFERED: '1'
+        run: |
+          python -m overnight_index_reports run --profile "$PROFILE" --session "$SESSION" --pause 0.8 --budget-hours 0.25
+          python -m overnight_index_reports check-readiness --profile "$PROFILE" --session "$SESSION" --allow-no-candidates
 
   morning-import-smoke:
     # Reproduce the scheduled readiness imports using ONLY its installed
