@@ -47,6 +47,17 @@ class MagazineMonthlyTests(unittest.TestCase):
         self.assertIn("--draft", workflow)
         self.assertIn("contents: write", workflow)
         self.assertIn("GITHUB_RUN_ID", workflow)
+        self.assertIn('magazine_source_staging/$ISSUE', workflow)
+        self.assertIn('SOURCE_ARGS=(--source-pack "magazine_source_staging/$ISSUE/source_pack.json" --source-root "magazine_source_staging/$ISSUE")', workflow)
+        self.assertIn('cp -a "magazine_source_staging/$ISSUE/."', workflow)
+        self.assertLess(
+            workflow.index("Create a 16-page UNAPPROVED monthly draft only"),
+            workflow.index("Copy source receipts into the completed issue artifact"),
+        )
+        self.assertLess(
+            workflow.index("Copy source receipts into the completed issue artifact"),
+            workflow.index("Retain PDF and per-page evidence gates as GitHub run artifact"),
+        )
         self.assertNotIn("gh release publish", workflow)
         self.assertNotIn("sendDocument", workflow)
 
