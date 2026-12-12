@@ -5,6 +5,14 @@ on:
     paths:
       - 'msk_central_shared_daily_v4.py'
       - 'msk_central_archive_transport_v4.py'
+      - 'scripts/msk_v4_storage_canary.py'
+      - 'msk_central_archive_backup_v4.py'
+      - 'msk_central_admission_v4.py'
+      - 'tests/test_msk_central_admission_v4.py'
+      - 'tests/test_msk_central_archive_release_v4.py'
+      - 'stocks_buzz_snapshot.py'
+      - 'scripts/collect_market_breadth.py'
+      - 'sector_report_snapshot.py'
       - 'tests/test_msk_central_archive_transport_v4.py'
       - 'msk_final_cash_evidence.py'
       - 'smart_chart_eod_recovery.py'
@@ -16,7 +24,7 @@ permissions:
 jobs:
   isolated-postgres:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     services:
       postgres:
         image: postgres:16
@@ -33,11 +41,44 @@ jobs:
           --health-retries 10
     env:
       MSK_V4_TEST_LOCAL_POSTGRES: '1'
+      MSK_V4_REAL_ARCHIVE_REPLAY: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
       - run: python -m pip install 'psycopg[binary]>=3.2,<4'
+      - name: Create separate disposable cold database
+        run: |
+          python - <<'PY'
+          import psycopg
+          with psycopg.connect("postgresql://msk_fixture:fixture_only@127.0.0.1:5432/msk_v4_fixture", autocommit=True) as db:
+              db.execute("CREATE DATABASE msk_v4_cold_fixture")
+          PY
       - run: python -m unittest discover -s tests -p 'test_msk_central_shared_daily_v4.py' -v
       - run: python -m unittest discover -s tests -p 'test_msk_central_archive_transport_v4.py' -v
+      - run: python -m unittest discover -s tests -p 'test_msk_central_archive_release_v4.py' -v
+      - run: python -m unittest discover -s tests -p 'test_msk_central_admission_v4.py' -v
+  authorized-storage-canary:
+    # Temporary, one exact PR, one historical session. Remove before merge.
+    if: github.event_name == 'pull_request' && github.event.pull_request.number == 314 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'msk/central-v4-durable-daily-gateway'
+    needs: isolated-postgres
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: msk-v4-one-session-storage-canary
+      cancel-in-progress: false
+    env:
+      MSK_RESEARCH_ONLY: '1'
+      MSK_V4_STORAGE_CANARY: '2026-12-03'
+      MSK_INDEX_DATABASE_URL: ${{ secrets.MSK_INDEX_DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'psycopg[binary]>=3.2,<4'
+      - name: Store and read back one official archive without enabling consumers
+        run: python -m scripts.msk_v4_storage_canary

@@ -16,7 +16,10 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 
 
 def main():
-    expected = str(expected_completed_session())
+    from msk_central_archive_transport_v4 import require_completed_archive
+    session = expected_completed_session()
+    require_completed_archive("market_health", session)
+    expected = str(session)
     report = _collect_breadth()  # genuine prices; full verified universe, no placeholders
     if not _valid_daily_snapshot(report, expected):
         raise RuntimeError("Breadth NOT READY: verified Nifty 500 coverage/session incomplete")
