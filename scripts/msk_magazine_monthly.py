@@ -344,6 +344,7 @@ def generate(issue: str, output_dir: Path, *, master_path: Path = DEFAULT_MASTER
             "existing draft, page evidence, or release ledger"
         )
     dest.mkdir(parents=True, exist_ok=False)
+    if source_pack is not None:
         source = json.loads(Path(source_pack).read_text(encoding="utf-8"))
         by_page, failures = validate_evidence(source, issue, source_root, now.astimezone(IST).date())
     else:
