@@ -88,7 +88,7 @@ jobs:
         env:
           ISSUE: ${{ steps.schedule.outputs.issue }}
         run: |
-          python scripts/msk_magazine_nse.py --issue "$ISSUE" --output-dir "magazine_artifacts/$ISSUE/sources"
+          python scripts/msk_magazine_nse.py --issue "$ISSUE" --output-dir "magazine_source_staging/$ISSUE"
       - name: Create a 16-page UNAPPROVED monthly draft only
         if: steps.schedule.outputs.due == 'true'
         env:
@@ -96,12 +96,22 @@ jobs:
         run: |
           SOURCE_ARGS=()
           if [ -f "magazine_artifacts/$ISSUE/sources/source_pack.json" ]; then
-            SOURCE_ARGS=(--source-pack "magazine_artifacts/$ISSUE/sources/source_pack.json" --source-root "magazine_artifacts/$ISSUE/sources")
+            SOURCE_ARGS=(--source-pack "magazine_source_staging/$ISSUE/source_pack.json" --source-root "magazine_source_staging/$ISSUE")
           fi
           if [ "${{ github.event_name }}" = "schedule" ]; then
             python scripts/msk_magazine_monthly.py --issue "$ISSUE" --scheduled --output-dir magazine_artifacts "${SOURCE_ARGS[@]}"
           else
             python scripts/msk_magazine_monthly.py --issue "$ISSUE" --output-dir magazine_artifacts "${SOURCE_ARGS[@]}"
+          fi
+      - name: Copy source receipts into the completed issue artifact
+        if: steps.schedule.outputs.due == 'true'
+        env:
+          ISSUE: ${{ steps.schedule.outputs.issue }}
+        run: |
+          set -euo pipefail
+          mkdir -p "magazine_artifacts/$ISSUE/sources"
+          if [ -d "magazine_source_staging/$ISSUE" ]; then
+            cp -a "magazine_source_staging/$ISSUE/." "magazine_artifacts/$ISSUE/sources/"
           fi
       - name: Retain PDF and per-page evidence gates as GitHub run artifact
         if: steps.schedule.outputs.due == 'true'
