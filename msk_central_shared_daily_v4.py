@@ -5,6 +5,7 @@ not collect private holdings, call AI, approve trades or enable a live route.
 The caller owns independently verified current roster identities and calendar.
 A daily bar is not proof of independently verified full history/fundamentals.
 """
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
@@ -22,6 +23,7 @@ MAX_SESSIONS = 8
 PROTECTED_RECENT_SESSIONS = 4
 TABLE = "public.msk_v4_public_daily_archive"
 LOCK = 40701052
+WRITER_LOCK = 40701054
 
 
 @dataclass(frozen=True)
@@ -45,8 +47,8 @@ class SourceArchive:
 class PostgresArchiveStore:
     """Dedicated public-research DB only; injected connection factory.
 
-    Explicit initialize/write paths, no schema creation on reads. No network
-    under database locks. Conflicting documents fail closed for the session.
+    Explicit initialize/write paths, no schema creation on reads. Retention
+    transactions never fetch sources. Conflicting documents fail closed.
     Retention is bounded; no automatic deletion of referenced evidence.
     """
     def __init__(self, connect):
@@ -64,17 +66,40 @@ class PostgresArchiveStore:
                 conflict BOOLEAN NOT NULL DEFAULT FALSE,
                 CHECK (observed_on >= session))""")
 
+    @contextmanager
+    def writer_slot(self):
+        """Serialize scheduled acquisition across all sessions and runners."""
+        with self.connect() as db:
+            db.execute("SET LOCAL statement_timeout = '5000ms'")
+            acquired = db.execute("SELECT pg_try_advisory_xact_lock(%s)", (WRITER_LOCK,)).fetchone()[0]
+            yield acquired is True
+
     def load(self, session):
+        return self.lookup(session)[1]
+
+    def lookup(self, session):
+        """Distinguish a collectable miss from immutably withheld evidence."""
         if type(session) is not date:
             raise ValueError("exact session required")
         with self.connect() as db:
             db.execute("SET TRANSACTION READ ONLY")
             db.execute("SET LOCAL statement_timeout = '5000ms'")
-            row = db.execute(f"SELECT observed_on,source_url,digest,raw,conflict FROM {TABLE} WHERE session=%s AND octet_length(raw)<=%s",
-                             (session, MAX_ARCHIVE)).fetchone()
-        if row is None or row[4]:
-            return None
-        return SourceArchive(session, row[0], row[1], str(row[2]).strip(), bytes(row[3]))
+            row = db.execute(f"""SELECT observed_on,source_url,digest,conflict,raw IS NULL,
+                CASE WHEN NOT conflict AND octet_length(raw)<=%s THEN raw END
+                FROM {TABLE} WHERE session=%s""", (MAX_ARCHIVE, session)).fetchone()
+        if row is None:
+            return "missing", None
+        observed_on, url, digest, conflict, archived, raw = row
+        if conflict:
+            return "conflict", None
+        if archived:
+            return "archived", None
+        if raw is not None:
+            try:
+                return "retained", SourceArchive(session, observed_on, url, str(digest).strip(), bytes(raw))
+            except ValueError:
+                pass
+        return "invalid_archive", None
 
     def retain(self, source):
         if not isinstance(source, SourceArchive):
@@ -126,7 +151,8 @@ class PostgresArchiveStore:
             if not row[3]:
                 return "already_archived"
             newer = db.execute(f"""SELECT count(*) FROM {TABLE}
-                WHERE session>%s AND raw IS NOT NULL AND NOT conflict""",
+                WHERE session>%s AND raw IS NOT NULL AND NOT conflict
+                  AND encode(sha256(raw),'hex')=digest""",
                 (restored.session,)).fetchone()[0]
             if newer < PROTECTED_RECENT_SESSIONS:
                 return "withheld_recent"
@@ -185,9 +211,11 @@ class SharedDailyGateway:
         if not self._completed(session, observed_on):
             return {"status":"withheld_uncompleted_session"}
         try:
-            source = self.store.load(session)
+            state, source = self.store.lookup(session)
         except Exception:
             return {"status":"withheld_store_failure"}
+        if state not in ("missing", "retained"):
+            return {"status":f"withheld_{state}", "publication_allowed":False}
         candidates = ((source.url, source.raw, source.observed_on),) if source else ()
         def sources():
             yield from candidates
@@ -210,19 +238,27 @@ class SharedDailyGateway:
                     series=self.series, total_shadow=True)
                 if not accepted:
                     continue
+                if best is None or len(accepted) > len(best[1]):
+                    best = (item, accepted, rejected)
+                # Full coverage cannot be improved; ties retain the first
+                # original. Otherwise inspect the remaining allowed mirrors
+                # before crossing the immutable retention boundary.
+                if source or len(accepted) == len(self.identities):
+                    break
             except Exception:
                 continue
-            if best is None or len(accepted) > len(best[1]):
-                best = item, accepted, rejected
-            if len(accepted) == len(self.identities):
-                break
         if best is None:
             return {"status":"withheld_archive_unavailable","publication_allowed":False}
         item, accepted, rejected = best
         try:
             state = "reused" if source else self.store.retain(item)
         except Exception:
-            state = "withheld_store_failure"
+            # Never try another write after an ambiguous store failure.
+            return {"status":"withheld_store_failure","publication_allowed":False}
+        if state not in ("stored", "reused"):
+            return {"status":state,"session":session.isoformat(),
+                    "matched":0,"requested":len(self.identities),
+                    "missing":sorted(self.identities),"publication_allowed":False}
         return {"status":state,"session":session.isoformat(),
                 "matched":len(accepted),"requested":len(self.identities),
                 "missing":sorted(set(self.identities)-set(accepted)),
