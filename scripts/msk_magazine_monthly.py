@@ -329,6 +329,11 @@ def generate(issue: str, output_dir: Path, *, master_path: Path = DEFAULT_MASTER
     if scheduled and (not is_monthly_due(now) or issue != issue_for(now)):
         raise MagazineError("Scheduled creation restricted to first Monday in IST")
     master = load_master(master_path)
+    # Validate argument combinations before creating the durable issue directory.
+    # A caller error must not leave an empty directory that blocks the next
+    # legitimate run for this issue.
+    if source_pack is not None and source_root is None:
+        raise MagazineError("--source-root required with --source-pack")
     dest = Path(output_dir) / issue
     # A rerun must never replace an earlier edition or its evidence ledger.
     # Check before creating any output; require explicit manual recovery
@@ -340,8 +345,6 @@ def generate(issue: str, output_dir: Path, *, master_path: Path = DEFAULT_MASTER
         )
     dest.mkdir(parents=True, exist_ok=False)
     if source_pack is not None:
-        if source_root is None:
-            raise MagazineError("--source-root required with --source-pack")
         source = json.loads(Path(source_pack).read_text(encoding="utf-8"))
         by_page, failures = validate_evidence(source, issue, source_root, now.astimezone(IST).date())
     else:

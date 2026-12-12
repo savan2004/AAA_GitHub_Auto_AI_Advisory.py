@@ -47,6 +47,19 @@ class MagazineMonthlyTests(unittest.TestCase):
         self.assertIn("--draft", workflow)
         self.assertIn("contents: write", workflow)
         self.assertIn("GITHUB_RUN_ID", workflow)
+        self.assertIn('magazine_source_staging/$ISSUE', workflow)
+        self.assertIn('if [ -f "magazine_source_staging/$ISSUE/source_pack.json" ]; then', workflow)
+        self.assertNotIn('if [ -f "magazine_artifacts/$ISSUE/sources/source_pack.json" ]; then', workflow)
+        self.assertIn('SOURCE_ARGS=(--source-pack "magazine_source_staging/$ISSUE/source_pack.json" --source-root "magazine_source_staging/$ISSUE")', workflow)
+        self.assertIn('cp -a "magazine_source_staging/$ISSUE/."', workflow)
+        self.assertLess(
+            workflow.index("Create a 16-page UNAPPROVED monthly draft only"),
+            workflow.index("Copy source receipts into the completed issue artifact"),
+        )
+        self.assertLess(
+            workflow.index("Copy source receipts into the completed issue artifact"),
+            workflow.index("Retain PDF and per-page evidence gates as GitHub run artifact"),
+        )
         self.assertNotIn("gh release publish", workflow)
         self.assertNotIn("sendDocument", workflow)
 
@@ -157,6 +170,25 @@ class MagazineMonthlyTests(unittest.TestCase):
         self.assertTrue(pdf.is_file())
         self.assertEqual(hashlib.sha256(pdf.read_bytes()).hexdigest(), output["pdf_sha256"])
         self.assertEqual(len(list(pdf.parent.glob("page_*.json"))), 16)
+
+    def test_source_pack_without_root_does_not_leave_issue_directory(self):
+        pack = self.root / "pack.json"
+        pack.write_text(json.dumps({"issue": "2026-12", "observations": []}))
+        output_dir = self.root / "out"
+        with self.assertRaisesRegex(MagazineError, "--source-root required"):
+            generate(
+                "2026-12", output_dir, source_pack=pack,
+                now=datetime(2026, 12, 12, 3, 30, tzinfo=timezone.utc),
+            )
+        self.assertFalse((output_dir / "2026-12").exists())
+
+        # A corrected retry for the same issue must not be blocked by residue.
+        result = generate(
+            "2026-12", output_dir,
+            now=datetime(2026, 12, 12, 3, 30, tzinfo=timezone.utc),
+        )
+        self.assertEqual(result["source_consistency_rows"], 0)
+        self.assertFalse(result["publication_allowed"])
 
     def test_schedule_not_first_monday_blocks_generation(self):
         with self.assertRaises(MagazineError):
