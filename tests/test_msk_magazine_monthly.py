@@ -48,6 +48,8 @@ class MagazineMonthlyTests(unittest.TestCase):
         self.assertIn("contents: write", workflow)
         self.assertIn("GITHUB_RUN_ID", workflow)
         self.assertIn('magazine_source_staging/$ISSUE', workflow)
+        self.assertIn('if [ -f "magazine_source_staging/$ISSUE/source_pack.json" ]; then', workflow)
+        self.assertNotIn('if [ -f "magazine_artifacts/$ISSUE/sources/source_pack.json" ]; then', workflow)
         self.assertIn('SOURCE_ARGS=(--source-pack "magazine_source_staging/$ISSUE/source_pack.json" --source-root "magazine_source_staging/$ISSUE")', workflow)
         self.assertIn('cp -a "magazine_source_staging/$ISSUE/."', workflow)
         self.assertLess(
