@@ -95,7 +95,7 @@ jobs:
           ISSUE: ${{ steps.schedule.outputs.issue }}
         run: |
           SOURCE_ARGS=()
-          if [ -f "magazine_artifacts/$ISSUE/sources/source_pack.json" ]; then
+          if [ -f "magazine_source_staging/$ISSUE/source_pack.json" ]; then
             SOURCE_ARGS=(--source-pack "magazine_source_staging/$ISSUE/source_pack.json" --source-root "magazine_source_staging/$ISSUE")
           fi
           if [ "${{ github.event_name }}" = "schedule" ]; then
