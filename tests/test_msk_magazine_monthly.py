@@ -51,6 +51,7 @@ class MagazineMonthlyTests(unittest.TestCase):
         # NSE failures must not suppress the required December data-withheld draft.
         self.assertIn('if python scripts/msk_magazine_nse.py', workflow)
         self.assertIn('workflow_collection_failure.json', workflow)
+        self.assertIn('rm -f "magazine_source_staging/$ISSUE/source_pack.json"', workflow)
         self.assertIn('continuing with a data-withheld editorial draft', workflow)
         self.assertIn('if [ -f "magazine_source_staging/$ISSUE/source_pack.json" ]; then', workflow)
         self.assertNotIn('if [ -f "magazine_artifacts/$ISSUE/sources/source_pack.json" ]; then', workflow)
