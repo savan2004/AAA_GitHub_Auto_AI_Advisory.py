@@ -95,6 +95,8 @@ jobs:
             status=$?
             cat "$RUNNER_TEMP/msk-nse-collection.log"
             cp "$RUNNER_TEMP/msk-nse-collection.log" "magazine_source_staging/$ISSUE/workflow_collection.log"
+            # A failed collector may leave a partial pack; never pass it to the generator.
+            rm -f "magazine_source_staging/$ISSUE/source_pack.json"
             printf '{"status":"WITHHELD","exit_code":%s,"reason":"NSE collection failed; no source pack will be passed to the magazine generator"}\n' "$status" > "magazine_source_staging/$ISSUE/workflow_collection_failure.json"
             echo "::warning::NSE collection failed; continuing with a data-withheld editorial draft."
           fi
