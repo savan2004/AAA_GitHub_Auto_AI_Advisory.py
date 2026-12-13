@@ -48,6 +48,10 @@ class MagazineMonthlyTests(unittest.TestCase):
         self.assertIn("contents: write", workflow)
         self.assertIn("GITHUB_RUN_ID", workflow)
         self.assertIn('magazine_source_staging/$ISSUE', workflow)
+        # NSE failures must not suppress the required December data-withheld draft.
+        self.assertIn('if python scripts/msk_magazine_nse.py', workflow)
+        self.assertIn('workflow_collection_failure.json', workflow)
+        self.assertIn('continuing with a data-withheld editorial draft', workflow)
         self.assertIn('if [ -f "magazine_source_staging/$ISSUE/source_pack.json" ]; then', workflow)
         self.assertNotIn('if [ -f "magazine_artifacts/$ISSUE/sources/source_pack.json" ]; then', workflow)
         self.assertIn('SOURCE_ARGS=(--source-pack "magazine_source_staging/$ISSUE/source_pack.json" --source-root "magazine_source_staging/$ISSUE")', workflow)
