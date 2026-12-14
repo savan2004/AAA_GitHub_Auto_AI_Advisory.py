@@ -191,5 +191,28 @@ class BankFilingAccountingTests(unittest.TestCase):
         self.assertIsNone(absent.excise_cr)
 
 
+    def test_legacy_q1_duplicate_excise_components_with_blank_ytd_subtotal(self):
+        body=excise_fixture().replace(b">INR<",b">INR (in Actuals)<").replace(
+            b"<tr><td>Level of rounding used in financial results</td><td>Lakhs</td></tr>",b"")
+        body=body.replace(b"<td>01-07-2026</td><td>01-04-2026</td>",b"<td>01-04-2026</td><td></td>").replace(
+            b"<td>30-09-2026</td><td>30-09-2026</td>",b"<td>30-06-2026</td><td></td>")
+        body=body.replace(b"10,00,000.00",b"100000000000").replace(
+            b"2,26,000.00",b"22600000000").replace(b"4,64,200.00",b"22600000000").replace(
+            b"3,00,000.00",b"30000000000").replace(b"6,00,000.00",b"30000000000").replace(
+            b"5,26,000.00",b"52600000000").replace(b"10,64,200.00",b"")
+        def extract(raw):
+            return extract_quarter(DownloadedFiling(URL,raw,NOW),MEMBER,
+                expected_end=date(2026,6,30),now=NOW)
+        self.assertEqual(extract(body).excise_cr,Decimal("2260"))
+        unequal=body.replace(b"<td>22600000000</td><td>22600000000</td>",
+                             b"<td>22600000000</td><td>22610000000</td>")
+        self.assertNotEqual(unequal,body)
+        for bad in (unequal,body.replace(b"52600000000",b"52700000000"),
+                    body.replace(b"<td>30000000000</td><td>30000000000</td>",
+                                 b"<td>30000000000</td><td></td>")):
+            with self.assertRaises(EvidenceError):
+                extract(bad)
+
+
 if __name__=="__main__":
     unittest.main()

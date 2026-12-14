@@ -308,7 +308,17 @@ def extract_quarter(document, member, *, expected_end, now, scope="standalone"):
             duties=_one(rows,"Excise Duty",columns=2)
             other=_one(rows,"Other Expenses",columns=2)
             subtotal=_one(rows,"Total other expenses",columns=2)
-            for k in reconciliation_columns((duties,other,subtotal)):
+            columns=reconciliation_columns((duties,other,subtotal))
+            # Original NSE 104035 (Reliance, Jun 2025): the quarter and FY-to-date
+            # are the same period. The two components are duplicated, but the
+            # YTD dates and subtotal are absent. Accept only exact duplicates
+            # in this legacy Q1 layout; still prove the reported quarter sum.
+            if legacy_q1_without_ytd_dates and not subtotal[1].strip() and duties[1].strip() and other[1].strip():
+                if (_amount(duties[1],divisor)!=_amount(duties[0],divisor)
+                        or _amount(other[1],divisor)!=_amount(other[0],divisor)):
+                    raise EvidenceError("EXCISE_EXPENSE_RECONCILIATION")
+                columns=(0,)
+            for k in columns:
                 duty=_amount(duties[k],divisor)
                 extra=_amount(other[k],divisor)
                 reported=_amount(subtotal[k],divisor)

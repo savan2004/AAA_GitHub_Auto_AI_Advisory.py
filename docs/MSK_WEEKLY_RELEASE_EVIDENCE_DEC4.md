@@ -28,3 +28,23 @@ listing adapter retries one temporary 5xx response only. No alternate
 host/proxy bypass, no relaxation of period/identity/financial matching,
 no production approval, and no automatic activation. A successful fresh
 rehearsal must still demonstrate 20/20 latest and 160/160 quarterly matches.
+
+
+## 14 December — historical gaps (139/160)
+The fresh rehearsal matched 20/20 latest and 139/160 quarterly periods.
+Three ADANIPOWER identity gaps have a documented security transition:
+NSE/CML/70203 (15 September 2025; effective 22 September 2025), and
+the 24 September issuer filing enclosing NSDL/CDSL confirmation of
+INE814H01011 -> INE814H01029. The reviewed period list covers only
+Dec 2024, Mar 2025 and Jun 2025. The original filing still must match
+the old ISIN, date, scope and financial amounts; legacy references
+must predate the effective change. No ISIN-prefix inference.
+
+Reliance Jun 2025 original consolidated NSE iXBRL 104035
+(https://nsearchives.nseindia.com/corporate/ixbrl/INTEGRATED_FILING_INDAS_104035_18072025201722_iXBRL_WEB.html)
+has blank YTD dates/subtotal but duplicates both excise expense
+components. Permit only this exact legacy first-quarter layout with
+equal component values and a fully reconciled reported quarter
+subtotal. No tolerance change and no fabricated YTD total.
+Both repairs require live-source rehearsal; not yet certified.
+Other identity and numerical discrepancies stay withheld.

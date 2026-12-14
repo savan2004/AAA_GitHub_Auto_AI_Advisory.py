@@ -51,7 +51,9 @@ class HistoricalIdentityTests(unittest.TestCase):
     def test_legacy_requires_reviewed_transition_and_exact_observation(self):
         def discover(m,e,*,period_end):
             if m==MEMBER: raise EvidenceError("LEGACY_METADATA_IDENTITY")
-            return observed(m,period_end,"LEGACY_REFERENCES_DISCOVERED_ONLY")
+            return dict(observed(m,period_end,"LEGACY_REFERENCES_DISCOVERED_ONLY"),
+                references=[{"url":"https://nsearchives.nseindia.com/corporate/xbrl/INDAS_123_456_23012025064350.xml",
+                             "disseminated_at":"2025-01-23T18:00:00+05:30"}])
         def verify(m,e,*,period_end,discovery):
             self.assertEqual(m.isin,OLD)
             self.assertNotIn("historical_identity_transition",discovery)
@@ -124,3 +126,39 @@ class HistoricalIdentityTests(unittest.TestCase):
                 historical_legacy_verify(member,EVIDENCE,period_end=LEGACY,discovery=d,
                     verify=lambda *a,**k:dict(verify(*a,**k),issuer_profit_cr="1310.95"))
             identity.assert_not_called()
+
+
+    def test_adani_power_three_reviewed_quarters_only(self):
+        member=IndexMember("ADANIPOWER","INE814H01029")
+        for period in (date(2024,12,31),date(2025,3,31),date(2025,6,30)):
+            transition=reviewed_transition(member,period)
+            self.assertEqual(transition["historical_isin"],"INE814H01011")
+            self.assertEqual(transition["effective_date"],"2025-09-22")
+            self.assertEqual(len(transition["source_urls"]),2)
+        self.assertIsNone(reviewed_transition(member,date(2025,9,30)))
+        self.assertIsNone(reviewed_transition(IndexMember("OTHER","INE814H01029"),date(2025,6,30)))
+        def compare(m,e,*,period_end):
+            if m==member: raise EvidenceError("FILING_IDENTITY_MISMATCH")
+            self.assertEqual(m.isin,"INE814H01011")
+            return dict(observed(m,period_end),broadcast_at="2025-07-31T18:00:00+05:30")
+        record=check_history_with_transition(member,EVIDENCE,period_end=date(2025,6,30),verify=compare)
+        self.assertEqual(record["isin"],member.isin)
+        self.assertEqual(record["filing_isin"],"INE814H01011")
+        self.assertEqual(record["publication_status"],"WITHHELD")
+
+    def test_legacy_transition_rejects_late_and_ambiguous_references(self):
+        member=IndexMember("ADANIPOWER","INE814H01029")
+        ref={"url":"https://nsearchives.nseindia.com/corporate/xbrl/INDAS_123_456_23012025064350.xml",
+             "disseminated_at":"2025-01-23T18:00:00+05:30"}
+        def discover(m,e,*,period_end):
+            if m==member: raise EvidenceError("LEGACY_METADATA_IDENTITY")
+            return dict(observed(m,period_end,"LEGACY_REFERENCES_DISCOVERED_ONLY"),references=[ref])
+        d=historical_legacy_discovery(member,EVIDENCE,period_end=LEGACY,discover=discover)
+        def verify(m,e,*,period_end,discovery):
+            return observed(m,period_end)
+        self.assertEqual(historical_legacy_verify(member,EVIDENCE,period_end=LEGACY,
+            discovery=d,verify=verify)["filing_isin"],"INE814H01011")
+        for refs in ([dict(ref,disseminated_at="2025-09-22T12:00:00+05:30")],[ref,ref],[]):
+            with self.assertRaisesRegex(EvidenceError,"PUBLICATION_UNVERIFIED"):
+                historical_legacy_verify(member,EVIDENCE,period_end=LEGACY,
+                    discovery=dict(d,references=refs),verify=verify)

@@ -12,6 +12,12 @@ from msk_ai_builder_quarter_check import check_historical_quarter
 # Restrict this registry to the periods explicitly reviewed in this rehearsal.
 # Older stale metadata outside these periods remains withheld.
 _TRANSITIONS = {
+    # NSE/CML/70203 sets the ex-date; NSDL/CDSL confirmation names both ISINs.
+    ("ADANIPOWER","INE814H01029"): (
+        "INE814H01011", date(2025,9,22),
+        (date(2024,12,31),date(2025,3,31),date(2025,6,30)),
+        ("https://nsearchives.nseindia.com/content/circulars/CML70203.pdf",
+         "https://nsearchives.nseindia.com/corporate/ADANIPOWER_24092025175759_APLcreditofshares24092025.pdf")),
     ("COFORGE","INE591G01025"): (
         "INE591G01017", date(2025,6,4), (date(2024,12,31),date(2025,3,31)),
         ("https://nsearchives.nseindia.com/content/circulars/CML68318.pdf",
@@ -179,6 +185,22 @@ def check_history_with_transition(member,evidence,*,period_end,verify=check_hist
             "historical_identity_transition":transition}
 
 
+def _transition_reference_dates(discovery, transition, period_end):
+    """Legacy references must predate the reviewed security transition."""
+    try:
+        refs=discovery["references"]
+        if not isinstance(refs,list) or len(refs)!=1:
+            raise ValueError("ambiguous")
+        stamp=datetime.fromisoformat(refs[0]["disseminated_at"])
+        from msk_ai_builder_legacy_xml import check_diagnostic_url
+        check_diagnostic_url(refs[0]["url"])
+        if (stamp.utcoffset() is None
+                or not period_end <= stamp.date() < date.fromisoformat(transition["effective_date"])):
+            raise ValueError("outside transition")
+    except (KeyError,TypeError,ValueError,EvidenceError,AttributeError):
+        raise EvidenceError("HISTORICAL_TRANSITION_PUBLICATION_UNVERIFIED") from None
+
+
 def historical_legacy_discovery(member,evidence,*,period_end,discover):
     """Only recover a documented prior security, not any stale metadata."""
     try:
@@ -199,6 +221,7 @@ def historical_legacy_discovery(member,evidence,*,period_end,discover):
             old.symbol,old.isin,period_end.isoformat(),evidence.scope,
             "LEGACY_REFERENCES_DISCOVERED_ONLY","WITHHELD"):
         raise EvidenceError("HISTORICAL_TRANSITION_OBSERVATION_IDENTITY")
+    _transition_reference_dates(observed,transition,period_end)
     return {**observed,"historical_identity_transition":transition}
 
 
@@ -212,6 +235,7 @@ def historical_legacy_verify(member,evidence,*,period_end,discovery,verify):
         raise EvidenceError("HISTORICAL_TRANSITION_UNREVIEWED")
     old=IndexMember(member.symbol,transition["historical_isin"])
     raw={k:v for k,v in discovery.items() if k!="historical_identity_transition"}
+    _transition_reference_dates(raw,transition,period_end)
     obs=verify(old,evidence,period_end=period_end,discovery=raw)
     if (obs.get("symbol"),obs.get("isin"),obs.get("period"),obs.get("scope"),
         obs.get("status"),obs.get("publication_status")) != (
