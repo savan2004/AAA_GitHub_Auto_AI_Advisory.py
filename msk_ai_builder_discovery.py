@@ -82,7 +82,22 @@ def parse_listing(payload,*,symbol,period_end,scope,now):
         raise EvidenceError("FILING_METADATA_AMBIGUOUS_REVISION")
     return latest.pop()
 
-def fetch_listing(symbol,period_end,*,session=None):
+def fetch_listing(symbol,period_end,*,session=None,pause=None):
+    """Retry one temporary server failure only; never retry denied access."""
+    from time import sleep
+    pause = pause or sleep
+    retryable = {f"FILING_METADATA_{stage}HTTP_{status}"
+                 for stage in ("SESSION_", "") for status in (500, 502, 503, 504)}
+    for attempt in range(2):
+        try:
+            return _fetch_listing_once(symbol,period_end,session=session)
+        except EvidenceError as exc:
+            if attempt or str(exc) not in retryable:
+                raise
+            pause(1)
+
+
+def _fetch_listing_once(symbol,period_end,*,session=None):
     import requests
     if not isinstance(symbol,str) or not SYMBOL.fullmatch(symbol) or type(period_end) is not date:
         raise EvidenceError("FILING_METADATA_INPUT")

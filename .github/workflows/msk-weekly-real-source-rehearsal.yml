@@ -76,12 +76,14 @@ jobs:
 
           env = {"MSK_BUILDER_WEEKLY_JOB_ENABLED": "1"}
           primary_checks = []
+          primary_rejections = []
           diagnostics = {}
           staged_companies = []
           focus = {"COFORGE", "ICICIBANK", "BANKBARODA", "MCX", "RELIANCE"}
           # Persist the entire investigation after every company; never
           # overwrite 20-company data with just the later first/replay result.
           report = {"primary_checks": primary_checks,
+                    "primary_rejections": primary_rejections,
                     "focus_diagnostics": diagnostics,
                     "publication_blocked": True}
           def persist(**updates):
@@ -89,7 +91,7 @@ jobs:
               Path("weekly-rehearsal.json").write_text(
                   json.dumps(report, indent=2, sort_keys=True))
           def publish_diagnostic():
-              summary = diagnostic_summary(primary_checks, requested=20)
+              summary = diagnostic_summary(primary_checks, requested=20, rejected=primary_rejections)
               persist(source_failure_diagnostic=summary)
               Path("weekly-rehearsal-summary.md").write_text(
                   diagnostic_markdown(summary))
@@ -122,6 +124,7 @@ jobs:
               result, version = stage_week(bank, quarter_verifier=verify_candidate, **kwargs)
               print("PUBLIC_PERIOD_FAILURES", json.dumps(result.failures, sort_keys=True))
               primary_checks.extend(result.primary_checks)
+              primary_rejections.extend(result.primary_rejections)
               staged_companies.extend(result.companies)
               persist(primary_rejections=result.primary_rejections, reserves=result.reserves)
               print("PRIMARY_REJECTIONS", json.dumps(result.primary_rejections, sort_keys=True))

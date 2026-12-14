@@ -576,20 +576,26 @@ def audit_quarter_history(companies, latest_checks, *, verify=None,
 
 
 
-def diagnostic_summary(rows, *, requested=None):
+def diagnostic_summary(rows, *, requested=None, rejected=()):
     """Small actionable result for CI: exactly which issuer and contract failed."""
     checked = list(rows)
     errors = [r for r in checked if r.get("status") != APPROVED_STATUS]
-    counts = Counter(r.get("stage", "UNKNOWN_VERIFICATION") for r in errors)
+    rejected = list(rejected)
+    # Replaced candidates remain visible, but do not invalidate a complete
+    # independently matched final roster. Never report unattempted firms as failures.
+    all_errors = errors + rejected
+    counts = Counter(r.get("stage", "UNKNOWN_VERIFICATION") for r in all_errors)
     output = {"publication_status": "WITHHELD", "stage": "LATEST_QUARTER_ONLY",
-              "checked": len(checked),
+              "checked": len(checked) + len(rejected),
+              "selected_checked": len(checked),
+              "rejected_candidates": len(rejected),
               "matched": len(checked) - len(errors),
               "requested": requested if requested is not None else len(checked),
               "failure_counts_by_stage": dict(sorted(counts.items())),
               "failures": [
                   {k: r.get(k) for k in (
                       "symbol", "status", "stage", "next_action", "listing_total", "listing_rows", "issuer_source_hints", "ai_source_hints")}
-                  for r in errors
+                  for r in all_errors
               ],
               # These observations certify only a latest-quarter comparison.
               # Absence here means unverified by this rehearsal, not absent
@@ -606,7 +612,7 @@ def diagnostic_summary(rows, *, requested=None):
                        "completed-session price reconciliation",
                        "independent source review and release approval"],
                    "publication_status": "WITHHELD"}
-                  for r in checked]}
+                  for r in checked + rejected]}
     output["rehearsal_passed"] = (
         type(output["requested"]) is int and output["requested"] > 0
         and len(checked) == output["requested"] and not errors)
@@ -622,6 +628,7 @@ def diagnostic_markdown(summary):
         "",
         "**Latest-quarter numerical matches: {}/{}**".format(
             summary["matched"], summary["requested"]),
+        "Candidates checked: {} ({} rejected).".format(summary["checked"], summary.get("rejected_candidates",0)),
         "",
         "| Company | Verification stage | Failure code | Next investigation |",
         "|---|---|---|---|",

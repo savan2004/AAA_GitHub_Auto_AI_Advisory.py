@@ -224,3 +224,25 @@ class WeeklyTests(unittest.TestCase):
                 close_provider=lambda day,rows:closes,evidence_provider=lambda *a,**k:None)
         self.assertIsNone(version)
         bank.replace.assert_not_called()
+
+
+    def test_session_access_denial_stops_batch_and_preserves_previous_bank(self):
+        roster,closes=inputs()
+        bank=Mock()
+        bank.read_for_review.return_value=("old", {"companies": []})
+        for code in ("FILING_METADATA_SESSION_HTTP_403","FILING_METADATA_HTTP_429"):
+            with self.subTest(code=code):
+                def denied(member,evidence):
+                    return {"symbol":member.symbol,"status":code,"stage":"DISCOVERY",
+                            "publication_status":"WITHHELD"}
+                verifier=Mock(side_effect=denied)
+                with patch.dict("sys.modules",{"portfolio_doctor_live":SimpleNamespace(expected_doctor_session=lambda now:CLOSE)}):
+                    result,version=stage_week(bank,now=NOW,roster_provider=lambda:roster,
+                        close_provider=lambda day,rows:closes,evidence_provider=provider,
+                        quarter_verifier=verifier)
+                verifier.assert_called_once()
+                self.assertEqual(result.status,"WITHHELD_PRIMARY_COVERAGE")
+                self.assertEqual(result.primary_rejections[0]["status"],code)
+                self.assertEqual(len(result.primary_checks),0)
+                self.assertIsNone(version)
+                bank.replace.assert_not_called()

@@ -90,3 +90,42 @@ class LegacyDiscoveryTests(unittest.TestCase):
         self.assertEqual(observed["missing_isin_rows"],1)
         self.assertEqual(observed["rows"],3)
         self.assertEqual(observed["publication_status"],"WITHHELD")
+
+
+class ListingTransportRecoveryTests(unittest.TestCase):
+    def test_temporary_server_error_retries_once(self):
+        from unittest.mock import Mock, patch
+        from msk_ai_builder_discovery import fetch_listing
+        payload = {"data": [row()], "totalCount": 1}
+        pause = Mock()
+        with patch("msk_ai_builder_discovery._fetch_listing_once",
+                   side_effect=[EvidenceError("FILING_METADATA_SESSION_HTTP_503"), payload]) as get:
+            self.assertEqual(fetch_listing("NIRAJISPAT", END, pause=pause), payload)
+            self.assertEqual(get.call_count, 2)
+            self.assertEqual(get.call_args.args, ("NIRAJISPAT", END))
+        pause.assert_called_once_with(1)
+
+    def test_denials_rate_limits_and_invalid_metadata_never_retry(self):
+        from unittest.mock import Mock, patch
+        from msk_ai_builder_discovery import fetch_listing
+        for code in ("FILING_METADATA_SESSION_HTTP_403", "FILING_METADATA_HTTP_429",
+                     "FILING_METADATA_UNAVAILABLE", "FILING_METADATA_COVERAGE"):
+            with self.subTest(code=code):
+                pause = Mock()
+                with patch("msk_ai_builder_discovery._fetch_listing_once",
+                           side_effect=EvidenceError(code)) as get:
+                    with self.assertRaisesRegex(EvidenceError, code):
+                        fetch_listing("NIRAJISPAT", END, pause=pause)
+                    get.assert_called_once()
+                pause.assert_not_called()
+
+    def test_persistent_server_error_has_bounded_attempts(self):
+        from unittest.mock import Mock, patch
+        from msk_ai_builder_discovery import fetch_listing
+        pause = Mock()
+        with patch("msk_ai_builder_discovery._fetch_listing_once",
+                   side_effect=EvidenceError("FILING_METADATA_HTTP_503")) as get:
+            with self.assertRaisesRegex(EvidenceError, "FILING_METADATA_HTTP_503"):
+                fetch_listing("NIRAJISPAT", END, pause=pause)
+            self.assertEqual(get.call_count, 2)
+        pause.assert_called_once_with(1)

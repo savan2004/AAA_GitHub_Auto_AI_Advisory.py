@@ -147,9 +147,14 @@ def plan_review(roster,closes,*,previous=(),close_date,now,evidence_provider=Non
         # Keep the original 20 in priority order. Verify each once, then fill
         # only failed slots from already scored alternatives, not the entire index.
         primary_start=clock()
+        # A session-wide refusal or rate limit is not an issuer-specific
+        # rejection. Stop this refresh instead of issuing identical requests
+        # for every reserve. Do not bypass the provider's access controls.
+        provider_blocked = False
         verified=[]
         sector_counts={}
         def verify(c):
+            nonlocal provider_blocked
             try:
                 obs=quarter_verifier(c.member,c.evidence)
                 if not isinstance(obs,dict) or obs.get("symbol")!=c.member.symbol:
@@ -170,15 +175,19 @@ def plan_review(roster,closes,*,previous=(),close_date,now,evidence_provider=Non
                 obs={"symbol":c.member.symbol,"status":"PRIMARY_CHECK_UNAVAILABLE",
                      "stage":"PRIMARY_VERIFICATION","publication_status":"WITHHELD"}
             primary_rejections.append(obs)
+            status = obs.get("status", "")
+            provider_blocked = status in (
+                "FILING_METADATA_SESSION_HTTP_401", "FILING_METADATA_SESSION_HTTP_403",
+                "FILING_METADATA_SESSION_HTTP_429", "FILING_METADATA_HTTP_429")
             if c.member.symbol in incumbent_set:
                 decisions[c.member.symbol]="removed: latest quarter evidence unavailable or mismatched"
         for c in selected:
-            if clock()-primary_start>=180:
+            if provider_blocked or clock()-primary_start>=180:
                 break
             verify(c)
         reserve_attempts=0
         for c in reserves:
-            if len(verified)>=20 or reserve_attempts>=10 or clock()-primary_start>=180:
+            if provider_blocked or len(verified)>=20 or reserve_attempts>=10 or clock()-primary_start>=180:
                 break
             if sector_counts.get(c.sector,0)>=5:
                 continue

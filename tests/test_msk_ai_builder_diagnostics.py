@@ -377,3 +377,28 @@ class ResearchFailureDiagnostics(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WeeklyRejectionSummaryTests(unittest.TestCase):
+    def test_blocked_batch_reports_actual_candidate_failure(self):
+        from msk_ai_builder_diagnostics import diagnostic_summary, diagnostic_markdown
+        denied = {"symbol":"TEST","status":"FILING_METADATA_SESSION_HTTP_403",
+                  "stage":"DISCOVERY","publication_status":"WITHHELD"}
+        result = diagnostic_summary([], requested=20, rejected=[denied])
+        self.assertEqual(result["checked"],1)
+        self.assertEqual(result["matched"],0)
+        self.assertEqual(result["rejected_candidates"],1)
+        self.assertFalse(result["rehearsal_passed"])
+        self.assertIn("FILING_METADATA_SESSION_HTTP_403",diagnostic_markdown(result))
+
+    def test_replaced_candidates_do_not_invalidate_twenty_matched_companies(self):
+        from msk_ai_builder_diagnostics import diagnostic_summary
+        selected=[{"symbol":f"TEST{i}","status":"LATEST_QUARTER_MATCHED_ONLY"}
+                  for i in range(20)]
+        rejected=[{"symbol":"OTHER","status":"FILING_METADATA_COVERAGE","stage":"DISCOVERY"}]
+        result=diagnostic_summary(selected,requested=20,rejected=rejected)
+        self.assertEqual(result["checked"],21)
+        self.assertEqual(result["matched"],20)
+        self.assertEqual(result["rejected_candidates"],1)
+        self.assertTrue(result["rehearsal_passed"])
+        self.assertEqual(len(result["release_coverage"]),21)
