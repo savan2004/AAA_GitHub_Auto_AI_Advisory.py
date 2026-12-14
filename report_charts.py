@@ -70,7 +70,8 @@ def _level_labels(levels, atr, min_gap_frac=0.6):
 
 
 # ══════════════════════════════════════════════════════════════════════════
-def chart_technical(df: pd.DataFrame, sym: str, t: dict, bars: int = 150, unit: str = "₹") -> Optional[str]:
+def chart_technical(df: pd.DataFrame, sym: str, t: dict, bars: int = 150, unit: str = "₹",
+                    *, include_volume=True) -> Optional[str]:
     """unit="₹" for stocks, "" for index levels (points)."""
     try:
         d = df.iloc[-bars:].copy()
@@ -123,7 +124,7 @@ def chart_technical(df: pd.DataFrame, sym: str, t: dict, bars: int = 150, unit: 
         ax.set_title(f"{sym} — Daily price, moving averages & key levels", loc="left")
         plt.setp(ax.get_xticklabels(), visible=False)
 
-        if float(d["Volume"].sum()) > 0:
+        if include_volume and float(d["Volume"].sum()) > 0:
             axv.bar(x, d["Volume"] / 1e5, color=col, width=0.62, alpha=0.75)
             axv.plot(x, (df["Volume"].rolling(20).mean().iloc[-bars:] / 1e5).values, color=NAVY, lw=0.9)
             axv.set_ylabel("Vol (L)", fontsize=7)

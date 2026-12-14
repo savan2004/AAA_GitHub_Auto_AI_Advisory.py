@@ -53,12 +53,20 @@ def _report_records(holdings):
                         raise PdfRejected()
                     if field == "rsi14" and not 0 <= value <= 100:
                         raise PdfRejected()
-            # Recompute displayed monetary values rather than rounding a binary
-            # intermediate product or trusting a caller-supplied P/L.
+            # Report accounting convention: round each position's invested
+            # and current amounts to INR paise (half up), then subtract.
+            # Aggregate those same amounts for weights, sectors and model cash.
+            # This avoids a one-paisa discrepancy between displayed amounts
+            # and separately rounded profit for fractional-share inputs.
+            paisa = Decimal("0.01")
+            invested = (qty * buy).quantize(paisa, rounding=ROUND_HALF_UP)
+            value = (qty * close).quantize(paisa, rounding=ROUND_HALF_UP)
+            if invested <= 0 or value <= 0:
+                raise PdfRejected()
+            pnl = value - invested
             row.update(qty=qty, buy=buy, close=close,
-                       invested=qty * buy, value=qty * close,
-                       pnl=qty * (close - buy),
-                       pnl_pct=Decimal(100) * (close / buy - 1))
+                       invested=invested, value=value, pnl=pnl,
+                       pnl_pct=Decimal(100) * pnl / invested)
             rows.append(row)
         if len(dates) != 1:
             raise PdfRejected()

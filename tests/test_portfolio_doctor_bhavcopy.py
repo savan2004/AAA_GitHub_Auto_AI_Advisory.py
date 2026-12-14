@@ -144,6 +144,47 @@ class BhavcopySafeguards(unittest.TestCase):
             TUESDAY, ["SAMPLEA"], get=unavailable), {})
         self.assertEqual(len(calls), 3)
 
+    def test_intelligent_transport_recovery_only_exact_official_zip(self):
+        from urllib.error import HTTPError
+        def archive(day=TUESDAY, volume="10000"):
+            stream = io.StringIO()
+            writer = csv.writer(stream)
+            writer.writerow(["TckrSymb","SctySrs","TradDt","OpnPric","HghPric",
+                             "LwPric","ClsPric","PrvsClsgPric","TtlTradgVol"])
+            writer.writerow(["SAMPLEA","EQ",day.isoformat(),"102","104","101","103","100",volume])
+            for i in range(1500):
+                writer.writerow([f"DUMMY{i:05d}","EQ",day.isoformat(),"101","103","99","100","100","5000"])
+            result=io.BytesIO()
+            with zipfile.ZipFile(result,"w",zipfile.ZIP_DEFLATED) as z:
+                z.writestr("official.csv",stream.getvalue())
+            return result.getvalue()
+        class Response(io.BytesIO):
+            status=200
+            def __init__(self, payload, url):
+                super().__init__(payload)
+                self.url=url
+            def geturl(self): return self.url
+        for payload,expected in ((archive(),{"SAMPLEA":records(TUESDAY)}),
+                                 (archive(MONDAY),{}),(archive(volume="10000.5"),{}),
+                                 (b"invalid archive",{})):
+            calls=[]
+            def opener(req,timeout):
+                url=req.full_url
+                calls.append(url)
+                self.assertLessEqual(timeout,6)
+                self.assertTrue(url.endswith("20261117_F_0000.csv.zip"))
+                if len(calls)==1:
+                    raise HTTPError(url,403,"blocked",None,None)
+                return Response(payload,url)
+            self.assertEqual(nse.recover_official_archive_transport(TUESDAY,["SAMPLEA"],opener=opener),expected)
+            self.assertEqual(len(calls),2)
+        calls=[]
+        def redirected(req,timeout):
+            calls.append(req.full_url)
+            return Response(archive(),"https://example.org/other.zip")
+        self.assertEqual(nse.recover_official_archive_transport(TUESDAY,["SAMPLEA"],opener=redirected),{})
+        self.assertEqual(len(calls),3)
+
     def test_file_not_published_or_equity_absent_does_not_invent(self):
         none = nse.fetch_nse_bhavcopy_rows(
             TUESDAY, ["SAMPLEA"], get=lambda *_a, **_kw:

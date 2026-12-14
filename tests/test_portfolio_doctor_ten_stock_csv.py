@@ -68,6 +68,118 @@ def handler(name, environment):
 
 
 class TenStocksAcceptance(unittest.TestCase):
+    def test_allocation_appendix_is_bound_to_holdings_and_profile(self):
+        import portfolio_doctor_live as doctor
+        symbols = [f"SAMPLE{i:02}" for i in range(10)]
+        frames = {s: candles(i) for i, s in enumerate(symbols)}
+        rows = [stock_record(s, frames[s]) for s in symbols]
+        rows[-1]["exchange"] = "BSE"
+        rows[-1]["qty"] = 0.125
+        peers = dict(roster_verified=True, roster_observed="2026-11-23",
+                     roster_url="official roster fixture", doctor_preferences=("medium", 36),
+                     held_industries={s: "Capital Goods" for s in symbols[:-1]})
+        report = build_pdf_bytes(rows, peers=peers,
+                                 companies=prepare_company_pages(rows, frames, now=NOW),
+                                 risk=calculate_historical_risk(rows, frames, now=NOW))
+        pages = texts(report)
+        self.assertEqual(len(pages), 17)
+        self.assertIn("Industrials | current", pages[-1])
+        self.assertIn("Unknown / unclassified | current", pages[-1])
+        from portfolio_doctor_report import _report_records
+        from decimal import Decimal
+        normalized = _report_records(rows)
+        current_total = sum((r["value"] for r in normalized), Decimal(0))
+        self.assertIn(f"Current total: Rs {current_total:,.2f} (100.00%).", pages[-1])
+        self.assertIn(f"(Rs {normalized[-1]['value']:,.2f})", pages[-1])
+        self.assertIn("Unavailable: no approved research", pages[-1])
+        self.assertNotIn("ILLUSTRATIVE REBALANCING", "".join(pages))
+        self.assertIn("BSE:SAMPLE09 | Qty 0.125 | Average purchase", pages[2])
+        data = ("\n".join([s+",1,95" for s in symbols[:-1]]+["BSE:"+symbols[-1]+",0.125,95"])).encode()
+        child = SimpleNamespace(returncode=0, stdout=report, stderr=b"")
+        with patch.object(doctor.subprocess, "run", return_value=child):
+            self.assertEqual(doctor.run_isolated_memory("p.csv", data, preferences=("medium",36)), report)
+            for payload, profile in ((data, ("low",6)), (data.replace(b",1,", b",2,"), ("medium",36))):
+                with self.assertRaises(doctor.PortfolioDoctorError):
+                    doctor.run_isolated_memory("p.csv", payload, preferences=profile)
+
+    def test_small_standard_report_rejects_wrong_holding_identity(self):
+        import portfolio_doctor_live as doctor
+        row = stock_record("SAMPLE01", candles(0))
+        report = build_pdf_bytes([row])
+        child = SimpleNamespace(returncode=0, stdout=report, stderr=b"")
+        with patch.object(doctor.subprocess, "run", return_value=child):
+            self.assertEqual(doctor.run_isolated_memory("p.csv", b"SAMPLE01,1,95"), report)
+            for payload in (b"AMPLE01,1,95", b"SAMPLE01,2,95", b"BSE:SAMPLE01,1,95"):
+                with self.assertRaises(doctor.PortfolioDoctorError):
+                    doctor.run_isolated_memory("p.csv", payload)
+
+    def test_fractional_share_paisa_totals_reconcile(self):
+        from decimal import Decimal as D
+        from portfolio_doctor_report import _report_records
+        symbols = [f"SAMPLE{i:02}" for i in range(10)]
+        rows = [stock_record(s, candles(i)) for i, s in enumerate(symbols)]
+        rows[-1].update(exchange="BSE", qty=0.125)
+        normalized = _report_records(rows)
+        self.assertEqual(normalized[-1]["invested"], D("11.88"))
+        self.assertEqual(normalized[-1]["value"], D("41.86"))
+        self.assertEqual(normalized[-1]["pnl"], D("29.98"))
+        invested = sum(r["invested"] for r in normalized)
+        value = sum(r["value"] for r in normalized)
+        profit = sum(r["pnl"] for r in normalized)
+        self.assertEqual((invested, value, profit),
+                         (D("866.88"), D("1975.96"), D("1109.08")))
+        self.assertEqual(value - invested, profit)
+        for row in normalized:
+            self.assertEqual(row["value"] - row["invested"], row["pnl"])
+        page_text = texts(build_pdf_bytes(rows))
+        self.assertIn("You invested Rs 866.88", page_text[0])
+        self.assertIn("Value at last close Rs 1,975.96", page_text[0])
+        self.assertIn("Change in value Rs +1,109.08", page_text[0])
+        self.assertIn("Gain/loss Rs +29.98", page_text[2])
+        from portfolio_doctor_report import PdfRejected
+        with self.assertRaises(PdfRejected):
+            _report_records([dict(rows[0], qty=0.000001)])
+
+    def test_model_arithmetic_includes_paise_and_keeps_exchanges_distinct(self):
+        from datetime import date
+        from decimal import Decimal as D
+        from portfolio_doctor_allocation import allocation_review
+        from portfolio_doctor_report import _report_records
+        from msk_ai_builder_allocation import ApprovedCandidate, allocate_portfolio
+        rec = stock_record("SAMPLE01", candles(0))
+        rec.update(exchange="BSE", qty=1000, close=100.25)
+        other = stock_record("SAMPLE02", candles(1))
+        other.update(qty=1, close=50.47)
+        rows = _report_records([rec, other])
+        session = date.fromisoformat(ASOF)
+        def offline_approved(profile, raw, *, latest_session):
+            candidate = ApprovedCandidate("SAMPLE01", "IN0000000001", "Capital Goods",
+                                          latest_session, D("100"), D("85"))
+            return allocate_portfolio(profile, [candidate], expected_session=session), {}
+        with patch("msk_ai_builder_automatic.automatic_enabled", return_value=True), \
+             patch("portfolio_doctor_live.expected_doctor_session", return_value=session), \
+             patch("msk_ai_builder_automatic.approved_plan", side_effect=offline_approved):
+            review = allocation_review(rows, {}, ("medium", 36))
+            model_pdf = build_pdf_bytes([rec, other], peers={"doctor_preferences": ("medium", 36)})
+        model_pages = texts(model_pdf)
+        self.assertIn("Modeled cash", model_pages[-2])
+        self.assertIn("Current total: Rs 100,300.47 (100.00%).", model_pages[-2])
+        self.assertIn("proposed", model_pages[-2])
+        self.assertIn("(Rs 15,000.00)", model_pages[-2])
+        self.assertIn("ILLUSTRATIVE REBALANCING", model_pages[-1])
+        self.assertIn("NSE:SAMPLE01", model_pages[-1])
+        self.assertIn("BSE:SAMPLE01", model_pages[-1])
+        import portfolio_doctor_live as doctor
+        child = SimpleNamespace(returncode=0, stdout=model_pdf, stderr=b"")
+        with patch.object(doctor.subprocess, "run", return_value=child):
+            self.assertEqual(doctor.run_isolated_memory("test.csv", b"BSE:SAMPLE01,1000,95\nSAMPLE02,1,95",
+                             preferences=("medium", 36)), model_pdf)
+        self.assertIn(("BSE","SAMPLE01"), review["stocks"])
+        self.assertIn(("NSE","SAMPLE01"), review["proposed"])
+        self.assertEqual(review["total"], D("100300.47"))
+        self.assertEqual(sum(review["targets"].values())+review["cash"], review["total"])
+        self.assertEqual(review["cash"] % 1, D(".47"))
+
     def test_blank_csv_editable_template_and_ten_positions(self):
         self.assertEqual(MAX_STOCKS, 10)
         template = blank_doctor_csv_template()
@@ -125,24 +237,33 @@ class TenStocksAcceptance(unittest.TestCase):
             with self.assertRaises(doctor.PortfolioDoctorError) as exc:
                 doctor.run_isolated_memory("holdings.csv", wrong)
             self.assertEqual(exc.exception.code, "PDF_FAILED")
+            # Reject a substring alias, changed shares and changed exchange
+            # even when the child returns a structurally valid PDF.
+            for mismatch in (payload.replace(b"SAMPLE09", b"AMPLE09"),
+                             payload.replace(b"SAMPLE09,1,", b"SAMPLE09,2,"),
+                             payload.replace(b"SAMPLE09", b"BSE:SAMPLE09")):
+                with self.assertRaises(doctor.PortfolioDoctorError) as exc:
+                    doctor.run_isolated_memory("holdings.csv", mismatch)
+                self.assertEqual(exc.exception.code, "PDF_FAILED")
             five = b"\n".join(payload.splitlines()[:6])
             with self.assertRaises(doctor.PortfolioDoctorError) as exc:
                 doctor.run_isolated_memory("holdings.csv", five)
             self.assertEqual(exc.exception.code, "PDF_FAILED")
         self.assertEqual(len(pages), 16)
+        self.assertIn("Page 16 of 16", pages[-1])
         self.assertIn("YOUR MONEY AT A GLANCE", pages[0])
         self.assertIn("WHAT NEEDS YOUR ATTENTION", pages[0])
         self.assertIn("CURRENT HOLDING ALLOCATION", pages[0])
-        self.assertIn("Page 16 of 16", pages[-1])
+        self.assertIn("Your stocks, one by one", pages[1])
+        self.assertIn("EMA20 Rs", pages[1])
+        self.assertIn("RSI (momentum)", pages[1])
         self.assertIn("02 / YOUR STOCKS, ONE BY ONE", pages[1])
         self.assertIn("03 / YOUR STOCKS, ONE BY ONE", pages[2])
         self.assertIn("04 / NIFTY 500 INDUSTRY-PEER WATCHLIST", pages[3])
         self.assertIn("05 / RISK, SOURCES AND LIMITS", pages[4])
         self.assertIn("06 / HISTORICAL RISK", pages[5])
         for i, sym in enumerate(names):
-            card_page = pages[1 if i < 5 else 2]
-            self.assertIn(sym, card_page)
-            self.assertIn("Shares 1 | Average purchase Rs 95.00", card_page)
+            self.assertIn(sym + " | Qty", pages[1 if i < 5 else 2])
             self.assertIn("COMPANY RESEARCH: " + sym, pages[6 + i])
         self.assertNotIn("CONTINUED", "\n".join(pages[3:]))
         self.assertIn("Not SEBI-registered investment advice", pages[4])

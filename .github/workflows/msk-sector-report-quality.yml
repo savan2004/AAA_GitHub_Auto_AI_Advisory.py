@@ -4,6 +4,10 @@ on:
     branches: [main]
     paths:
       - 'sector_report.py'
+      - 'sector_report_evidence.py'
+      - 'research_engine.py'
+      - 'report_charts.py'
+      - 'tests/test_sector_report_evidence.py'
       - 'report_generator.py'
       - 'tests/test_sector_report_quality.py'
       - 'tests/test_sector_report_pdf_smoke.py'
@@ -22,16 +26,41 @@ jobs:
   sector-report:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      MSK_RESEARCH_ONLY: '1'
+      MPLBACKEND: Agg
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
       - name: Install computation-only test dependencies
-        run: pip install 'numpy>=1.26,<3' 'pandas>=2.1,<3' 'reportlab>=4,<5' 'pypdf>=5,<8' 'psycopg[binary]>=3.2,<3.4'
+        run: pip install requests 'numpy>=1.26,<3' 'pandas>=2.1,<3' 'reportlab>=4,<5' 'pypdf>=5,<8' 'psycopg[binary]>=3.2,<3.4' matplotlib==3.9.0
       - name: Compile report source and tests
         run: python -m py_compile sector_report.py report_generator.py tests/test_sector_report_quality.py tests/test_sector_report_pdf_smoke.py
       - name: Verify sector report date, leadership, levels and tables
         run: python -m unittest discover -s tests -p 'test_sector_report_quality.py' -v
       - name: Render and parse actual Sector PDF cover and movers
         run: python -m unittest discover -s tests -p 'test_sector_report_pdf_smoke.py' -v
+      - name: Verify exact-session index and equity evidence gates
+        run: python -m unittest discover -s tests -p 'test_sector_report_evidence.py' -v
+  official-session-acceptance:
+    if: github.event_name == 'pull_request' && github.head_ref == 'fix/msk-sector-report-final-acceptance'
+    needs: sector-report
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      MSK_RESEARCH_ONLY: '1'
+      TZ: Asia/Kolkata
+      MPLBACKEND: Agg
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - name: Verify real completed-session coverage, calculations and render read-only
+        run: python -m scripts.sector_report_release_acceptance
