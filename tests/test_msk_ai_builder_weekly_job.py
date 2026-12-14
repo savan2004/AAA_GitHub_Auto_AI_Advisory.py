@@ -46,11 +46,42 @@ class WeeklyJobTests(unittest.TestCase):
         bank=Mock()
         result=SimpleNamespace(status="INTERNAL_SECONDARY_STAGING",attempted=(),
             companies=(),failures={},primary_checks=(),primary_rejections=(),reserves=())
-        with patch("msk_ai_builder_weekly_job.stage_week",return_value=(result,"new")) as stage:
-            run_weekly_job(environ={"MSK_BUILDER_WEEKLY_JOB_ENABLED":"1"},
+        with patch("msk_ai_builder_weekly_job.stage_week",return_value=(result,"new")) as stage, \
+             patch("msk_ai_builder_weekly_job._audit_staged_history",return_value={"status":"INCOMPLETE"}) as audit:
+            summary=run_weekly_job(environ={"MSK_BUILDER_WEEKLY_JOB_ENABLED":"1"},
                            bank_factory=Mock(return_value=bank))
+        audit.assert_called_once()
+        self.assertEqual(audit.call_args.args,(bank,result,"new"))
+        self.assertEqual(summary["historical_audit"]["status"],"INCOMPLETE")
         self.assertTrue(stage.call_args.kwargs["once_per_week"])
         self.assertTrue(callable(stage.call_args.kwargs["quarter_verifier"]))
+
+    def test_history_audit_uses_reviewed_adapters_and_persists_partial_report(self):
+        from msk_ai_builder_weekly_job import _audit_staged_history
+        bank=Mock()
+        bank.save_recovery_memory.return_value="digest"
+        result=SimpleNamespace(companies=("company",),primary_checks=("latest",))
+        report={"matched":7,"requested":8,"publication_status":"WITHHELD",
+                "source_stop_reason":None}
+        with patch("msk_ai_builder_diagnostics.audit_quarter_history",return_value=report) as audit:
+            summary=_audit_staged_history(bank,result,"version",budget=120)
+        self.assertEqual(audit.call_args.args,(result.companies,result.primary_checks))
+        self.assertEqual(audit.call_args.kwargs["deadline_seconds"],120)
+        self.assertEqual(audit.call_args.kwargs["environ"],{})
+        bank.save_recovery_memory.assert_called_once_with("version",report)
+        self.assertEqual(summary["status"],"INCOMPLETE")
+        self.assertEqual(summary["publication_status"],"WITHHELD")
+
+    def test_history_storage_failure_is_visible_not_success(self):
+        bank=Mock()
+        result=SimpleNamespace(status="INTERNAL_SECONDARY_STAGING",attempted=(),
+            companies=(),failures={},primary_checks=(),primary_rejections=(),reserves=())
+        with patch("msk_ai_builder_weekly_job.stage_week",return_value=(result,"new")), \
+             patch("msk_ai_builder_weekly_job._audit_staged_history",side_effect=RuntimeError("private")):
+            summary=run_weekly_job(environ={"MSK_BUILDER_WEEKLY_JOB_ENABLED":"1"},
+                bank_factory=Mock(return_value=bank))
+        self.assertEqual(summary["historical_audit"]["status"],"AUDIT_OR_STORAGE_FAILED")
+        self.assertEqual(summary["publication_status"],"WITHHELD")
 
     def test_same_session_week_skips_before_provider_calls(self):
         bank, roster, closes = Mock(), Mock(), Mock()

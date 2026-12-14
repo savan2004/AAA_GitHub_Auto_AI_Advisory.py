@@ -108,10 +108,12 @@ class ResearchFailureDiagnostics(unittest.TestCase):
         company=SimpleNamespace(member=MEMBER,evidence=snap)
         call=Mock(side_effect=EvidenceError("FILING_METADATA_HTTP_503"))
         report=audit_quarter_history([company],[latest],verify=call,clock=lambda:0,retry_limit=2)
-        self.assertEqual(call.call_count,9)
+        self.assertEqual(call.call_count,3)
         self.assertEqual(report["matched"],1)
+        self.assertEqual(report["attempted"],4)
+        self.assertEqual(report["source_stop_reason"],"CONSECUTIVE_SOURCE_FAILURES")
         self.assertEqual(report["recovery_queue"]["pending_count"],7)
-        self.assertEqual(sum(q["retry_attempted"] for q in report["recovery_queue"]["items"]),2)
+        self.assertEqual(sum(q["retry_attempted"] for q in report["recovery_queue"]["items"]),0)
         self.assertEqual(history_recovery_route("LEGACY_METADATA_IDENTITY"),"SECURITY_IDENTITY_REVIEW")
         self.assertEqual(history_recovery_route("FILING_METADATA_HTTP_429"),"SOURCE_ACCESS_REVIEW")
         self.assertEqual(history_recovery_route("FILING_PERIOD_UNSUPPORTED"),"REPORTING_PERIOD_SCOPE_REVIEW")
@@ -119,6 +121,23 @@ class ResearchFailureDiagnostics(unittest.TestCase):
         with self.assertRaises(EvidenceError):
             audit_quarter_history([company],[latest],verify=call,retry_limit=11)
 
+
+    def test_history_access_denial_immediately_stops_and_preserves_latest(self):
+        from types import SimpleNamespace
+        from msk_ai_builder_diagnostics import audit_quarter_history
+        snap,listing,download=self.inputs()
+        latest=diagnose_quarter(MEMBER,snap,listing=listing,download=download,clock=lambda:NOW)
+        company=SimpleNamespace(member=MEMBER,evidence=snap)
+        for code in ("FILING_METADATA_HTTP_403","FILING_METADATA_SESSION_HTTP_429"):
+            verify=Mock(side_effect=EvidenceError(code))
+            checkpoint=Mock()
+            report=audit_quarter_history([company],[latest],verify=verify,clock=lambda:0,
+                checkpoint=checkpoint)
+            verify.assert_called_once()
+            self.assertEqual(report["source_stop_reason"],code)
+            self.assertEqual((report["matched"],report["attempted"]),(1,2))
+            self.assertEqual(report["publication_status"],"WITHHELD")
+            self.assertEqual(checkpoint.call_args.args[0]["source_stop_reason"],code)
 
     def test_history_source_discovery_is_bounded_and_never_promotes_leads(self):
         from types import SimpleNamespace

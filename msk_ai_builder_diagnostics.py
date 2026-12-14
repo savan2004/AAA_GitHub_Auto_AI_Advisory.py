@@ -462,6 +462,8 @@ def audit_quarter_history(companies, latest_checks, *, verify=None,
     if len(latest)!=len(latest_checks) or set(latest)!={c.member.symbol for c in companies}:
         raise EvidenceError("HISTORY_AUDIT_LATEST_COVERAGE")
     rows={}
+    outage_streak=0
+    stop_reason=None
     def matched(obs,c,period,status):
         return (isinstance(obs,dict) and obs.get("status")==status
                 and obs.get("symbol")==c.member.symbol and obs.get("isin")==c.member.isin
@@ -491,6 +493,7 @@ def audit_quarter_history(companies, latest_checks, *, verify=None,
                     "LATEST_QUARTER_MATCHED_ONLY","HISTORICAL_QUARTER_MATCHED_ONLY")
                     for p in r["periods"].values()) for r in result),
                 "companies":result,"publication_status":"WITHHELD",
+                "source_stop_reason":stop_reason,
                 "recovery_queue":build_historical_recovery_queue(result),
                 "remaining_release_gates":["five annual primary periods","valuation and risk",
                     "corporate actions","completed-session price reconciliation","independent review and release approval"]}
@@ -528,15 +531,35 @@ def audit_quarter_history(companies, latest_checks, *, verify=None,
         except Exception:
             obs={"status":"HISTORICAL_PROVIDER_UNAVAILABLE","publication_status":"WITHHELD"}
         return obs
+    def source_blocked(obs):
+        # Treat repeated exchange transport failures as an infrastructure incident,
+        # not as individual issuer failures. Never retry an explicit denial.
+        nonlocal outage_streak, stop_reason
+        reason=_history_reason(obs)
+        if re.fullmatch(r"(?:FILING_METADATA_(?:SESSION_)?HTTP_|LEGACY_METADATA_(?:SESSION_)?HTTP_|FILING_HTTP_)(?:401|403|429)",reason):
+            stop_reason=reason
+            return True
+        transport=(reason in _TRANSIENT_RECOVERY or reason in (
+            "FILING_METADATA_TLS_ERROR","FILING_METADATA_INVALID_JSON")
+            or re.fullmatch(r"(?:FILING_METADATA_(?:SESSION_)?HTTP_|LEGACY_METADATA_(?:SESSION_)?HTTP_|FILING_HTTP_)(?:500|502|503|504)",reason))
+        outage_streak=outage_streak+1 if transport else 0
+        if outage_streak>=3:
+            stop_reason="CONSECUTIVE_SOURCE_FAILURES"
+            return True
+        return False
     # Round robin by period avoids spending the whole budget on one issuer.
     for offset in range(2,9):
         for c in companies:
             if clock()-started>=deadline_seconds:
                 return snapshot()
             period=c.evidence.quarterly[-offset].end
-            rows[c.member.symbol]["periods"][period.isoformat()]=observe(c,period)
+            obs=observe(c,period)
+            rows[c.member.symbol]["periods"][period.isoformat()]=obs
+            blocked=source_blocked(obs)
             if checkpoint:
                 checkpoint(snapshot())
+            if blocked:
+                return snapshot()
     # A single bounded second pass, only for transient source failures.
     # No automatic alias, numerical override, rate-limit bypass or paid provider.
     # Verified work is never fetched again; unresolved errors remain in the queue.
@@ -552,8 +575,11 @@ def audit_quarter_history(companies, latest_checks, *, verify=None,
         trace={"prior_reason":item["reason_code"],"prior_observation":old,"attempts":1,
                "result":"MATCHED" if recovered.get("status") in _HISTORY_MATCHES else _history_reason(recovered)}
         rows[c.member.symbol]["periods"][item["period"]]={**recovered,"recovery_retry":trace}
+        blocked=source_blocked(recovered)
         if checkpoint:
             checkpoint(snapshot())
+        if blocked:
+            return snapshot()
     # Discover leads only for unresolved records, after safe retry. No
     # numerical or identity promotion, and no repeated requests in this pass.
     for item in [q for q in build_historical_recovery_queue(list(rows.values()))["items"]
