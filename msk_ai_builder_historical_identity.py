@@ -51,6 +51,18 @@ _STALE_METADATA = {
         "issuer_profit_cr":"1311.60",
         "identity_archive_date":"2024-12-31",
     },
+    # NSE integrated filing dated 5 February 2025, page 12, signed
+    # consolidated quarter: sales 17550 + other operating revenue 190,
+    # total period profit 1047 crore. Require original XML and dated EQ
+    # archive proof of the correct security; do not accept the PDF alone.
+    ("TITAN","INE280A01028",date(2024,12,31),"consolidated"): {
+        "metadata_isin":"INE280A01010",
+        "filing_dates":("2025-02-04","2025-02-05"),
+        "signed_statement_url":"https://nsearchives.nseindia.com/corporate/TITAN_05022025130136_IntegratedFinancial.pdf",
+        "issuer_revenue_cr":"17740",
+        "issuer_profit_cr":"1047",
+        "identity_archive_date":"2024-12-31",
+    },
     ("DIXON","INE935N01020",date(2024,12,31),"consolidated"): {
         "metadata_isin":"INE935N01012",
         "filing_dates":("2025-01-20","2025-01-21"),

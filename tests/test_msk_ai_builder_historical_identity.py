@@ -162,3 +162,38 @@ class HistoricalIdentityTests(unittest.TestCase):
             with self.assertRaisesRegex(EvidenceError,"PUBLICATION_UNVERIFIED"):
                 historical_legacy_verify(member,EVIDENCE,period_end=LEGACY,
                     discovery=dict(d,references=refs),verify=verify)
+
+    def test_titan_stale_metadata_requires_signed_values_and_archive(self):
+        from msk_ai_builder_historical_identity import reviewed_stale_metadata
+        member=IndexMember("TITAN","INE280A01028")
+        old="INE280A01010"
+        url="https://nsearchives.nseindia.com/corporate/xbrl/INDAS_123_456_05022025121212.xml"
+        ref={"url":url,"disseminated_at":"2025-02-05T12:12:12+05:30"}
+        def discover(m,e,*,period_end):
+            if m==member: raise EvidenceError("LEGACY_METADATA_IDENTITY")
+            self.assertEqual(m.isin,old)
+            return dict(observed(m,period_end,"LEGACY_REFERENCES_DISCOVERED_ONLY"),references=[ref])
+        def verify(m,e,*,period_end,discovery):
+            self.assertEqual(m.isin,old)
+            return dict(observed(m,period_end),filing_url=url,
+                        issuer_revenue_cr="17740",issuer_profit_cr="1047")
+        d=historical_legacy_discovery(member,EVIDENCE,period_end=LEGACY,discover=discover)
+        self.assertIsNone(reviewed_transition(member,LEGACY))
+        self.assertIsNone(reviewed_stale_metadata(member,PERIOD,"consolidated"))
+        self.assertIsNone(reviewed_stale_metadata(member,LEGACY,"standalone"))
+        target="msk_ai_builder_historical_identity._historical_archive_identity"
+        with patch(target,side_effect=EvidenceError("STALE_METADATA_HISTORICAL_IDENTITY_UNVERIFIED")):
+            with self.assertRaisesRegex(EvidenceError,"HISTORICAL_IDENTITY_UNVERIFIED"):
+                historical_legacy_verify(member,EVIDENCE,period_end=LEGACY,discovery=d,verify=verify)
+        receipt={"session":str(LEGACY),"isin":member.isin,"sha256":"a"*64}
+        with patch(target,return_value=receipt) as identity:
+            result=historical_legacy_verify(member,EVIDENCE,period_end=LEGACY,discovery=d,verify=verify)
+            identity.assert_called_once_with(member,LEGACY)
+            self.assertEqual(result["historical_archive_identity"],receipt)
+            self.assertEqual(result["filing_isin"],old)
+            self.assertEqual(result["publication_status"],"WITHHELD")
+        with patch(target) as identity:
+            with self.assertRaisesRegex(EvidenceError,"SIGNED_STATEMENT_MISMATCH"):
+                historical_legacy_verify(member,EVIDENCE,period_end=LEGACY,discovery=d,
+                    verify=lambda *a,**k:dict(verify(*a,**k),issuer_revenue_cr="17868"))
+            identity.assert_not_called()
