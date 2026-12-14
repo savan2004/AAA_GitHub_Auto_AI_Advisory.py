@@ -756,6 +756,7 @@ def format_buzz(result: dict, top_n: int = 10, watch_n: int = 5) -> List[str]:
         f"Scanned: {coverage_text}",
         f"📊 {len(confirmed)} confirmed breakouts · {extended_count} extended excluded",
     ]
+    nearby = []
     if status != "FRESH":
         lines.append("⛔ No trade-ready calls on stale data.")
     elif not chosen:
@@ -768,9 +769,9 @@ def format_buzz(result: dict, top_n: int = 10, watch_n: int = 5) -> List[str]:
                     f"<b>{i}. {_e(row['sym'])}</b> | EOD ₹{float(row['ltp']):,.2f} | Score {float(row['score']):.0f}/100",
                     f"Resistance ₹{float(row['level']):,.2f} | {row['observation_distance']:.2f}% below",
                 ])
-            lines.append("WAIT: price breakout, volume and risk/target structure are not confirmed. No entry, stop or targets issued.")
+            lines.append("WAIT: breakout, volume and risk not confirmed. No entry, SL or targets.")
         else:
-            lines.append("No verified near-breakout observations meet the watchlist rules.")
+            lines.append("No qualifying watchlist stocks.")
     if chosen:
         lines.append(f"✅ <b>CONDITIONAL LONG SETUPS ({len(chosen)})</b>")
     for i, row in enumerate(chosen, 1):
@@ -785,11 +786,10 @@ def format_buzz(result: dict, top_n: int = 10, watch_n: int = 5) -> List[str]:
             f"T1 ₹{t1:,.2f}{t2}",
             f"R:R 1:{rr:.1f} | Risk {risk:.1f}% | Vol {float(row['vol_ratio']):.1f}×",
         ])
-    lines.extend([
-        "",
-        "EOD setups only. Before entry, verify the live quote and breakout, "
-        "and recalculate risk/reward. Skip if price is below trigger, gaps away, "
-        "or no longer meets the 1:1.5 minimum. No live execution confirmation.",
-        "Score is heuristic, not a win probability. Educational only; no guaranteed returns.",
-    ])
+    lines.append("")
+    if chosen:
+        lines.append("EOD only. Verify live breakout and R:R ≥ 1:1.5; skip gaps or price below trigger. No live execution confirmation.")
+    if chosen or (status == "FRESH" and nearby):
+        lines.append("Score is not a win probability.")
+    lines.append("Educational only; no guaranteed returns.")
     return ["\n".join(lines)]
