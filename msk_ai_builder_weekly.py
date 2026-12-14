@@ -151,10 +151,16 @@ def plan_review(roster,closes,*,previous=(),close_date,now,evidence_provider=Non
         # rejection. Stop this refresh instead of issuing identical requests
         # for every reserve. Do not bypass the provider's access controls.
         provider_blocked = False
+        consecutive_transport_failures = 0
+        transport_failures = frozenset((
+            "FILING_METADATA_UNAVAILABLE", "FILING_METADATA_CONNECT_TIMEOUT",
+            "FILING_METADATA_READ_TIMEOUT", "FILING_METADATA_CONNECTION_ERROR",
+            "FILING_METADATA_TLS_ERROR", "FILING_METADATA_INVALID_JSON",
+        ))
         verified=[]
         sector_counts={}
         def verify(c):
-            nonlocal provider_blocked
+            nonlocal provider_blocked, consecutive_transport_failures
             try:
                 obs=quarter_verifier(c.member,c.evidence)
                 if not isinstance(obs,dict) or obs.get("symbol")!=c.member.symbol:
@@ -165,6 +171,7 @@ def plan_review(roster,closes,*,previous=(),close_date,now,evidence_provider=Non
                             or obs.get("scope")!=c.evidence.scope
                             or obs.get("publication_status")!="WITHHELD"):
                         raise EvidenceError("PRIMARY_OBSERVATION_IDENTITY")
+                    consecutive_transport_failures = 0
                     primary_checks.append(obs)
                     verified.append(c)
                     sector_counts[c.sector]=sector_counts.get(c.sector,0)+1
@@ -176,9 +183,16 @@ def plan_review(roster,closes,*,previous=(),close_date,now,evidence_provider=Non
                      "stage":"PRIMARY_VERIFICATION","publication_status":"WITHHELD"}
             primary_rejections.append(obs)
             status = obs.get("status", "")
-            provider_blocked = status in (
+            # Three consecutive infrastructure failures are not twenty bad issuers.
+            # Preserve the previous snapshot; defer remaining candidates to a later
+            # scheduled review rather than multiplying requests during an outage.
+            consecutive_transport_failures = (consecutive_transport_failures + 1
+                if status in transport_failures else 0)
+            provider_blocked = (status in (
                 "FILING_METADATA_SESSION_HTTP_401", "FILING_METADATA_SESSION_HTTP_403",
-                "FILING_METADATA_SESSION_HTTP_429", "FILING_METADATA_HTTP_429")
+                "FILING_METADATA_SESSION_HTTP_429", "FILING_METADATA_HTTP_401",
+                "FILING_METADATA_HTTP_403", "FILING_METADATA_HTTP_429")
+                or consecutive_transport_failures >= 3)
             if c.member.symbol in incumbent_set:
                 decisions[c.member.symbol]="removed: latest quarter evidence unavailable or mismatched"
         for c in selected:

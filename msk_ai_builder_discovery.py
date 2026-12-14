@@ -83,11 +83,12 @@ def parse_listing(payload,*,symbol,period_end,scope,now):
     return latest.pop()
 
 def fetch_listing(symbol,period_end,*,session=None,pause=None):
-    """Retry one temporary server failure only; never retry denied access."""
+    """Retry one server failure or connect timeout; never retry denied access."""
     from time import sleep
     pause = pause or sleep
     retryable = {f"FILING_METADATA_{stage}HTTP_{status}"
                  for stage in ("SESSION_", "") for status in (500, 502, 503, 504)}
+    retryable.add("FILING_METADATA_CONNECT_TIMEOUT")
     for attempt in range(2):
         try:
             return _fetch_listing_once(symbol,period_end,session=session)
@@ -123,6 +124,16 @@ def _fetch_listing_once(symbol,period_end,*,session=None):
             return json.loads(raw)
     except EvidenceError:
         raise
+    except requests.exceptions.ConnectTimeout as exc:
+        raise EvidenceError("FILING_METADATA_CONNECT_TIMEOUT") from exc
+    except requests.exceptions.ReadTimeout as exc:
+        raise EvidenceError("FILING_METADATA_READ_TIMEOUT") from exc
+    except requests.exceptions.SSLError as exc:
+        raise EvidenceError("FILING_METADATA_TLS_ERROR") from exc
+    except requests.exceptions.ConnectionError as exc:
+        raise EvidenceError("FILING_METADATA_CONNECTION_ERROR") from exc
+    except (json.JSONDecodeError, UnicodeError) as exc:
+        raise EvidenceError("FILING_METADATA_INVALID_JSON") from exc
     except (requests.RequestException,ValueError,TypeError) as exc:
         raise EvidenceError("FILING_METADATA_UNAVAILABLE") from exc
     finally:

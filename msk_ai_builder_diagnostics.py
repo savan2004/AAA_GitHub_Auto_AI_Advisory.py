@@ -22,6 +22,11 @@ APPROVED_STATUS = "LATEST_QUARTER_MATCHED_ONLY"  # observation, NOT customer app
 # Diagnose *which contract failed* without guessing its cause or relaxing it.
 _FAILURE_RULES = (
     ("FILING_METADATA_COVERAGE", "DISCOVERY", "Inspect official NSE filing coverage; if zero, find a dated issuer/exchange source and build a separately validated parser."),
+    ("FILING_METADATA_CONNECT_TIMEOUT", "SOURCE_FETCH", "Official listing connection timed out; defer after bounded retry."),
+    ("FILING_METADATA_READ_TIMEOUT", "SOURCE_FETCH", "Official listing read timed out; keep evidence withheld."),
+    ("FILING_METADATA_CONNECTION_ERROR", "SOURCE_FETCH", "Check official listing connectivity; do not infer an issuer failure."),
+    ("FILING_METADATA_TLS_ERROR", "SOURCE_FETCH", "Review TLS trust; never disable certificate verification."),
+    ("FILING_METADATA_INVALID_JSON", "SOURCE_FETCH", "Official listing did not return valid JSON; do not interpret as a financial mismatch."),
     ("FILING_METADATA_", "DISCOVERY", "Review exact NSE symbol, fiscal quarter, original/revised publication timestamps and complete listing pagination."),
     ("FILING_URL_", "SOURCE_URL", "Check the exact issuer filing template and HTTPS host allowlist; never accept an unverified redirect."),
     ("FILING_HTTP_", "SOURCE_FETCH", "Inspect the official source HTTP response and rate limits; keep missing evidence withheld."),
@@ -254,7 +259,8 @@ def diagnose_quarter(member, evidence, *, listing=fetch_listing,
 
 _HISTORY_MATCHES = frozenset(("LATEST_QUARTER_MATCHED_ONLY","HISTORICAL_QUARTER_MATCHED_ONLY"))
 _TRANSIENT_RECOVERY = frozenset(("HISTORICAL_PROVIDER_UNAVAILABLE","FILING_METADATA_UNAVAILABLE",
-    "LEGACY_METADATA_UNAVAILABLE","LEGACY_XML_UNAVAILABLE","FILING_DOWNLOAD_UNAVAILABLE"))
+    "LEGACY_METADATA_UNAVAILABLE","LEGACY_XML_UNAVAILABLE","FILING_DOWNLOAD_UNAVAILABLE",
+    "FILING_METADATA_CONNECT_TIMEOUT","FILING_METADATA_READ_TIMEOUT","FILING_METADATA_CONNECTION_ERROR"))
 
 def history_recovery_route(reason):
     """Route by failed contract, not by a stock name or a guessed diagnosis."""

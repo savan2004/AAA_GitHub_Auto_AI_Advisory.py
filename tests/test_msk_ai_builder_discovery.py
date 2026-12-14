@@ -119,6 +119,49 @@ class ListingTransportRecoveryTests(unittest.TestCase):
                     get.assert_called_once()
                 pause.assert_not_called()
 
+    def test_connect_timeout_retries_once_but_read_timeout_does_not(self):
+        from unittest.mock import Mock, patch
+        from msk_ai_builder_discovery import fetch_listing
+        payload = {"data": [row()], "totalCount": 1}
+        pause = Mock()
+        with patch("msk_ai_builder_discovery._fetch_listing_once",
+                   side_effect=[EvidenceError("FILING_METADATA_CONNECT_TIMEOUT"), payload]) as get:
+            self.assertEqual(fetch_listing("NIRAJISPAT", END, pause=pause), payload)
+            self.assertEqual(get.call_count, 2)
+        pause.assert_called_once_with(1)
+        for code in ("FILING_METADATA_READ_TIMEOUT", "FILING_METADATA_CONNECTION_ERROR",
+                     "FILING_METADATA_TLS_ERROR", "FILING_METADATA_INVALID_JSON"):
+            with patch("msk_ai_builder_discovery._fetch_listing_once",
+                       side_effect=EvidenceError(code)) as get:
+                with self.assertRaisesRegex(EvidenceError, code):
+                    fetch_listing("NIRAJISPAT", END, pause=Mock())
+                get.assert_called_once()
+
+    def test_transport_exceptions_classified_at_adapter_boundary(self):
+        import requests
+        from unittest.mock import Mock, MagicMock
+        from msk_ai_builder_discovery import _fetch_listing_once, PAGE, ENDPOINT
+        for exc, code in (
+            (requests.exceptions.ConnectTimeout(), "CONNECT_TIMEOUT"),
+            (requests.exceptions.ReadTimeout(), "READ_TIMEOUT"),
+            (requests.exceptions.SSLError(), "TLS_ERROR"),
+            (requests.exceptions.ConnectionError(), "CONNECTION_ERROR"),
+        ):
+            session = Mock()
+            session.get.side_effect = exc
+            with self.subTest(code=code), self.assertRaisesRegex(EvidenceError, "FILING_METADATA_"+code):
+                _fetch_listing_once("NIRAJISPAT", END, session=session)
+        session = Mock()
+        warm, api = MagicMock(), MagicMock()
+        warm.__enter__.return_value = warm
+        warm.status_code, warm.url = 200, PAGE
+        api.__enter__.return_value = api
+        api.status_code, api.url = 200, ENDPOINT
+        api.iter_content.return_value = [b"<html>not JSON</html>"]
+        session.get.side_effect = [warm, api]
+        with self.assertRaisesRegex(EvidenceError, "FILING_METADATA_INVALID_JSON"):
+            _fetch_listing_once("NIRAJISPAT", END, session=session)
+
     def test_persistent_server_error_has_bounded_attempts(self):
         from unittest.mock import Mock, patch
         from msk_ai_builder_discovery import fetch_listing

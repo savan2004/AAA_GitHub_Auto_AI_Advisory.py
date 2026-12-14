@@ -246,3 +246,37 @@ class WeeklyTests(unittest.TestCase):
                 self.assertEqual(len(result.primary_checks),0)
                 self.assertIsNone(version)
                 bank.replace.assert_not_called()
+
+    def test_metadata_outage_stops_after_three_and_preserves_bank(self):
+        roster,closes=inputs()
+        bank=Mock()
+        bank.read_for_review.return_value=("old", {"companies": []})
+        calls=[]
+        def verify(member,evidence):
+            calls.append(member.symbol)
+            if len(calls)==1:
+                return self.quarter_observation(member,evidence)
+            return {"symbol":member.symbol,"status":"FILING_METADATA_CONNECTION_ERROR",
+                    "stage":"SOURCE_FETCH","publication_status":"WITHHELD"}
+        with patch.dict("sys.modules",{"portfolio_doctor_live":SimpleNamespace(expected_doctor_session=lambda now:CLOSE)}):
+            result,version=stage_week(bank,now=NOW,roster_provider=lambda:roster,
+                close_provider=lambda day,rows:closes,evidence_provider=provider,quarter_verifier=verify)
+        self.assertEqual(len(calls),4)
+        self.assertEqual(len(result.primary_checks),1)
+        self.assertEqual(len(result.primary_rejections),3)
+        self.assertEqual(result.status,"WITHHELD_PRIMARY_COVERAGE")
+        self.assertIsNone(version)
+        bank.replace.assert_not_called()
+
+    def test_isolated_metadata_failures_do_not_stop_healthy_batch(self):
+        calls=[]
+        def verify(member,evidence):
+            calls.append(member.symbol)
+            if len(calls) in (1,3,5):
+                return {"symbol":member.symbol,"status":"FILING_METADATA_READ_TIMEOUT",
+                        "stage":"SOURCE_FETCH","publication_status":"WITHHELD"}
+            return self.quarter_observation(member,evidence)
+        result=self.plan(quarter_verifier=verify)
+        self.assertEqual(len(result.primary_checks),20)
+        self.assertEqual(len(result.primary_rejections),3)
+        self.assertEqual(result.status,"INTERNAL_SECONDARY_STAGING")
