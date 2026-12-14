@@ -69,6 +69,8 @@ def _check_quarter(member, evidence, *, period_end, listing, download, clock, au
         "symbol": member.symbol, "period": period.end.isoformat(),
         "scope": evidence.scope, "filing_url": ref.url,
         "document_sha256": result.digest,
+        "filing_reported_isin": result.reported_isin,
+        "filing_identity_basis": result.identity_basis,
         "issuer_revenue_cr": str(result.revenue_cr),
         "issuer_revenue_definition": result.revenue_definition,
         "reconciled_comparable_revenue_cr": str(comparable_revenue),

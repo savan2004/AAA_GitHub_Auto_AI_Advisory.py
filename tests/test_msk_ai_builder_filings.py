@@ -155,6 +155,45 @@ class FilingTests(unittest.TestCase):
         with self.assertRaises(EvidenceError):
             check_url(url.replace("NBFC_INDAS", "UNKNOWN_INDAS"))
 
+    def test_reviewed_avanti_typo_only_exact_consolidated_filings(self):
+        member=IndexMember("AVANTIFEED","INE871C01038")
+        for end, start, approved, filing in (
+            (date(2025,3,31),"01-01-2025","28-05-2025","94999_28052025180220"),
+            (date(2025,6,30),"01-04-2025","13-08-2025","111025_13082025180529"),
+            (date(2025,9,30),"01-07-2025","05-11-2025","124646_05112025195145"),
+        ):
+            url="https://nsearchives.nseindia.com/corporate/ixbrl/INTEGRATED_FILING_INDAS_"+filing+"_iXBRL_WEB.html"
+            body=fixture().replace(b"FIXTURE",b"AVANTIFEED").replace(
+                MEMBER.isin.encode(),b"INE871CO1038").replace(
+                b"Fictional Test Entity",b"AVANTI FEEDS LIMITED").replace(
+                b"<table>",b"<table><tr><td>Scrip Code</td><td>512573</td></tr><tr><td>Class of security</td><td>Equity</td></tr>",1).replace(
+                b"Standalone",b"Consolidated").replace(b"01-07-2026",start.encode()).replace(
+                b"01-04-2026",b"01-04-2025").replace(b"30-09-2026",end.strftime("%d-%m-%Y").encode()).replace(
+                b"12-11-2026",approved.encode())
+            def extract(raw, source=url, expected=end, security=member):
+                return extract_quarter(DownloadedFiling(source,raw,NOW),security,
+                    expected_end=expected,now=NOW,scope="consolidated")
+            with self.subTest(end=end):
+                result=extract(body)
+                self.assertEqual(result.member.isin,member.isin)
+                self.assertEqual(result.reported_isin,"INE871CO1038")
+                self.assertEqual(result.identity_basis,"REVIEWED_EXACT_DOCUMENT_ISIN_TYPO")
+                self.assertEqual(result.revenue_cr,Decimal("1234.5678"))
+                self.assertEqual(result.profit_cr,Decimal("-23.4567"))
+                for old,new in ((b"512573",b"512574"),(b"AVANTI FEEDS LIMITED",b"OTHER COMPANY"),
+                                (b"INE871CO1038",b"INE871C01012"),(b"Equity",b"Debt"),
+                                (b"AVANTIFEED",b"OTHER")):
+                    with self.assertRaisesRegex(EvidenceError,"FILING_IDENTITY_MISMATCH"):
+                        extract(body.replace(old,new))
+                with self.assertRaisesRegex(EvidenceError,"FILING_IDENTITY_MISMATCH"):
+                    extract(body,source=url.replace(filing,"123_12112026172147"))
+                with self.assertRaisesRegex(EvidenceError,"FILING_IDENTITY_MISMATCH"):
+                    extract(body,expected=date(2025,12,31))
+                with self.assertRaises(EvidenceError):
+                    extract(body.replace(b"Consolidated",b"Standalone"))
+                with self.assertRaises(EvidenceError):
+                    extract(body.replace(b"1,23,456.78",b"--"))
+
     def test_url_allowlist(self):
         self.assertEqual(check_url(URL),URL)
         for url in (URL.replace("https:","http:"), URL.replace("nsearchives.nseindia.com","evil.example"),

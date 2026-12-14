@@ -20,6 +20,16 @@ from msk_ai_builder_evidence import EvidenceError
 from msk_ai_builder_primary import IndexMember
 from research_data import _tables_in
 
+# Reviewed original NSE consolidated filings: the letter O was entered
+# instead of the digit zero in Avanti's ISIN. This is NOT a generic alias.
+# Exact archive path, reporting quarter, symbol, legal name and BSE code
+# are required. All normal filing and numerical checks still apply.
+_AVANTI_ISIN_TYPO = {
+    date(2025,3,31): "94999_28052025180220",
+    date(2025,6,30): "111025_13082025180529",
+    date(2025,9,30): "124646_05112025195145",
+}
+
 MAX_BYTES = 2_000_000
 PATH = re.compile(r"/corporate/ixbrl/INTEGRATED_FILING_(?:(?:NBFC_)?INDAS|BANKING)_[0-9]+_[0-9]{14}_iXBRL_WEB\.html")
 
@@ -51,6 +61,8 @@ class QuarterExtract:
     excise_cr: Decimal | None = None
     revenue_definition: str = "Revenue from operations"
     profit_definition: str = "Total profit (loss) for period"
+    reported_isin: str | None = None
+    identity_basis: str = "EXACT_FILING_ISIN"
 
     @property
     def status(self):
@@ -173,8 +185,22 @@ def extract_quarter(document, member, *, expected_end, now, scope="standalone"):
         raise EvidenceError("FILING_GENERAL_LAYOUT")
     g=general[0]
     get=lambda key:_one(g,key,columns=1)[0]
-    if (get("NSE Symbol"),get("ISIN"))!=(member.symbol,member.isin):
+    reported_isin=get("ISIN")
+    identity_basis="EXACT_FILING_ISIN"
+    if get("NSE Symbol")!=member.symbol:
         raise EvidenceError("FILING_IDENTITY_MISMATCH")
+    if reported_isin!=member.isin:
+        reviewed_id=_AVANTI_ISIN_TYPO.get(expected_end)
+        if not (reviewed_id and scope=="consolidated"
+                and (member.symbol,member.isin,reported_isin)==
+                    ("AVANTIFEED","INE871C01038","INE871CO1038")
+                and urlsplit(document.url).path==
+                    "/corporate/ixbrl/INTEGRATED_FILING_INDAS_"+reviewed_id+"_iXBRL_WEB.html"
+                and get("Name of company")=="AVANTI FEEDS LIMITED"
+                and get("Scrip Code")=="512573"
+                and get("Class of security")=="Equity"):
+            raise EvidenceError("FILING_IDENTITY_MISMATCH")
+        identity_basis="REVIEWED_EXACT_DOCUMENT_ISIN_TYPO"
     currency=get("Description of presentation currency")
     if currency not in ("INR","INR (in Actuals)") or get("Nature of report standalone or consolidated")!=expected_scope:
         raise EvidenceError("FILING_SCOPE_OR_CURRENCY_UNSUPPORTED")
@@ -333,4 +359,5 @@ def extract_quarter(document, member, *, expected_end, now, scope="standalone"):
     return QuarterExtract(member,name,start,end,approved,audit=="Audited",revenue,profit,
                           document.url,document.digest,document.retrieved_at,
                           excise_cr=excise, revenue_definition=revenue_definition,
-                          profit_definition=profit_definition)
+                          profit_definition=profit_definition, reported_isin=reported_isin,
+                          identity_basis=identity_basis)
