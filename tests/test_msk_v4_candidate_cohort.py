@@ -111,3 +111,60 @@ class CandidateCohortTests(unittest.TestCase):
             self.assertFalse(verified_coverage(admitted, verified, target=target)["eligible"])
             self.assertFalse(verified_coverage(dict(list(admitted.items())[:-1]), admitted,
                                                target=target)["eligible"])
+
+    def test_dated_bulk_query_replays_target_not_current_rolling_date(self):
+        from scripts.msk_v4_candidate_cohort import dated_yahoo_bulk
+        day = date(2026, 12, 8)
+        reference = dict(Open=100., High=105., Low=99., Close=103., Volume=1000.)
+        download = Mock(return_value=pd.DataFrame([reference], index=pd.DatetimeIndex([day])))
+        got = dated_yahoo_bulk(["TEST"], day, download=download)
+        self.assertTrue(latest_matches(got["TEST"], day, reference))
+        self.assertEqual(download.call_args.kwargs["start"], "2026-12-01")
+        self.assertEqual(download.call_args.kwargs["end"], "2026-12-09")
+        self.assertFalse(download.call_args.kwargs["auto_adjust"])
+
+    def test_broker_parser_requires_unique_exact_session_raw_ohlcv(self):
+        from scripts.msk_v4_candidate_cohort import upstox_daily_frame
+        day = date(2026, 12, 8)
+        ref = dict(Open=100., High=105., Low=99., Close=103., Volume=1000.)
+        row = ["2026-12-08T00:00:00+05:30",100,105,99,103,1000,0]
+        def payload(rows):
+            return {"status":"success","data":{"candles":rows}}
+        self.assertTrue(latest_matches(upstox_daily_frame(payload([row]), day), day, ref))
+        self.assertIsNone(upstox_daily_frame(payload([row,row]), day))
+        self.assertIsNone(upstox_daily_frame(payload([["2026-12-07T00:00:00+05:30",*row[1:]]]), day))
+        self.assertIsNone(upstox_daily_frame(payload([["2026-12-08T00:00:00",*row[1:]]]), day))
+        self.assertIsNone(upstox_daily_frame(payload([[*row[:4],None,*row[5:]]]), day))
+        wrong_volume = [*row[:5],1001,0]
+        self.assertFalse(latest_matches(upstox_daily_frame(payload([wrong_volume]), day), day, ref))
+
+    def test_broker_request_is_isin_bound_and_stops_on_auth_or_rate_limit(self):
+        from scripts.msk_v4_candidate_cohort import upstox_exact_session, recover_broker_pending
+        day = date(2026, 12, 8)
+        reply = Mock(status_code=200)
+        reply.iter_content.return_value = [json.dumps({"status":"success","data":{"candles":[
+            ["2026-12-08T00:00:00+05:30",100,105,99,103,1000,0]]}}).encode()]
+        context = Mock()
+        context.__enter__ = Mock(return_value=reply)
+        context.__exit__ = Mock(return_value=False)
+        get = Mock(return_value=context)
+        frame,status = upstox_exact_session("INE848E01016",day,token="fixture_token",get=get)
+        self.assertEqual(status,"received")
+        self.assertIsNotNone(frame)
+        self.assertIn("NSE_EQ%7CINE848E01016/days/1/2026-12-08/2026-12-07", get.call_args.args[0])
+        self.assertFalse(get.call_args.kwargs["allow_redirects"])
+        reply.status_code=429
+        self.assertEqual(upstox_exact_session("INE848E01016",day,token="fixture_token",get=get),(None,"stop_http_429"))
+        admitted={"A":"INE848E01016","B":"INE848E01017","C":"INE848E01018"}
+        kinds={"A":"BE","B":"EQ","C":"EQ"}
+        fetch=Mock(return_value=(None,"stop_http_429"))
+        record=Mock(return_value={"status":"missing_history"})
+        out=recover_broker_pending(admitted,kinds,list(admitted),day,token="",record=record,fetch_frame=fetch)
+        self.assertEqual(out["attempted"],0)
+        fetch.assert_not_called()
+        out=recover_broker_pending(admitted,kinds,list(admitted),day,token="fixture",record=record,
+                                   fetch_frame=fetch,clock=lambda:0,pause=lambda _:None)
+        self.assertEqual(out["attempted"],1)
+        self.assertEqual(out["stop_reason"],"stop_http_429")
+        self.assertEqual(fetch.call_args.args[0],admitted["B"])
+        self.assertEqual(record.call_args.args[0],"B")

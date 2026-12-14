@@ -226,3 +226,8 @@ Provision the repository secret outside source control, verify the approved
 run receipts on the same completed session before public activation.
 Railway's Doctor-specific reader variable does not automatically configure
 GitHub Actions. Never copy a credential into a commit, PR comment or log.
+
+
+## Exact-session corroboration repair — 14 December
+
+Candidate audit now uses fixed dated Yahoo windows (7 days then 31 days) instead of rolling five-day periods. The new authenticated Upstox V3 exact-ISIN daily route is candidate-only, EQ-only, and default off. Enable it only after confirming an existing approved zero-additional-cost market-data entitlement, with repository variable MSK_V4_UPSTOX_ENABLED=1 and protected secret MSK_V4_UPSTOX_ACCESS_TOKEN. Do not expose credentials or buy a subscription. It uses the official documented days/1 endpoint, caps response bytes and requests, stops on auth/rate rejection, and requires every OHLCV field to match the official final archive. It does not count TejHQ or repaired NSE rows as independent evidence. No token was provisioned, no new provider has been verified live, and the 496/500 and 695/700 release thresholds are unchanged. All production flags remain off until the full cohort, actual approved extra roster, same-session scheduled writer/readers, and live product receipts pass.

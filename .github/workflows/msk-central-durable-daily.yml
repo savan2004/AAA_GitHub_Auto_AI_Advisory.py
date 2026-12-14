@@ -69,6 +69,8 @@ jobs:
     env:
       MSK_RESEARCH_ONLY: '1'
       PYTHONPATH: .
+      MSK_V4_UPSTOX_ENABLED: ${{ vars.MSK_V4_UPSTOX_ENABLED }}
+      MSK_V4_UPSTOX_ACCESS_TOKEN: ${{ secrets.MSK_V4_UPSTOX_ACCESS_TOKEN }}
     steps:
       - uses: actions/checkout@v4
         with:

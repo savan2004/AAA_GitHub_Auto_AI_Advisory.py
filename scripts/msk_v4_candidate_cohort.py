@@ -144,8 +144,127 @@ def latest_matches(frame, day, reference):
     return compare_history(frame, day, reference, symbol="UNKNOWN", source="test") ["status"] == "matched"
 
 
+def dated_yahoo_bulk(symbols, session, *, lookback=7, download=None):
+    """Candidate-only fixed date query; replay never depends on today's rolling range."""
+    from datetime import timedelta
+    from market_data import _split_multi, to_yahoo
+    if download is None:
+        from yfinance import download
+    if not 1 <= len(symbols) <= 50 or lookback not in (7, 31):
+        raise ValueError("bounded dated candidate batch required")
+    mapping = {to_yahoo(symbol): symbol for symbol in symbols}
+    if len(mapping) != len(symbols):
+        raise ValueError("ambiguous provider ticker mapping")
+    try:
+        raw = download(tickers=list(mapping), start=(session-timedelta(days=lookback)).isoformat(),
+                       end=(session+timedelta(days=1)).isoformat(), interval="1d",
+                       group_by="ticker", auto_adjust=False, progress=False,
+                       threads=min(8, len(mapping)), timeout=12)
+        return {mapping[ticker]: frame for ticker, frame in _split_multi(raw, list(mapping)).items()}
+    except Exception as exc:
+        print("MSK_V4_DATED_BULK_UNAVAILABLE type=" + type(exc).__name__, flush=True)
+        return {}
+
+
+def upstox_daily_frame(payload, session):
+    """Parse only an exact raw dated candle from the documented broker schema."""
+    import pandas as pd
+    from datetime import timedelta
+    if not isinstance(payload, dict) or payload.get("status") != "success":
+        return None
+    data = payload.get("data")
+    rows = data.get("candles") if isinstance(data, dict) else None
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 2:
+        return None
+    observed = {}
+    for row in rows:
+        if not isinstance(row, list) or len(row) != 7 or not isinstance(row[0], str):
+            return None
+        try:
+            stamp = pd.Timestamp(row[0])
+            if pd.isna(stamp) or stamp.tzinfo is None or stamp.utcoffset() != timedelta(hours=5, minutes=30):
+                return None
+            day = stamp.tz_convert("Asia/Kolkata").date()
+            if day not in (session-timedelta(days=1), session) or day in observed:
+                return None
+            vals = row[1:6]
+            if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in vals):
+                return None
+            o,h,l,c,v = vals
+            if min(o,h,l,c) <= 0 or l > min(o,c) or h < max(o,c) or v < 0 or v != int(v):
+                return None
+            observed[day] = dict(zip(FIELDS, vals))
+        except (ValueError, TypeError, OverflowError):
+            return None
+    if session not in observed:
+        return None
+    return pd.DataFrame([observed[session]], index=pd.DatetimeIndex([session]))
+
+
+def upstox_exact_session(isin, session, *, token, get=None):
+    """Authenticated, read-only, exact NSE_EQ ISIN request; never logs secrets."""
+    import re
+    from datetime import timedelta
+    from urllib.parse import quote
+    import requests
+    if not isinstance(isin, str) or not re.fullmatch(r"IN[A-Z0-9]{10}", isin):
+        return None, "invalid_identity"
+    if not token or any(ch.isspace() for ch in token):
+        return None, "not_configured"
+    key = quote("NSE_EQ|" + isin, safe="")
+    url = ("https://api.upstox.com/v3/historical-candle/" + key + "/days/1/"
+           + session.isoformat() + "/" + (session-timedelta(days=1)).isoformat())
+    get = get or requests.get
+    try:
+        with get(url, headers={"Accept":"application/json","Authorization":"Bearer "+token},
+                 timeout=(2,3), stream=True, allow_redirects=False) as reply:
+            status = reply.status_code
+            if status in (401, 403, 429):
+                return None, "stop_http_" + str(status)
+            if status != 200:
+                return None, "http_" + str(status)
+            data = bytearray()
+            for chunk in reply.iter_content(chunk_size=8192):
+                data.extend(chunk)
+                if len(data) > 65536:
+                    return None, "response_limit"
+        frame = upstox_daily_frame(json.loads(data), session)
+        return (frame, "received") if frame is not None else (None, "invalid_or_missing_session")
+    except (requests.RequestException, ValueError, TypeError, OSError):
+        return None, "transport_or_decode_error"
+
+
+def recover_broker_pending(admitted, kinds, pending, session, *, token, record,
+                           fetch_frame=upstox_exact_session, clock=None, pause=None):
+    """Explicit opt-in only; no paid entitlement assumed, no retries on auth/rate failures."""
+    import time
+    clock, pause = clock or time.monotonic, pause or time.sleep
+    report = {"configured": bool(token), "attempted": 0, "matched": 0, "stop_reason": None}
+    if not token:
+        report["stop_reason"] = "no_approved_access_token"
+        return report
+    deadline = clock() + 180
+    for symbol in pending:
+        if kinds[symbol] != "EQ":
+            continue  # The broker key does not establish a non-EQ series.
+        if report["attempted"] >= 350 or clock() >= deadline:
+            report["stop_reason"] = "bounded_budget"
+            break
+        frame, status = fetch_frame(admitted[symbol], session, token=token)
+        report["attempted"] += 1
+        result = record(symbol, "upstox_daily_isin:" + status, frame,
+                        identity_evidence="authenticated NSE_EQ request bound to official ISIN")
+        if result["status"] == "matched":
+            report["matched"] += 1
+        if status.startswith("stop_"):
+            report["stop_reason"] = status
+            break
+        pause(0.5)
+    return report
+
+
 def audit(session):
-    from market_data import bulk_history
+    import os
     from scripts.msk_central_non_eq_recovery import alternate_histories
     from smart_chart_eod_recovery import yahoo_daily_session_frames
 
@@ -190,12 +309,10 @@ def audit(session):
     # and later retries rather than refetching or silently replacing it.
     for offset in range(0, len(admitted), 50):
         batch = list(admitted)[offset:offset + 50]
-        frames = bulk_history(batch, period="5d", chunk_size=50, retries=0,
-                              max_fallbacks=0, cache_ttl=0, adjusted=False,
-                              download_timeout=12)
+        frames = dated_yahoo_bulk(batch, session, lookback=7)
         for symbol in batch:
             if symbol in official:
-                record(symbol, "yahoo_bulk_50", frames.get(symbol),
+                record(symbol, "yahoo_dated_bulk_50", frames.get(symbol),
                        identity_evidence="market_data ticker-key mapping from requested .NS ticker")
         print("MSK_V4_COHORT_PROGRESS phase=bulk checked=%d corroborated=%d" %
               (min(offset + 50, len(admitted)), len(matched)), flush=True)
@@ -207,17 +324,25 @@ def audit(session):
     bulk_retry = pending[:]
     for offset in range(0, len(bulk_retry), 50):
         batch = bulk_retry[offset:offset + 50]
-        frames = bulk_history(batch, period="5d", chunk_size=10, retries=0,
-                              max_fallbacks=0, cache_ttl=0, adjusted=False,
-                              download_timeout=12)
+        frames = {}
+        for start in range(0, len(batch), 10):
+            frames.update(dated_yahoo_bulk(batch[start:start+10], session, lookback=31))
         for symbol in batch:
-            comparison = record(symbol, "yahoo_bulk_10_retry", frames.get(symbol),
+            comparison = record(symbol, "yahoo_dated_bulk_10_retry", frames.get(symbol),
                                  identity_evidence="market_data ticker-key mapping; 10-symbol retry")
             if comparison["status"] == "matched":
-                print("MSK_V4_COHORT_RECOVERED symbol=%s source=yahoo_bulk_10_retry session=%s" %
+                print("MSK_V4_COHORT_RECOVERED symbol=%s source=yahoo_dated_bulk_10_retry session=%s" %
                       (symbol, session), flush=True)
         print("MSK_V4_COHORT_PROGRESS phase=small-batch-retry checked=%d/%d corroborated=%d" %
               (min(offset + 50, len(bulk_retry)), len(bulk_retry), len(matched)), flush=True)
+
+    # A separately approved broker source can recover missing raw daily candles.
+    # Without explicit free-entitlement approval and credentials, no request is made.
+    broker_token = (os.environ.get("MSK_V4_UPSTOX_ACCESS_TOKEN", "").strip()
+                    if os.environ.get("MSK_V4_UPSTOX_ENABLED") == "1" else "")
+    broker = recover_broker_pending(admitted, kinds,
+        [s for s in admitted if s in official and s not in matched], session,
+        token=broker_token, record=record)
 
     # The day-only comparison can use one raw row. The chart history gate
     # requires at least 55 days and would discard otherwise usable evidence.
@@ -305,6 +430,7 @@ def audit(session):
                                  for route in per_symbol})
         },
         "transport_frames_cached": len(frame_cache),
+        "broker_recovery": broker,
     }
     return report
 
