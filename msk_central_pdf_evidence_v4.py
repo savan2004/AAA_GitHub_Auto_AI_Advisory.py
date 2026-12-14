@@ -26,8 +26,23 @@ class CentralPDFEvidence:
         self._archive_cache = archive_cache
         self._documents={}
         self._attempted=set()
-        rows,receipt=(master or load_master)(fetch=get)
-        self._identities={s:rows[s][0] for s in symbols if s in rows} if receipt else {}
+        # A failed master request must not poison the request-local evidence
+        # bridge for every issuer. Retry only a completely unavailable sample;
+        # never combine different master documents or replace known identities.
+        from time import sleep
+        resolve_master = master or load_master
+        for attempt in range(1, 4):
+            try:
+                rows,receipt=resolve_master(fetch=get)
+            except (OSError, ValueError) as exc:
+                print(f"MSK_PDF_MASTER attempt={attempt} type={type(exc).__name__}",flush=True)
+                rows,receipt={},{}
+            self._identities={s:rows[s][0] for s in symbols if s in rows} if receipt else {}
+            print(f"MSK_PDF_MASTER attempt={attempt} coverage={len(self._identities)}/{len(symbols)}",flush=True)
+            if self._identities:
+                break
+            if attempt < 3:
+                sleep(attempt)
         self._listed={s:rows[s][1] for s in self._identities}
         if len(set(self._identities.values()))!=len(self._identities):
             raise ValueError("ambiguous current identity")
@@ -39,26 +54,33 @@ class CentralPDFEvidence:
         identities={s:i for s,i in self._identities.items() if self._listed[s]<=session}
         if not identities:
             return
-        for template in ARCHIVES:
-            url=template.format(day=session.strftime("%Y%m%d"))
-            try:
-                raw = self._archive_cache.get(url) if self._archive_cache is not None else None
-                if raw is None:
-                    raw = self.get(url,4_000_000)
-                doc=OfficialDailyDocument(raw,url,session=session,observed_on=self.as_of,
-                        identities=identities,series={s:"EQ" for s in identities})
-            except Exception as exc:
-                print(f"MSK_PDF_CENTRAL_SOURCE session={session} type={type(exc).__name__}",flush=True)
-                continue
-            # A parsed official document with missing/rejected rows is evidence
-            # of a gap, not grounds to silently replace identities or dates.
-            if self._archive_cache is not None and any(doc.previous_close(s) for s in identities):
-                self._archive_cache[url] = raw
-            self._documents[session]=doc
-            keys=tuple(k for s,i in identities.items() for k in daily_keys(s,i,session))
-            collect_batch(self.store,keys,revision="daily-shadow:"+session.isoformat(),
-                          as_of=self.as_of,verify=doc.verify,resolve_missing=doc.resolve)
-            break
+        from time import sleep
+        # Retry only when all mirrors failed to yield a parseable document.
+        # A valid document containing rejected identities is terminal evidence.
+        for attempt in range(1, 3):
+            for template in ARCHIVES:
+                url=template.format(day=session.strftime("%Y%m%d"))
+                try:
+                    raw = self._archive_cache.get(url) if self._archive_cache is not None else None
+                    if raw is None:
+                        raw = self.get(url,4_000_000)
+                    doc=OfficialDailyDocument(raw,url,session=session,observed_on=self.as_of,
+                            identities=identities,series={s:"EQ" for s in identities})
+                except Exception as exc:
+                    print(f"MSK_PDF_CENTRAL_SOURCE session={session} attempt={attempt} url={url} type={type(exc).__name__}",flush=True)
+                    continue
+                # A parsed official document with missing/rejected rows is evidence
+                # of a gap, not grounds to silently replace identities or dates.
+                if self._archive_cache is not None and any(doc.previous_close(s) for s in identities):
+                    self._archive_cache[url] = raw
+                self._documents[session]=doc
+                keys=tuple(k for s,i in identities.items() for k in daily_keys(s,i,session))
+                collect_batch(self.store,keys,revision="daily-shadow:"+session.isoformat(),
+                              as_of=self.as_of,verify=doc.verify,resolve_missing=doc.resolve)
+                return
+            if attempt < 2:
+                sleep(1)
+
 
     def reference(self,session,symbols):
         symbols=tuple(symbols)
