@@ -51,3 +51,37 @@ class OfficialEodEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "no release approval"):
             load_official_eod(IDENTITIES, self.now, transport=transport, pause=self.sleeps.append)
         self.assertEqual(self.sleeps, [1, 2])
+
+    def test_both_dates_reacquired_after_transient_archive_failure(self):
+        calls = []
+        counts = {}
+
+        def transport(url, limit):
+            calls.append(url)
+            if url in SOURCES:
+                return self.master
+            for day in (DAY, self.previous):
+                if url in [template.format(day=day.strftime("%Y%m%d")) for template in ARCHIVES]:
+                    counts[day] = counts.get(day, 0) + 1
+                    if day == self.previous and counts[day] <= len(ARCHIVES):
+                        raise HTTPError(url, 503, "temporary", None, None)
+                    return archive(day)
+            self.fail(f"Unexpected source: {url}")
+
+        current, prior = load_official_eod(IDENTITIES, self.now, transport=transport,
+                                          pause=self.sleeps.append)
+        self.assertEqual(set(current), set(IDENTITIES))
+        self.assertEqual(set(prior), set(IDENTITIES))
+        self.assertEqual(self.sleeps, [1])
+        self.assertEqual(counts[DAY], 2)
+        self.assertEqual(counts[self.previous], len(ARCHIVES) + 1)
+        self.assertEqual(sum(url in SOURCES for url in calls), 2)
+
+    def test_incremental_job_uses_shared_bounded_official_loader(self):
+        from pathlib import Path
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/msk-central-public-data-evidence.yml").read_text(encoding="utf-8")
+        job = workflow.split("  incremental-evidence:", 1)[1]
+        self.assertIn("latest_rows, prior_rows = load_official_eod(symbols, now)", job)
+        self.assertIn("official = {prior: prior_rows, session: latest_rows}", job)
+        self.assertNotIn("reference = DoctorDailyRows(symbols, now)", job)
+        self.assertIn("certified + recovered != len(symbols)", job)

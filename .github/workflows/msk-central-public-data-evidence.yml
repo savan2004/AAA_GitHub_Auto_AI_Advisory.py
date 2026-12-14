@@ -152,7 +152,7 @@ jobs:
           from central_incremental_probe import run_probe, reconcile_public_final_bar, recovered_incremental_parity, recover_missing_prior_seed
           from market_data import bulk_history, to_yahoo
           from portfolio_doctor_bhavcopy import official_daily_bar_matches
-          from msk_doctor_daily_v4 import DoctorDailyRows
+          from scripts.msk_official_eod_evidence import load_official_eod
           from msk_history_incremental_pilot import merge_verified_history
           from portfolio_doctor_live import IST, expected_doctor_session, previous_doctor_session
           from msk_chart_release import validated_daily_history
@@ -163,13 +163,13 @@ jobs:
           now = datetime.now(IST)
           session = expected_doctor_session(now)
           prior = previous_doctor_session(session)
-          reference = DoctorDailyRows(symbols, now)
-          official = {}
+          # Use the same bounded exact-session acquisition as public EOD.
+          # A transient empty master or archive must not poison both dates.
+          latest_rows, prior_rows = load_official_eod(symbols, now)
+          official = {prior: prior_rows, session: latest_rows}
           for day in (prior, session):
-              rows = reference(day, symbols)
-              official[day] = rows
-              print(f"INCREMENTAL_NSE source=NSE_FINAL_UDIFF_V4 session={day} coverage={len(rows)}/10", flush=True)
-          if any(len(rows) != len(symbols) for rows in official.values()):
+              print(f"INCREMENTAL_NSE source=NSE_FINAL_UDIFF_V4 session={day} coverage={len(official[day])}/10", flush=True)
+          if any(set(rows) != set(symbols) for rows in official.values()):
               raise SystemExit("Incomplete official NSE coverage; no certification")
 
           captured = {}
