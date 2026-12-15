@@ -101,7 +101,7 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
                  and row.get("symbol") in held][:10]
     holding_pages = (len(holdings) + 4) // 5
     total_pages = (5 if has_risk else 4) + holding_pages - 1 + len(companies)
-    from portfolio_doctor_allocation import allocation_review
+    from portfolio_doctor_allocation import UNKNOWN, allocation_review
     preferences = peers.get("doctor_preferences")
     review = allocation_review(holdings, peers, preferences)
     appendix = bool(peers.get("roster_observed") or preferences)
@@ -242,105 +242,6 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
                      150, 8, True, MUTED)
         y = bot_y - 35
 
-    def company_price_chart(details, *, average_buy):
-        """Four verified series and a price-axis-aware dotted cost reference."""
-        nonlocal y
-        dates = details.get('chart_dates') or []
-        rows = [
-            ('Close', details.get('chart') or [], BLUE, None),
-            ('EMA20', details.get('chart_ema20') or [], HexColor('#CB8B22'), None),
-            ('EMA50', details.get('chart_ema50') or [], HexColor('#8066AE'), None),
-            ('EMA200', details.get('chart_ema200') or [], MUTED, [4, 3]),
-        ]
-        valid = [(name, series, color, dash) for name, series, color, dash in rows
-                 if len(series) == len(dates) and len(series) >= 2
-                 and all(isinstance(v, (int, float)) and math.isfinite(v) and v > 0
-                         for v in series)]
-        if not valid:
-            line('Chart unavailable: insufficient dated historical candles.', 8)
-            return
-        points = [float(v) for _, series, _, _ in valid for v in series]
-        low, high = min(points), max(points)
-        gap = max(0.01, (high - low) * .08)
-        low -= gap
-        high += gap
-        try:
-            buy = float(average_buy)
-            if not math.isfinite(buy) or buy <= 0:
-                buy = None
-        except (ValueError, TypeError, OverflowError):
-            buy = None
-        # Expand for a nearby cost line but do NOT compress a useful trend
-        # chart by 50% for a remote historic cost. Mark out-of-range lines.
-        if buy is not None:
-            span = max(.01, high - low)
-            if low - .20 * span <= buy <= high + .20 * span:
-                low, high = min(low, buy - gap), max(high, buy + gap)
-        x0, x1 = left + 48, right - 10
-        ytop, ybottom = y - 28, y - 145
-        pdf.setFillColor(PANEL)
-        pdf.roundRect(x0, ybottom, x1 - x0, ytop - ybottom, 4, stroke=0, fill=1)
-        for gridline in range(4):
-            yy = ybottom + (ytop - ybottom) * gridline / 3
-            pdf.setStrokeColor(BORDER)
-            pdf.setLineWidth(.55)
-            pdf.line(x0, yy, x1, yy)
-            text_fit('{:,.0f}'.format(low + (high - low) * gridline / 3),
-                     left, yy - 3, 43, 7, color=MUTED)
-
-        for name, values, color, dash in valid:
-            pdf.setStrokeColor(color)
-            pdf.setLineWidth(1.3 if name == 'EMA200' else 1.45)
-            pdf.setDash(dash or [])
-            last = None
-            for j, v in enumerate(values):
-                pt = (x0 + (x1 - x0) * j / (len(values) - 1),
-                      ybottom + (ytop - ybottom) * (float(v) - low) / (high - low))
-                if last is not None:
-                    pdf.line(last[0], last[1], pt[0], pt[1])
-                last = pt
-            pdf.setDash([])
-
-        if buy is not None:
-            offscale = ' (above range)' if buy > high else (
-                ' (below range)' if buy < low else '')
-            yy = (ytop - 2 if buy > high else ybottom + 2 if buy < low else
-                  ybottom + (ytop - ybottom) * (buy - low) / (high - low))
-            pdf.setStrokeColor(HexColor('#7A5960'))
-            pdf.setLineWidth(.9)
-            pdf.setDash([1.5, 3])
-            pdf.line(x0, yy, x1, yy)
-            pdf.setDash([])
-            buy_label = 'Avg buy Rs {:,.0f}{}'.format(buy, offscale)
-        else:
-            buy_label = 'Avg buy unavailable'
-
-        for offset, title, color in (
-                (0, 'Close', BLUE), (60, 'EMA20', HexColor('#CB8B22')),
-                (123, 'EMA50', HexColor('#8066AE')),
-                (190, 'EMA200' if any(z[0] == 'EMA200' for z in valid) else
-                 'EMA200 N/A', MUTED)):
-            text_fit(title, x0 + offset, ytop + 10, 61, 7.8, True, color)
-        text_fit(buy_label, x0 + 286, ytop + 10, x1 - x0 - 286,
-                 7.1, True, HexColor('#7A5960'))
-
-        volume = details.get('chart_volume') or []
-        axis_y = ybottom
-        if len(volume) == len(dates) and max(volume) > 0:
-            tallest = max(volume)
-            axis_y = ybottom - 38
-            pdf.setFillColor(BLUE)
-            step = (x1 - x0) / (len(volume) - 1)
-            bar_width = min(3, step * .72)
-            for i, value in enumerate(volume):
-                pdf.rect(x0 + i * step - bar_width / 2, axis_y, bar_width,
-                         26 * value / tallest, stroke=0, fill=1)
-            text_fit('Volume', left, axis_y + 16, 43, 7, True, MUTED)
-        text_fit(dates[0], x0, axis_y - 15, 96, 7, color=MUTED)
-        text_fit(dates[len(dates)//2], (x0+x1)/2-20, axis_y - 15, 96, 7, color=MUTED)
-        text_fit(dates[-1], x1-75, axis_y-15, 75, 7, color=MUTED)
-        y = axis_y-24
-
     invested = sum(row['invested'] for row in holdings)
     value = sum(row['value'] for row in holdings)
     pnl = value - invested
@@ -348,10 +249,19 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
     insights = diagnose_portfolio(holdings)
     exposures = industry_exposure(holdings, peers)
     ratios = weighted_secondary_portfolio_ratios(holdings, companies)
+    sectors = sorted(((name, amount) for name, amount in review['sectors'].items() if amount),
+                     key=lambda item: (-item[1], item[0]))
+    sector_summary = sectors[:3]
+    financial = next((sector for sector in sectors if sector[0] == 'Financial Services'), None)
+    if financial and financial not in sector_summary:
+        sector_summary[-1] = financial
+    benchmark_gap = None
+    if has_risk and risk.get('chart_nifty_change_pct') is not None:
+        benchmark_gap = round(risk['chart_portfolio_change_pct'] - risk['chart_nifty_change_pct'], 1)
     by_company = {entry['symbol']: entry for entry in companies}
     stamp = datetime.now(IST).strftime('%d %b %Y %H:%M IST')
 
-    # PAGE 1: meaningful quantitative summary; all source data is verified.
+    # PAGE 1: verified prices and exposure, followed by labeled secondary ratios.
     new_page('01 / PORTFOLIO DASHBOARD', 'Generated {} | As-of: completed daily closing prices'.format(stamp))
     # Research-style full-width financial table; amounts are never abbreviated.
     subhead('YOUR MONEY AT A GLANCE | PORTFOLIO SUMMARY')
@@ -369,47 +279,46 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         pdf.line(left, y + 13, right, y + 13)
     line('This is a paper gain/loss, not money received from selling.', 8, leading=12, color=MUTED)
     line('This report describes evidence; it does not choose investments for you.', 8, leading=12, color=MUTED)
-    if companies:
-        subhead('VALUE-WEIGHTED PORTFOLIO FUNDAMENTALS (SECONDARY)')
-        pe_ratio, roe_ratio = ratios.get('pe'), ratios.get('roe')
-        pe = '{:.2f}x'.format(pe_ratio['value']) if pe_ratio else 'Unavailable'
-        roe = '{:.2f}%'.format(roe_ratio['value']) if roe_ratio else 'Unavailable'
-        line('Portfolio P/E: {} | Portfolio ROE: {}'.format(pe, roe), 9.2, True)
-        pe_coverage = '{:.1f}%'.format(pe_ratio['coverage_pct']) if pe_ratio else '0%'
-        roe_coverage = '{:.1f}%'.format(roe_ratio['coverage_pct']) if roe_ratio else '0%'
-        line('Value coverage: P/E {} | ROE {}. Weighted arithmetic means.'.format(
-            pe_coverage, roe_coverage), 8)
-        proxy = ratios.get('pe_earnings_proxy')
-        line('Earnings-yield P/E proxy: {} | Full positive P/E coverage required.'.format(
-            '{:.2f}x'.format(proxy) if proxy is not None else 'Unavailable'), 8, leading=12)
-        line('Screener.in secondary; issuer financials NOT reconciled.', 8, color=MUTED)
-    if len(top) > 5:
-        line('WHAT NEEDS YOUR ATTENTION | EXECUTIVE DIAGNOSIS (PRICE-BASED)', 8, True, 12, NAVY)
+    subhead('WHAT NEEDS YOUR ATTENTION | EXECUTIVE DIAGNOSIS')
+    if benchmark_gap is not None:
+        direction = ('underperformance' if benchmark_gap < 0 else
+                     'outperformance' if benchmark_gap > 0 else 'parity')
+        line('Historical {} vs Nifty 50: {:.1f} percentage points.'.format(
+            direction, abs(benchmark_gap)), 10, True, 15, RED if benchmark_gap < 0 else INK)
+        line('Matched {} sessions: fixed holdings {:+.1f}% | Nifty 50 {:+.1f}% (price only).'.format(
+            risk.get('chart_coverage', len(risk['chart_portfolio'])),
+            risk['chart_portfolio_change_pct'], risk['chart_nifty_change_pct']), 8, leading=12)
+        if benchmark_gap < 0:
+            line('Review the historical drawdown and check corporate actions before attributing the gap.',
+                 8, leading=12)
     else:
-        subhead('WHAT NEEDS YOUR ATTENTION | EXECUTIVE DIAGNOSIS (PRICE-BASED)')
+        line('Nifty 50 comparison unavailable on verified matching dates.', 8, leading=12, color=MUTED)
     biggest = top[0]
-    line('{} positions | Largest: {} at {:.1f}% of value.'.format(
-        len(holdings), biggest['symbol'], biggest['weight']), 9)
+    line('Largest holding: {} at {:.1f}% | A 10% fall in this holding alone would reduce value by {:.2f}%.'.format(
+        biggest['symbol'], biggest['weight'], insights['largest_stress_portfolio_pct']),
+        8.8, True, 14, RED if biggest['weight'] > 40 else INK)
     if biggest['weight'] > 40:
-        line('Concentration warning: a single holding exceeds the illustrative 40% threshold.', 9,
-             color=RED)
+        line('Single holding above the illustrative 40% concentration threshold.', 8, leading=12, color=RED)
     below50 = [row['symbol'] for row in top if row.get('ema50') is not None
                and float(row['close']) < float(row['ema50'])]
-    losses = [row['symbol'] for row in top if float(row['pnl']) < 0]
+    losses = sum(float(row['pnl']) < 0 for row in top)
     line('Below EMA50: {} | Unrealised loss: {} of {} holdings.'.format(
-        ', '.join(below50) or 'None', len(losses), len(top)), 8, leading=12)
-    if exposures:
-        line('Largest industry: {} ({:.1f}% of value).'.format(
-            exposures[0]['industry'], exposures[0]['weight']), 8, leading=12)
-    if has_risk and risk.get('chart_nifty_change_pct') is not None:
-        gap = risk['chart_portfolio_change_pct'] - risk['chart_nifty_change_pct']
-        line('Fixed-holdings vs Nifty 50: {:+.1f} percentage points (matched dates).'.format(
-            gap), 8, leading=12, color=RED if gap < 0 else INK)
+        ', '.join(below50) or 'None', losses, len(top)), 8, leading=12)
+    if below50:
+        line('Check recent issuer disclosures for these positions, starting with {}.'.format(
+            below50[0]), 8, leading=12)
+    line('CURRENT SECTOR ALLOCATION | SHARE OF PORTFOLIO VALUE', 8, True, 13, NAVY)
+    line(' | '.join('{} {:.1f}%'.format(name, 100 * amount / review['total'])
+                    for name, amount in sector_summary), 8.5, True, 14)
+    largest_sector = next((name for name, _ in sectors if name != UNKNOWN), None)
+    if largest_sector:
+        line('Review shared exposure within {} and compare it with your portfolio limits.'.format(
+            largest_sector), 8, leading=12)
     if len(top) > 5:
         line('CURRENT HOLDING ALLOCATION', 8, True, 12, NAVY)
     else:
         subhead('CURRENT HOLDING ALLOCATION')
-    bar_step = 17 if len(top) > 5 else 32
+    bar_step = 15 if len(top) > 5 else 25
     for row in top:
         pct = float(row['weight'])
         text_fit(row['symbol'], left, y - 1, 86, 9, True, INK)
@@ -433,6 +342,21 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         line('Largest gain: {} | Largest loss: {}'.format(
             '{} (+{})'.format(gain[0], money(gain[1])) if gain else 'None',
             '{} ({})'.format(loss[0], money(loss[1])) if loss else 'None'), 8.2)
+
+    if any(ratios.values()):
+        subhead('VALUE-WEIGHTED PORTFOLIO FUNDAMENTALS (SECONDARY)')
+        pe_ratio, roe_ratio = ratios.get('pe'), ratios.get('roe')
+        pe = '{:.2f}x'.format(pe_ratio['value']) if pe_ratio else 'Unavailable'
+        roe = '{:.2f}%'.format(roe_ratio['value']) if roe_ratio else 'Unavailable'
+        line('Portfolio P/E: {} | Portfolio ROE: {}'.format(pe, roe), 9.2, True)
+        pe_coverage = '{:.1f}%'.format(pe_ratio['coverage_pct']) if pe_ratio else '0%'
+        roe_coverage = '{:.1f}%'.format(roe_ratio['coverage_pct']) if roe_ratio else '0%'
+        line('Value coverage: P/E {} | ROE {}. Weighted arithmetic means.'.format(
+            pe_coverage, roe_coverage), 8)
+        proxy = ratios.get('pe_earnings_proxy')
+        line('Earnings-yield P/E proxy: {} | Full positive P/E coverage required.'.format(
+            '{:.2f}x'.format(proxy) if proxy is not None else 'Unavailable'), 8, leading=12)
+        line('Screener.in secondary. Portfolio ratios lack issuer reconciliation.', 8, color=MUTED)
 
     # Five holding cards per page, no omitted stocks.
     for part in range(holding_pages):
@@ -491,11 +415,12 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
             text_fit(priority, right - 115, card_top - 103, 100, 7, True, WHITE)
             y = min(card_top - 118, y - 7)
 
-    # PAGE 3: sample coverage, vetted signals and non-vetted comparisons separately.
+    # Peer page: coverage, qualification and comparable history.
     new_page('{:02d} / NIFTY 500 INDUSTRY-PEER WATCHLIST'.format(2 + holding_pages),
              'Same-industry comparisons require official index membership and verified dated histories.')
     subhead('WHAT WAS ACTUALLY SCREENED')
-    if peers.get('status') == 'SCREENED':
+    screen_status = peers.get('status')
+    if screen_status == 'SCREENED':
         line('Official constituents: {} | Same-industry pool: {} | Screened: {} | Fresh: {}'.format(
             peers['universe'], peers['pool'], peers['screened'], peers['fresh']), 9)
         line('Moderate technical screen qualified: {}; up to 3 per industry shown.'.format(
@@ -562,13 +487,23 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
                 row['symbol'], row['industry'], money(row['close']),
                 row['return20'], row['rsi14'], row['date']), 8, leading=13)
             shown += 1
-        if not shown:
-            line('No additional fresh, fully verified peer history available.', 9)
-        line('These comparisons have NOT passed the full moderate technical screen.', 8, color=RED)
+        if shown:
+            line('These comparisons did not qualify for the moderate technical screen.', 8, color=MUTED)
+        elif comparisons:
+            line('Further verified comparisons appear in company research where dates match.', 8)
+        else:
+            line('No additional verified peer history available.', 8)
         line('Industry labels are broad NSE categories, not proof of direct competition.', 8,
              color=MUTED)
     else:
-        line('Unavailable: official membership, same-industry peers or fresh data not verified.', 9)
+        if screen_status == 'NO_SAME_INDUSTRY_PEERS':
+            line('Official roster verified. No eligible peers in the classified industries.', 9)
+        elif peers.get('roster_verified'):
+            pool = peers.get('pool')
+            coverage = '0 of {} peers attempted.'.format(pool) if pool else 'Peer pool count unavailable.'
+            line('Official roster verified. Screening did not run. ' + coverage, 9)
+        else:
+            line('Unavailable: official membership could not be verified.', 9)
         subhead('CURRENT INDUSTRY ALLOCATION')
         if exposures:
             line('Official roster labels; weighted by verified current value, not target allocation.', 8)
@@ -580,10 +515,11 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
             line('Broad sector: Unknown / unclassified = 100% of current value ({}).'.format(
                 money(review["total"])), 8, color=MUTED)
     subhead('INTERPRETING THE SHORTLIST')
+    if screen_status == 'SCREENED':
+        line('{} of {} same-industry peers attempted.'.format(
+            peers['screened'], peers['pool']), 8)
     if not appendix:
-        line('Model portfolio unavailable: no approved model and selected profile for this report.', 8)
-    line('NOT a ranking of all 500 companies; {} of {} same-industry peers attempted.'.format(
-        peers.get('screened', 0), peers.get('pool', 0)), 8)
+        line('Model portfolio: submit a risk preference and horizon, e.g. Model medium 36.', 8)
     line('Technical strength is not fundamental quality, suitability or expected returns.', 8)
     line('Candidates are for further research; no automatic replacement or order.', 8)
 
@@ -634,7 +570,7 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
     secondary = sum(1 for item in companies
                     if (item.get('financial') or {}).get('status') == 'SECONDARY')
     if secondary:
-        line('Fundamentals: Screener.in secondary data for {}/{} holdings; filings NOT reconciled.'.format(
+        line('Fundamentals: Screener.in secondary data for {}/{} holdings. See company filing checks.'.format(
             secondary, len(holdings)), 8)
     else:
         line('Fundamentals: issuer and secondary financial facts unavailable.', 8)
@@ -730,12 +666,28 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         if finance.get('status') == 'SECONDARY':
             line('Source: Screener.in (secondary); {} | FY: {}.'.format(
                 finance.get('scope', 'unknown'), finance.get('annual_period','unknown')), 8)
-            line('Retrieved UTC: {} | Issuer filing reconciliation: NO.'.format(
-                str(finance.get('retrieved_utc','unavailable'))[:24]), 8, color=RED)
+            line('Retrieved UTC: {} | Annual figures and ratios are secondary.'.format(
+                str(finance.get('retrieved_utc','unavailable'))[:24]), 8, color=MUTED)
             quarter = finance.get('latest_quarter')
             if quarter:
                 line('Latest secondary quarter {} | Revenue Rs {:.2f} Cr | Profit Rs {:.2f} Cr'.format(
                     quarter['period'], quarter['revenue'], quarter['profit']), 8, leading=12)
+                filing = finance.get('quarter_filing')
+                if filing:
+                    matched = filing['status'] == 'partial_match'
+                    if matched:
+                        line('Issuer filing match: quarterly revenue and profit (within Rs 0.55 Cr).',
+                             8, True, 12)
+                    else:
+                        line('Issuer filing discrepancy: use the cited filing to review these secondary figures.',
+                             8, True, 12, RED)
+                    filing_label = 'NSE filing {} | {} | {} (open source)'.format(
+                        filing['filed'], filing['scope'], filing['assurance'])
+                    pdf.linkURL(filing['source_url'], (left, y - 2, left + 290, y + 8), relative=0)
+                    line(filing_label, 8, leading=12, color=BLUE)
+                else:
+                    line('Issuer filing comparison unavailable for this quarter and reporting scope.',
+                         8, leading=12, color=MUTED)
             metrics = (finance.get('metrics') or [])[:10]
             # Two balanced columns retain every printed figure without
             # overflowing the hard 10-page private-report envelope.
@@ -794,6 +746,9 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         if preferences:
             line(f'Selected profile: {preferences[0]} risk | {preferences[1]} months', 8)
         line(review["status"], 10, True)
+        if not preferences:
+            line('Submit Model medium 36 for a 36-month example. Risk choices: low, medium or high.', 8)
+            line('Horizon choices: 6, 18, 36 or 60 months. A reviewed release is required.', 8)
         subhead('CURRENT HOLDINGS AND ROSTER INDUSTRY')
         labels = (peers.get("held_industries") or {}) if peers.get("roster_verified") is True else {}
         for row in holdings:

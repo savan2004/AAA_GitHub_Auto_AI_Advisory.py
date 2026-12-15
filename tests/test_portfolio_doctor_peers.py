@@ -99,6 +99,7 @@ class Nifty500ResearchTests(unittest.TestCase):
             self.assertIsNotNone(candidate["return20"])
 
     def test_production_batches_preserve_results_after_timeout(self):
+        from contextlib import nullcontext
         from unittest.mock import patch
         from portfolio_doctor_live import OptionalReviewTimeout
         roster = members()
@@ -112,7 +113,8 @@ class Nifty500ResearchTests(unittest.TestCase):
         def evaluator(sym, frame, profile, asof):
             return {"sym": sym, "score": 85, "ltp": 100.0,
                     "asof": "2026-11-17"}
-        with patch("market_data.bulk_history", side_effect=fetch):
+        with patch("market_data.bulk_history", side_effect=fetch), \
+             patch("portfolio_doctor_live.optional_review_deadline", side_effect=lambda _: nullcontext()):
             result = research_industry_peers(
                 [{"symbol": "SJVN"}], members=roster, evaluator=evaluator, now=NOW,
                 reference_fetcher=lambda day, symbols: {
@@ -123,6 +125,23 @@ class Nifty500ResearchTests(unittest.TestCase):
         self.assertEqual(result["qualified"], 16)
         self.assertEqual(result["failure_counts"]["PRICE_PROVIDER_UNAVAILABLE"], 7)
         self.assertTrue(result["candidates"])
+
+    def test_zero_budget_reports_pool_without_marking_screen_as_run(self):
+        result = research_industry_peers(
+            [{"symbol": "SJVN"}], members=members(), evaluator=self.fail,
+            now=NOW, budget_seconds=0, reference_fetcher=self.fail)
+        self.assertEqual(result["status"], "NOT_RUN")
+        self.assertEqual((result["screened"], result["unattempted"]), (0, 3))
+
+    def test_dossiers_can_use_observations_beyond_watchlist_cap(self):
+        roster = members()
+        roster.update({key: "Power" for key in list(roster)[:4]})
+        result = research_industry_peers(
+            [{"symbol": "SJVN"}], members=roster, now=NOW,
+            history_fetcher=lambda symbols: {key: candles() for key in symbols},
+            evaluator=lambda *args, **kwargs: None)
+        self.assertEqual(len(result["comparisons"]), 3)
+        self.assertEqual(len(result["company_comparisons"]), 7)
 
     def test_latest_official_peer_bar_is_required_when_reference_is_supplied(self):
         official = candles().iloc[-1].to_dict()
@@ -162,7 +181,7 @@ class Nifty500ResearchTests(unittest.TestCase):
         self.assertIn("NIFTY 500 INDUSTRY-PEER WATCHLIST", text)
         self.assertIn("NTPC", text)
         self.assertIn("Screened: 8", text)
-        self.assertIn("NOT a ranking of all 500 companies", text)
+        self.assertIn("8 of 25 same-industry peers attempted.", text)
         self.assertIn("no automatic replacement or order", text)
 
     def test_report_still_returns_pdf_when_peer_data_unavailable(self):

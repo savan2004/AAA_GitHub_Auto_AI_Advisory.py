@@ -701,7 +701,7 @@ def _safe_peer_watchlist(recs, *, budget_seconds=33):
             and not str(row.get("price_source", "")).startswith("BSE:")
             and row["symbol"] in members
         }
-        fallback = {"status": "UNAVAILABLE", "universe": len(members),
+        fallback = {"status": "NOT_RUN", "universe": len(members),
                     "held_industries": matched, "roster_verified": True, **provenance}
         try:
             # Each peer batch has its own deadline and retains earlier evidence.

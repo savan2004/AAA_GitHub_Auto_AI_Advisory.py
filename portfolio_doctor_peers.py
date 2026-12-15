@@ -284,19 +284,21 @@ def research_industry_peers(holdings, *, members=None, history_fetcher=None,
 
     out["qualified"] = len(qualified)
     out["candidates"] = chosen
-    selected = {row["symbol"] for row in chosen}
+    qualified_symbols = {row["symbol"] for row in qualified}
+    all_observations = []
     observations = []
     # Show nonqualifying comparisons first from the highest-weight industry,
     # rather than exhausting the page with the first roster industry.
     for industry in industries:
         ordered = sorted((row for row in comparisons
-                          if row["industry"] == industry and row["symbol"] not in selected),
+                          if row["industry"] == industry and row["symbol"] not in qualified_symbols),
                          key=lambda row: (-row["return20"], row["symbol"]))
         observations.extend(ordered[:MAX_PER_INDUSTRY])
+        all_observations.extend(ordered)
     out["comparisons"] = observations[:MAX_RESULTS]
     # Carry qualified rows outside the display cap as qualified, not as failed
     # comparisons; preserve exact-date evidence for every covered industry.
-    out["company_comparisons"] = qualified + observations
+    out["company_comparisons"] = qualified + all_observations
     out["failure_counts"] = failures
-    out["status"] = "SCREENED"
+    out["status"] = "SCREENED" if attempted else "NOT_RUN"
     return out

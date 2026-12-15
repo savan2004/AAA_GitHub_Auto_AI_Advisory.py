@@ -61,7 +61,7 @@ def _atr_pct(frame, closes):
     return round(100 * sum(ranges) / 14 / closes[-1], 2)
 
 
-def _financial_evidence(fund):
+def _financial_evidence(fund, *, nse_symbol=None):
     """Only externally labelled metrics; zero never means a missing value."""
     if (not isinstance(fund, dict) or fund.get("status") != "PARTIAL"
             or fund.get("source") != "Screener.in (secondary)"
@@ -119,8 +119,22 @@ def _financial_evidence(fund):
                                           "profit": profit}
         except (ValueError, TypeError, KeyError):
             pass
+    filing = None
+    if latest_quarter and nse_symbol:
+        year, quarter_end = latest_quarter["period"][:4], latest_quarter["period"][5:]
+        month = {"03-31": "Mar", "06-30": "Jun", "09-30": "Sep", "12-31": "Dec"}.get(quarter_end)
+        from research_filing_evidence import reconcile_official_quarter
+        result = reconcile_official_quarter(nse_symbol, {
+            "scope": fund["scope"],
+            "quarters": [{"label": f"{month} {year}" if month else None,
+                          "revenue": latest_quarter["revenue"],
+                          "net_profit": latest_quarter["profit"]}],
+        })
+        if result["status"] in ("partial_match", "mismatch"):
+            filing = result
     return {
         "latest_quarter": latest_quarter,
+        "quarter_filing": filing,
         "status": "SECONDARY" if values else "UNAVAILABLE",
         "metrics": values,
         "scope": fund["scope"], "source": fund["source"],
@@ -150,7 +164,10 @@ def prepare_company_pages(holdings, frames, *, fundamentals=None,
             "symbol": sym, "date": str(row["date"]),
             "industry": str(industries.get(sym) or "Industry not independently classified")[:60],
             "status": "UNAVAILABLE", "financial": _financial_evidence(
-                fundamentals.get(sym)), "chart": [], "chart_dates": [],
+                fundamentals.get(sym),
+                nse_symbol=sym if row.get("exchange", "NSE") == "NSE"
+                and not str(row.get("price_source", "")).startswith("BSE:") else None),
+            "chart": [], "chart_dates": [],
         }
         try:
             frame = verified_completed_daily_frame(frames.get(sym), now=now)
