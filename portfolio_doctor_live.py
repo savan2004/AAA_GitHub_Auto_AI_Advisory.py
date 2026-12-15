@@ -703,8 +703,8 @@ def _safe_peer_watchlist(recs):
         fallback = {"status": "UNAVAILABLE", "universe": len(members),
                     "held_industries": matched, "roster_verified": True, **provenance}
         try:
-            with optional_review_deadline(26):
-                result = research_industry_peers(recs, members=members)
+            # Each peer batch has its own deadline and retains earlier evidence.
+            result = research_industry_peers(recs, members=members, budget_seconds=24)
             if isinstance(result, dict):
                 result["held_industries"] = matched
                 result["roster_verified"] = True
