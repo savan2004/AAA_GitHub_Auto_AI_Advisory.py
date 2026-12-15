@@ -512,7 +512,10 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
                  chart_width - 24, 7.2, color=MUTED)
     y = panel_top - panel_height - 14
     line('CURRENT HOLDING ALLOCATION', 8, True, 12, NAVY)
-    bar_step = 14 if len(top) > 5 else 24
+    # Keep the five-position dashboard compact enough for the standard page.
+    # A 24pt row step pushed the risk-enabled five-stock report onto an
+    # unnumbered continuation page, causing the worker's strict PDF gate to fail.
+    bar_step = 14
     for row in top:
         pct = float(row['weight'])
         text_fit(row['symbol'], left, y - 1, 86, 9, True, INK)
