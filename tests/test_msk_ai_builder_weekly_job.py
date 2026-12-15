@@ -83,6 +83,65 @@ class WeeklyJobTests(unittest.TestCase):
         self.assertEqual(summary["historical_audit"]["status"],"AUDIT_OR_STORAGE_FAILED")
         self.assertEqual(summary["publication_status"],"WITHHELD")
 
+    def test_same_week_scheduled_job_resumes_without_replacing_head(self):
+        bank=Mock()
+        result=SimpleNamespace(status="SKIPPED_ALREADY_REVIEWED",attempted=(),
+            companies=(),failures={},primary_checks=(),primary_rejections=(),reserves=())
+        with patch("msk_ai_builder_weekly_job.stage_week",return_value=(result,None)), \
+             patch("msk_ai_builder_weekly_job._resume_staged_history",
+                   return_value={"status":"INCOMPLETE","publication_status":"WITHHELD"}) as resume:
+            summary=run_weekly_job(environ={"MSK_BUILDER_WEEKLY_JOB_ENABLED":"1"},
+                bank_factory=Mock(return_value=bank),resume_history=True)
+        resume.assert_called_once()
+        self.assertEqual(resume.call_args.args,(bank,))
+        self.assertEqual(summary["historical_audit"]["status"],"INCOMPLETE")
+        bank.replace.assert_not_called()
+
+    def test_completed_diagnostic_is_not_refetched_or_published(self):
+        from msk_ai_builder_weekly_job import _resume_staged_history
+        bank=Mock()
+        bank.read_for_review.return_value=("version",{"publication_status":"WITHHELD",
+            "companies":[{}]})
+        bank.read_recovery_memory.return_value=("digest",{"matched":8,"requested":8,
+            "publication_status":"WITHHELD","production_ready":False})
+        with patch("msk_ai_builder_evidence.collect_secondary") as collect:
+            result=_resume_staged_history(bank,budget=120)
+        collect.assert_not_called()
+        self.assertEqual(result["status"],"ALREADY_MATCHED_ONLY")
+        self.assertEqual(result["publication_status"],"WITHHELD")
+        bank.replace.assert_not_called()
+
+    def test_revision_requires_new_review_and_never_mutates_snapshot(self):
+        from dataclasses import replace
+        from msk_ai_builder_weekly_job import _resume_staged_history
+        bank=Mock()
+        fresh=provider("TEST001",9)
+        def values(rows):
+            return [{"end":p.end.isoformat(),"revenue_cr":str(p.revenue_cr),
+                "profit_cr":str(p.profit_cr)} for p in rows]
+        record={"symbol":"TEST001","isin":"INE000000001","scope":fresh.scope,
+                "financial_source_url":fresh.source_url,"annual":values(fresh.annual),
+                "quarterly":values(fresh.quarterly)}
+        bank.read_for_review.return_value=("version",{"publication_status":"WITHHELD",
+            "companies":[record]})
+        bank.read_recovery_memory.return_value=None
+        revised=replace(fresh,quarterly=fresh.quarterly[:-1]+(
+            replace(fresh.quarterly[-1],profit_cr=fresh.quarterly[-1].profit_cr+1),))
+        with patch("msk_ai_builder_evidence.collect_secondary",return_value=revised), \
+             patch("msk_ai_builder_diagnostics.diagnose_quarter") as verify:
+            result=_resume_staged_history(bank,budget=120)
+        verify.assert_not_called()
+        self.assertEqual(result["status"],"SNAPSHOT_REVISION_REVIEW_REQUIRED")
+        bank.save_recovery_memory.assert_not_called()
+        bank.replace.assert_not_called()
+
+    def test_cli_incomplete_audit_is_not_green(self):
+        from msk_ai_builder_weekly_job import main
+        with patch("msk_ai_builder_weekly_job.run_weekly_job",return_value={
+            "status":"SKIPPED_ALREADY_REVIEWED","historical_audit":{"status":"INCOMPLETE"}}) as run:
+            self.assertEqual(main(),1)
+        run.assert_called_once_with(resume_history=True)
+
     def test_same_session_week_skips_before_provider_calls(self):
         bank, roster, closes = Mock(), Mock(), Mock()
         bank.read_for_review.return_value = ("old", {"close_date": CLOSE.isoformat()})

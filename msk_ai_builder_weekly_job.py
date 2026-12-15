@@ -29,7 +29,72 @@ def _audit_staged_history(bank, result, version, *, budget):
             "publication_status":"WITHHELD"}
 
 
-def run_weekly_job(*, environ=None, bank_factory=build_weekly_bank, refresh=None):
+def _resume_staged_history(bank, *, budget):
+    """Recover the same immutable staging snapshot without reranking or moving head.
+
+    Fresh secondary values and exact latest-quarter receipts are required.
+    Historical memory is diagnostic, never an approval or a current price.
+    """
+    from datetime import date
+    from decimal import Decimal
+    from types import SimpleNamespace
+    from msk_ai_builder_bank import StagedCompany
+    from msk_ai_builder_primary import IndexMember
+    from msk_ai_builder_evidence import collect_secondary
+    from msk_ai_builder_diagnostics import diagnose_quarter
+
+    version, snapshot = bank.read_for_review()
+    if snapshot.get("publication_status") != "WITHHELD":
+        raise BankError("RECOVERY_SNAPSHOT_INVALID")
+    memory = bank.read_recovery_memory(version)
+    if memory is not None:
+        digest, stored = memory
+        if (stored.get("publication_status") == "WITHHELD"
+                and stored.get("requested") == stored.get("matched") == len(snapshot["companies"])*8
+                and stored.get("production_ready") is False):
+            return {"status":"ALREADY_MATCHED_ONLY","matched":stored["matched"],
+                    "requested":stored["requested"],"recovery_digest":digest,
+                    "publication_status":"WITHHELD"}
+    started = time.monotonic()
+    companies, checks = [], []
+    expected = snapshot.get("companies")
+    if not isinstance(expected,list) or not 1 <= len(expected) <= 20:
+        raise BankError("RECOVERY_SNAPSHOT_INVALID")
+    for row in expected:
+        remaining = budget - (time.monotonic()-started)
+        if remaining < 15:
+            return {"status":"DEFERRED_BUDGET","publication_status":"WITHHELD"}
+        member = IndexMember(row["symbol"],row["isin"])
+        fresh = collect_secondary(member.symbol,timeout=min(9,max(1,remaining/3)))
+        def values(periods):
+            return [(p.end.isoformat(),Decimal(str(p.revenue_cr)),Decimal(str(p.profit_cr))) for p in periods]
+        def stored_values(periods):
+            return [(p["end"],Decimal(p["revenue_cr"]),Decimal(p["profit_cr"])) for p in periods]
+        if (fresh.symbol != member.symbol or fresh.scope != row["scope"]
+                or fresh.eligible_for_selection or fresh.source_url != row["financial_source_url"]
+                or values(fresh.annual) != stored_values(row["annual"])
+                or values(fresh.quarterly) != stored_values(row["quarterly"])):
+            # Do not silently attach revised figures to a prior snapshot.
+            return {"status":"SNAPSHOT_REVISION_REVIEW_REQUIRED","publication_status":"WITHHELD"}
+        obs = diagnose_quarter(member,fresh)
+        if obs.get("status") != "LATEST_QUARTER_MATCHED_ONLY":
+            return {"status":"RECOVERY_LATEST_UNVERIFIED","reason":obs.get("status"),
+                    "publication_status":"WITHHELD"}
+        companies.append(StagedCompany(member,row["sector"],row["company_name"],fresh,
+            date.fromisoformat(row["close_date"]),Decimal(row["close_rupees"]),row["price_source_url"]))
+        checks.append(obs)
+    remaining = int(budget - (time.monotonic()-started))
+    if remaining < 1:
+        return {"status":"DEFERRED_BUDGET","publication_status":"WITHHELD"}
+    # Never attach results to a replacement head selected during recovery.
+    if bank.read_for_review()[0] != version:
+        return {"status":"RECOVERY_HEAD_CHANGED","publication_status":"WITHHELD"}
+    return _audit_staged_history(bank,SimpleNamespace(companies=tuple(companies),
+        primary_checks=tuple(checks)),version,budget=min(240,remaining))
+
+
+def run_weekly_job(*, environ=None, bank_factory=build_weekly_bank, refresh=None,
+                   resume_history=False):
     env = os.environ if environ is None else environ
     flag = env.get("MSK_BUILDER_WEEKLY_JOB_ENABLED", "0")
     if flag == "0":
@@ -56,6 +121,11 @@ def run_weekly_job(*, environ=None, bank_factory=build_weekly_bank, refresh=None
                     history={"status":"AUDIT_OR_STORAGE_FAILED","publication_status":"WITHHELD"}
     else:
         result, version = refresh(bank, once_per_week=True)
+    if resume_history and refresh is None and result.status=="SKIPPED_ALREADY_REVIEWED":
+        try:
+            history=_resume_staged_history(bank,budget=max(1,min(480,int(540-(time.monotonic()-started)))))
+        except Exception:
+            history={"status":"AUDIT_OR_STORAGE_FAILED","publication_status":"WITHHELD"}
     return {
         "status": result.status,
         "publication_status": "WITHHELD",
@@ -72,13 +142,14 @@ def run_weekly_job(*, environ=None, bank_factory=build_weekly_bank, refresh=None
 
 def main():
     try:
-        summary = run_weekly_job()
+        summary = run_weekly_job(resume_history=True)
     except Exception:
         # Connection/provider exceptions may contain private connection details.
         print(json.dumps({"status": "REFRESH_FAILED", "publication_status": "WITHHELD"}))
         return 1
     print(json.dumps(summary, sort_keys=True))
-    if (summary.get("historical_audit") or {}).get("status") in ("AUDIT_OR_STORAGE_FAILED","DEFERRED_BUDGET"):
+    history=summary.get("historical_audit")
+    if history is not None and history.get("status") not in ("MATCHED_ONLY","ALREADY_MATCHED_ONLY"):
         return 1
     return 0 if summary["status"] in (
         "DISABLED", "SKIPPED_ALREADY_REVIEWED", "INTERNAL_SECONDARY_STAGING"
