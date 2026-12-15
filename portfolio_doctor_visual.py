@@ -379,6 +379,9 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         roe_coverage = '{:.1f}%'.format(roe_ratio['coverage_pct']) if roe_ratio else '0%'
         line('Value coverage: P/E {} | ROE {}. Weighted arithmetic means.'.format(
             pe_coverage, roe_coverage), 8)
+        proxy = ratios.get('pe_earnings_proxy')
+        line('Earnings-yield P/E proxy: {} | Full positive P/E coverage required.'.format(
+            '{:.2f}x'.format(proxy) if proxy is not None else 'Unavailable'), 8, leading=12)
         line('Screener.in secondary; issuer financials NOT reconciled.', 8, color=MUTED)
     if len(top) > 5:
         line('WHAT NEEDS YOUR ATTENTION | EXECUTIVE DIAGNOSIS (PRICE-BASED)', 8, True, 12, NAVY)
@@ -729,6 +732,10 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
                 finance.get('scope', 'unknown'), finance.get('annual_period','unknown')), 8)
             line('Retrieved UTC: {} | Issuer filing reconciliation: NO.'.format(
                 str(finance.get('retrieved_utc','unavailable'))[:24]), 8, color=RED)
+            quarter = finance.get('latest_quarter')
+            if quarter:
+                line('Latest secondary quarter {} | Revenue Rs {:.2f} Cr | Profit Rs {:.2f} Cr'.format(
+                    quarter['period'], quarter['revenue'], quarter['profit']), 8, leading=12)
             metrics = (finance.get('metrics') or [])[:10]
             # Two balanced columns retain every printed figure without
             # overflowing the hard 10-page private-report envelope.
