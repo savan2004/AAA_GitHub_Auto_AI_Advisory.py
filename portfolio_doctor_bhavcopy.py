@@ -42,7 +42,7 @@ def _csv_day(raw):
     return None
 
 
-def recover_official_archive_transport(day, wanted, *, opener=None):
+def recover_official_archive_transport(day, wanted, *, opener=None, max_symbols=MAX_STOCKS):
     """Deterministic recovery of transport failures, not an AI price estimate.
 
     Reuse the central V4's successful bounded urllib transport contract.
@@ -94,13 +94,13 @@ def recover_official_archive_transport(day, wanted, *, opener=None):
             first = FINAL_ARCHIVE_HOSTS[0] + "/content/cm/" + url.rsplit("/",1)[-1]
             def archive_bytes(candidate, **kwargs):
                 return SimpleNamespace(ok=candidate == first,content=bytes(chunks) if candidate == first else b"")
-            return fetch_nse_bhavcopy_rows(day,wanted,get=archive_bytes)
+            return fetch_nse_bhavcopy_rows(day,wanted,get=archive_bytes,max_symbols=max_symbols)
         except (URLError,OSError,ValueError,TypeError,AttributeError):
             continue
     return {}
 
 
-def fetch_nse_bhavcopy_rows(day, wanted, *, get=None):
+def fetch_nse_bhavcopy_rows(day, wanted, *, get=None, max_symbols=MAX_STOCKS):
     """Read an official public NSE equity CSV, retaining only requested symbols.
 
     The remote URL and request headers are reused from the already working
@@ -117,7 +117,7 @@ def fetch_nse_bhavcopy_rows(day, wanted, *, get=None):
     except Exception:
         return {}
     symbols = {str(sym).strip().upper() for sym in (wanted or [])}
-    if not symbols or len(symbols) > MAX_STOCKS:
+    if not symbols or not MAX_STOCKS <= max_symbols <= 180 or len(symbols) > max_symbols:
         return {}
     url = _BHAV_URL.format(d=day.strftime("%d%m%Y"))
     allow_recovery = get is None
@@ -145,7 +145,7 @@ def fetch_nse_bhavcopy_rows(day, wanted, *, get=None):
                 if getattr(resp, "ok", False):
                     break
             else:
-                return recover_official_archive_transport(day,symbols) if allow_recovery else {}
+                return recover_official_archive_transport(day,symbols,max_symbols=max_symbols) if allow_recovery else {}
             payload = resp.content
             if not 0 < len(payload) <= 4_000_000:
                 return {}
