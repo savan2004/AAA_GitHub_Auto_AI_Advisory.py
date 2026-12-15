@@ -2337,9 +2337,13 @@ def swing_btn(m):
                     chunk += line + "\n"
                 if chunk.strip():
                     safe_send(chat_id, chunk)
-        except Exception as e:
-            logger.error(f"Swing err: {e}", exc_info=True)
-            safe_send(chat_id, f"❌ Error: {e}")
+        except Exception as exc:
+            # Provider/internal exception text must never become customer
+            # output. Keep the route fail-closed and log only the type.
+            logger.error("Swing err: %s", type(exc).__name__, exc_info=True)
+            safe_send(chat_id,
+                      "⛔ NO TRADE: Verified swing data could not be processed. "
+                      "No setup issued; please retry later.")
 
     executor.submit(_run)
 
