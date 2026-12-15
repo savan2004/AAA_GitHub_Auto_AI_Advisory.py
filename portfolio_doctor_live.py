@@ -679,7 +679,7 @@ def build_optional_pdf(recs, frames, *, seconds=20, peers=None):
         return render_advanced_pdf(review)
 
 
-def _safe_peer_watchlist(recs):
+def _safe_peer_watchlist(recs, *, budget_seconds=33):
     # An unavailable index roster or provider may never prevent a verified
     # holdings-only PDF. The worker already suppresses all sensitive logs.
     try:
@@ -690,7 +690,8 @@ def _safe_peer_watchlist(recs):
         # Classification is independent of historical peer screening. Keep
         # validated roster labels even if the optional OHLCV screen times out.
         provenance = {}
-        with optional_review_deadline(9):
+        started = time.monotonic()
+        with optional_review_deadline(min(9, budget_seconds)):
             members = official_nifty500_industries(provenance=provenance)
         if not isinstance(members, dict) or not MIN_MEMBERS <= len(members) <= MAX_MEMBERS:
             return None
@@ -704,7 +705,8 @@ def _safe_peer_watchlist(recs):
                     "held_industries": matched, "roster_verified": True, **provenance}
         try:
             # Each peer batch has its own deadline and retains earlier evidence.
-            result = research_industry_peers(recs, members=members, budget_seconds=24)
+            remaining = max(0, min(24, budget_seconds - (time.monotonic() - started)))
+            result = research_industry_peers(recs, members=members, budget_seconds=remaining)
             if isinstance(result, dict):
                 result["held_industries"] = matched
                 result["roster_verified"] = True
@@ -790,7 +792,7 @@ def worker_main(filename):
         elif (advanced and not os.getenv("MSK_DOCTOR_PROFILE") and len(holdings) <= 5
               and not any(h.get("exchange") == "BSE" for h in holdings)):
             recs, frames = price_holdings(holdings, include_frames=True, central_daily=True)
-            peers = _safe_peer_watchlist(recs)
+            peers = _safe_peer_watchlist(recs, budget_seconds=max(0, min(33, 112 - (time.monotonic() - worker_started))))
             try:
                 # Reserve time for the basic PDF before the parent's hard kill.
                 budget = min(20, 120 - (time.monotonic() - worker_started))
@@ -806,7 +808,7 @@ def worker_main(filename):
             # limited private report. No new holdings database or cache.
             recs, frames = price_holdings(holdings, include_frames=True, central_daily=True)
             risk = _safe_historical_risk(recs, frames)
-            peers = _safe_peer_watchlist(recs)
+            peers = _safe_peer_watchlist(recs, budget_seconds=max(0, min(33, 112 - (time.monotonic() - worker_started))))
             # Reserve space in the hard worker deadline for PDF creation.
             if os.getenv("MSK_DOCTOR_PROFILE"):
                 from portfolio_doctor_allocation import parse_preferences
