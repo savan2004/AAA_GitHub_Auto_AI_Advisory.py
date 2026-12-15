@@ -701,9 +701,12 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         comparisons = peers.get('comparisons') or []
         names = {c['symbol'] for c in candidates}
         shown = 0
-        # Preserve page 3 at one page even when 12+ stocks qualify; the
-        # matched peer evidence remains available to the appendix pages.
-        visible_limit = max(0, (5 if len(holdings) > 5 else 11) - min(len(candidates), 6))
+        # Preserve page 3 at one page when the screen is dense.  Once six or
+        # more candidates are present, the full matched comparison set remains
+        # available to the company-research appendix; adding another table
+        # here would create an unplanned CONTINUED page and break the strict
+        # worker PDF envelope.
+        visible_limit = 0 if len(candidates) >= 6 else 4
         if comparisons:
             peer_table_header(left, y, right - left)
             y -= 30
@@ -722,12 +725,13 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
             y -= 6
         if shown:
             line('These comparisons did not qualify for the moderate technical screen.', 8, color=MUTED)
-        elif comparisons:
+        elif comparisons and len(candidates) < 6:
             line('Further verified comparisons appear in company research where dates match.', 8)
-        else:
+        elif not comparisons:
             line('No additional verified peer history available.', 8)
-        line('Industry labels are broad NSE categories, not proof of direct competition.', 8,
-             color=MUTED)
+        if len(candidates) < 6:
+            line('Industry labels are broad NSE categories, not proof of direct competition.', 8,
+                 color=MUTED)
     else:
         if screen_status == 'NO_SAME_INDUSTRY_PEERS':
             line('Official roster verified. No eligible peers in the classified industries.', 9)
@@ -763,13 +767,15 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
             line('Broad sector: Unknown / unclassified = 100% of current value ({}).'.format(
                 money(review["total"])), 8, color=MUTED)
     subhead('INTERPRETING THE SHORTLIST')
-    if screen_status == 'SCREENED':
+    dense_screen = screen_status == 'SCREENED' and len(candidates) >= 6
+    if screen_status == 'SCREENED' and not dense_screen:
         line('{} of {} same-industry peers attempted.'.format(
             peers['screened'], peers['pool']), 8)
-    if not appendix:
+    if not appendix and not dense_screen:
         line('Model portfolio: submit a risk preference and horizon, e.g. Model medium 36.', 8)
-    line('Technical strength is not fundamental quality, suitability or expected returns.', 8)
-    line('Candidates are for further research; no automatic replacement or order.', 8)
+    if not dense_screen:
+        line('Technical strength is not fundamental quality, suitability or expected returns.', 8)
+        line('Candidates are for further research; no automatic replacement or order.', 8)
 
     # When peer screening is unavailable, use the otherwise empty lower half of
     # the page to make the evidence gap and next validation step actionable.
