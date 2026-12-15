@@ -102,7 +102,8 @@ def weighted_secondary_portfolio_ratios(holdings, companies):
     """Value-weighted arithmetic P/E and ROE, with explicit evidence coverage.
 
     Unreconciled Screener.in figures are secondary observations only. This is
-    neither aggregate earnings-yield valuation nor verified issuer accounts.
+    not verified issuer accounts. A separate full-coverage earnings-yield proxy
+    is computed from the same positive vendor P/E values, not audited earnings.
     Do not manufacture a number when a company's metric is absent.
     """
     from decimal import InvalidOperation
@@ -111,10 +112,11 @@ def weighted_secondary_portfolio_ratios(holdings, companies):
                  if isinstance(row, dict) and row.get("symbol")}
     total = sum((_decimal(row["value"]) for row in holdings), Decimal("0"))
     if not total.is_finite() or total <= 0:
-        return {"pe": None, "roe": None}
-    result = {}
+        return {"pe": None, "roe": None, "pe_earnings_proxy": None}
+    result = {"pe_earnings_proxy": None}
     for key, label in (("pe", "P/E"), ("roe", "ROE")):
         observed = Decimal("0")
+        implied_earnings = Decimal("0")
         covered = Decimal("0")
         count = 0
         for holding in holdings:
@@ -138,6 +140,8 @@ def weighted_secondary_portfolio_ratios(holdings, companies):
                     or abs(figure) > 10000):
                 continue
             observed += value * figure
+            if key == "pe":
+                implied_earnings += value / figure
             covered += value
             count += 1
         result[key] = ({"value": float(observed / covered),
@@ -146,4 +150,6 @@ def weighted_secondary_portfolio_ratios(holdings, companies):
                         "holdings_total": len(holdings),
                         "basis": "Value-weighted arithmetic; secondary, issuer-unreconciled"}
                        if covered > 0 else None)
+        if key == "pe" and count == len(holdings) and covered == total and implied_earnings > 0:
+            result["pe_earnings_proxy"] = float(total / implied_earnings)
     return result
