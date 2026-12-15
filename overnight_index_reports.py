@@ -163,18 +163,26 @@ class EvidenceStore:
             state TEXT NOT NULL, data TEXT NOT NULL, rendered TEXT NOT NULL,
             updated_utc TEXT NOT NULL,
             PRIMARY KEY(trade_date,profile))""")
-        self._execute(f"""CREATE TABLE IF NOT EXISTS {TBL_MEMBERSHIP} (
-            trade_date TEXT NOT NULL, profile TEXT NOT NULL, data TEXT NOT NULL,
-            PRIMARY KEY(trade_date,profile))""")
         self.db.commit()
 
     def session_membership(self, day, profile):
+        if self.pg:
+            exists = self._execute("SELECT to_regclass(?)", (TBL_MEMBERSHIP,)).fetchone()[0]
+        else:
+            exists = self._execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+                (TBL_MEMBERSHIP,)).fetchone()
+        if not exists:
+            return None
         row = self._execute(
             f"SELECT data FROM {TBL_MEMBERSHIP} WHERE trade_date=? AND profile=?",
             (str(day), profile)).fetchone()
         return json.loads(row[0]) if row else None
 
     def save_session_membership(self, day, profile, value):
+        self._execute(f"""CREATE TABLE IF NOT EXISTS {TBL_MEMBERSHIP} (
+            trade_date TEXT NOT NULL, profile TEXT NOT NULL, data TEXT NOT NULL,
+            PRIMARY KEY(trade_date,profile))""")
         self._execute(f"""INSERT INTO {TBL_MEMBERSHIP} (trade_date,profile,data)
             VALUES(?,?,?) ON CONFLICT (trade_date,profile) DO NOTHING""",
             (str(day), profile, _json(value)))

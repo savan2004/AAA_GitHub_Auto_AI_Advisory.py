@@ -549,10 +549,14 @@ class OvernightLedgerTests(unittest.TestCase):
         universe = dict(make_universe("conservative"),
                         source_urls=[_NIFTY100_OFFICIAL_MIRROR])
         now = datetime(2026, 10, 29, 18, tzinfo=n.IST)
-        with patch.object(n, "datetime", wraps=datetime) as clock:
-            clock.now.return_value = now
-            with patch.object(n, "get_index_universe", return_value=universe):
-                n._session_universe("conservative", self.store, self.day)
+        class FixedClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now if tz is None else now.astimezone(tz)
+
+        with patch.object(n, "datetime", FixedClock), patch.object(
+                n, "get_index_universe", return_value=universe):
+            n._session_universe("conservative", self.store, self.day)
         with n.EvidenceStore(self.store.url) as reopened, patch.object(
                 n, "get_index_universe", side_effect=RuntimeError("NSE unavailable")):
             saved = n._session_universe("conservative", reopened, self.day)
