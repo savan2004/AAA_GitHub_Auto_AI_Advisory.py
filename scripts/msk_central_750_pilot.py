@@ -168,6 +168,7 @@ def apply_non_eq_recovery(report, session, *, recover=None):
 
 def operating_700_status(report):
     """Exact ordered operational subset of the shadow roster, no promotion."""
+    from msk_central_admission_v4 import audited_daily_coverage
     rows=report.get("stocks",{})
     if len(rows)!=750 or report.get("exact_identity_daily_coverage",{}).get("exact_identity_audit_consistent") is not True:
         return {"target":700,"status":"withheld_roster","production_ready":False}
@@ -180,6 +181,7 @@ def operating_700_status(report):
         for r in chosen.values())
     return {"target":700,"status":"shadow_only","production_ready":False,
             "counts":counts,"latest_quarter_candidate_or_reviewed_primary":fresh_or_primary,
+            "release_coverage":audited_daily_coverage(chosen, target=700),
             "full_fundamentals_independently_verified":False,
             "full_history_independently_verified":False,"pending":pending,
             "membership_sha256":hashlib.sha256(json.dumps(list((s,r.get("isin")) for s,r in chosen.items()),

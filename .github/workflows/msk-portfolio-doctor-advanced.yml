@@ -30,6 +30,7 @@ on:
       - 'portfolio_doctor_bhavcopy.py'
       - 'tests/test_portfolio_doctor_bhavcopy.py'
       - 'msk_doctor_daily_v4.py'
+      - 'msk_central_shared_daily_v4.py'
       - 'msk_central_consumer_v4.py'
       - 'msk_central_daily_document_v4.py'
       - 'msk_central_security_master_v4.py'
@@ -72,7 +73,7 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_portfolio_builder_form.py' -v
       - name: Test strict official NSE bhavcopy overlap and no-storage safeguards
         run: python -m unittest discover -s tests -p 'test_portfolio_doctor_bhavcopy.py' -v
-      - name: Test request-local Central V4 Doctor daily evidence
+      - name: Test request-local and durable Central V4 Doctor daily evidence
         run: python -m unittest discover -s tests -p 'test_msk_doctor_daily_v4.py' -v
       - name: Test provider freshness recovery and complete-portfolio safety
         run: python -m unittest discover -s tests -p 'test_portfolio_doctor_stale_recovery.py' -v

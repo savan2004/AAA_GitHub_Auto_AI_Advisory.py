@@ -2,7 +2,7 @@
 import csv,io,tempfile,unittest,zipfile
 from datetime import date
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock,patch
 from msk_central_pdf_evidence_v4 import CentralPDFEvidence
 from scripts.msk_central_500_evidence import ARCHIVES
 
@@ -44,9 +44,9 @@ class CentralPDFTests(unittest.TestCase):
         get=Mock(side_effect=OSError);b=self.setup_bridge(get)
         self.assertEqual(b.reference(DAY,["ONE"]),{})
         self.assertEqual(b.reference(DAY,["TWO"]),{})
-        self.assertEqual(get.call_count,len(ARCHIVES))
+        self.assertEqual(get.call_count,2*len(ARCHIVES))
         self.assertEqual(b.reference(date(2026,12,1),["ONE"]),{})
-        self.assertEqual(get.call_count,len(ARCHIVES))
+        self.assertEqual(get.call_count,2*len(ARCHIVES))
 
     def test_shared_archive_rechecked_for_each_request(self):
         get = Mock(return_value=archive(DAY, wrong=True))
@@ -57,3 +57,36 @@ class CentralPDFTests(unittest.TestCase):
         self.assertEqual(second.reference(DAY, ["ONE"]), {})
         self.assertIn("TWO", second.reference(DAY, ["TWO"]))
         get.assert_called_once()
+
+    @patch("time.sleep", return_value=None)
+    def test_transient_empty_master_recovered_without_identity_substitution(self,pause):
+        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
+        listing={s:(i,date(2020,1,1)) for s,i in IDENTITIES.items()}
+        master=Mock(side_effect=[({},{}),(listing,{"source":"fixture"})])
+        get=Mock(return_value=archive(DAY))
+        bridge=CentralPDFEvidence(tuple(IDENTITIES),workdir=Path(tmp.name),as_of=DAY,
+            completed_session=lambda d:d==DAY,get=get,master=master)
+        self.assertEqual(set(bridge.reference(DAY,tuple(IDENTITIES))),set(IDENTITIES))
+        self.assertEqual(master.call_count,2)
+        get.assert_called_once()
+
+    @patch("time.sleep", return_value=None)
+    def test_transient_archive_failure_retries_same_session_only(self,pause):
+        get=Mock(side_effect=[OSError("temporary") for _ in ARCHIVES]+[archive(DAY)])
+        bridge=self.setup_bridge(get)
+        self.assertEqual(set(bridge.reference(DAY,tuple(IDENTITIES))),set(IDENTITIES))
+        self.assertEqual(get.call_count,len(ARCHIVES)+1)
+        self.assertTrue(all(DAY.strftime("%Y%m%d") in c.args[0] for c in get.call_args_list))
+        bridge.reference(DAY,["ONE"])
+        self.assertEqual(get.call_count,len(ARCHIVES)+1)
+
+    @patch("time.sleep", return_value=None)
+    def test_missing_master_is_bounded_and_never_downloads_archive(self,pause):
+        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
+        master=Mock(return_value=({},{}))
+        get=Mock()
+        bridge=CentralPDFEvidence(tuple(IDENTITIES),workdir=Path(tmp.name),as_of=DAY,
+            completed_session=lambda d:d==DAY,get=get,master=master)
+        self.assertEqual(bridge.reference(DAY,tuple(IDENTITIES)),{})
+        self.assertEqual(master.call_count,3)
+        get.assert_not_called()

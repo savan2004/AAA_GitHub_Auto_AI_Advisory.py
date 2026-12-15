@@ -1135,6 +1135,9 @@ def deliver_daily_reports(chat_id, profiles):
                       "⏳ STATUS: VERIFIED REPORT PENDING\n"
                       "The latest completed-session report is unavailable. "
                       "No prices or BUY calls can be confirmed.")
+            # One request gets one withheld status; do not emit misleading
+            # per-profile duplicates when a shared ledger is unavailable.
+            break
 
 
 @bot.message_handler(commands=["top5", "top_5", "fullreport", "all", "lc", "mc", "sc"])
@@ -2334,9 +2337,13 @@ def swing_btn(m):
                     chunk += line + "\n"
                 if chunk.strip():
                     safe_send(chat_id, chunk)
-        except Exception as e:
-            logger.error(f"Swing err: {e}", exc_info=True)
-            safe_send(chat_id, f"❌ Error: {e}")
+        except Exception as exc:
+            # Provider/internal exception text must never become customer
+            # output. Keep the route fail-closed and log only the type.
+            logger.error("Swing err: %s", type(exc).__name__, exc_info=True)
+            safe_send(chat_id,
+                      "⛔ NO TRADE: Verified swing data could not be processed. "
+                      "No setup issued; please retry later.")
 
     executor.submit(_run)
 

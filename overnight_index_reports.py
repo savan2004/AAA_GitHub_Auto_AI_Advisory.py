@@ -21,7 +21,7 @@ import os
 import sqlite3
 import time
 from collections import Counter
-from datetime import date, datetime, time as clock_time, timedelta
+from datetime import date, datetime, time as clock_time, timedelta, timezone
 from pathlib import Path
 
 from index_constituents import INDEXES, get_index_universe, IST
@@ -157,7 +157,7 @@ class EvidenceStore:
             (trade_date,profile,symbol,data,updated_utc) VALUES(?,?,?,?,?)
             ON CONFLICT (trade_date,profile,symbol) DO UPDATE
             SET data=excluded.data,updated_utc=excluded.updated_utc""",
-            (str(day),profile,sym,_json(value),datetime.utcnow().isoformat()))
+            (str(day),profile,sym,_json(value),datetime.now(timezone.utc).isoformat()))
         self.db.commit()
 
     def rows(self, day, profile):
@@ -172,7 +172,7 @@ class EvidenceStore:
             SET state=excluded.state,data=excluded.data,rendered=excluded.rendered,
                 updated_utc=excluded.updated_utc""",
             (str(day),profile,state,_json(data),rendered,
-             datetime.utcnow().isoformat()))
+             datetime.now(timezone.utc).isoformat()))
         self.db.commit()
 
     def get_report(self, profile, day=None):
@@ -255,7 +255,7 @@ def collect_profile(profile, store, session=None, *, batch_size=20,
                        fundamental={"fund_score":None,
                                     "fund_reason":"nonstradable_index_placeholder",
                                     "fund_source":"Official NSE membership"},
-                       collected_utc=datetime.utcnow().isoformat()+"Z")
+                       collected_utc=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
             store.write_row(session,profile,sym,row)
             examined+=1
             continue
@@ -320,7 +320,7 @@ def collect_profile(profile, store, session=None, *, batch_size=20,
                 row["fundamental"]={}
                 row["fund_status"]="UNVERIFIED"
                 row["fundamental_error"]=type(e).__name__
-        row["collected_utc"]=datetime.utcnow().isoformat()+"Z"
+        row["collected_utc"]=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         store.write_row(session,profile,sym,row)
         examined+=1
         if delay_s and need_fund:
