@@ -70,13 +70,24 @@ def _session(value=None, *, now=None, scheduled_time=None):
     now = now.astimezone(IST) if now.tzinfo else now.replace(tzinfo=IST)
     if scheduled_time:
         created_at = os.environ.get("MSK_SCHEDULED_RUN_CREATED_AT")
+        clock = clock_time.fromisoformat(scheduled_time)
         if created_at:
             created = datetime.fromisoformat(created_at)
             if created.tzinfo is None or created > now:
                 raise ValueError("invalid scheduled run creation timestamp")
-            now = created.astimezone(IST)
-        # A delayed morning job still belongs to the previous market close.
-        slot = datetime.combine(now.date(), clock_time.fromisoformat(scheduled_time), tzinfo=IST)
+            created = created.astimezone(IST)
+            slot = datetime.combine(created.date(), clock, tzinfo=IST)
+            # GitHub can create runs hours away from the nominal cron slot.
+            # Match across the date boundary using the original creation time,
+            # which is stable when a job is delayed or rerun.
+            slot = min((slot - timedelta(days=1), slot, slot + timedelta(days=1)),
+                       key=lambda candidate: abs(created - candidate))
+            session = expected_doctor_session(slot)
+            if session > expected_doctor_session(now):
+                raise ValueError("scheduled NSE session has not completed")
+            return session
+        # Legacy manual invocation has no immutable trigger timestamp.
+        slot = datetime.combine(now.date(), clock, tzinfo=IST)
         now = slot - timedelta(days=1) if slot > now else slot
     return expected_doctor_session(now)
 
@@ -232,7 +243,8 @@ def _session_universe(profile, store, session):
         raise RuntimeError("stale NSE membership cannot produce an exact-session report")
     if (profile == "conservative" and not universe.get("cached")
             and datetime.now(IST).date() == session and universe.get("source_urls")):
-        value = dict(universe, captured_at=datetime.now(IST).isoformat())
+        value = dict(universe, symbols=list(universe["symbols"]),
+                     captured_at=datetime.now(IST).isoformat())
         validate_large_cap_snapshot(value, session)
         store.save_session_membership(session, profile, value)
         return validate_large_cap_snapshot(store.session_membership(session, profile), session)

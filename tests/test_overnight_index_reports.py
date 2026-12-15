@@ -825,11 +825,11 @@ class OvernightLedgerTests(unittest.TestCase):
     def test_rerun_uses_original_workflow_day_not_current_runner_day(self):
         now = datetime(2026, 12, 17, 23, 20, tzinfo=n.IST)
         with patch.dict(os.environ, {
-            "MSK_SCHEDULED_RUN_CREATED_AT": "2026-12-15T16:49:00+00:00",
+            "MSK_SCHEDULED_RUN_CREATED_AT": "2026-12-15T13:00:00+00:00",
         }):
             self.assertEqual(n._session(now=now, scheduled_time="22:13"), date(2026, 12, 15))
         with patch.dict(os.environ, {
-            "MSK_SCHEDULED_RUN_CREATED_AT": "2026-12-15T23:51:00+00:00",
+            "MSK_SCHEDULED_RUN_CREATED_AT": "2026-12-15T17:03:00+00:00",
         }):
             self.assertEqual(n._session(now=now, scheduled_time="05:13"), date(2026, 12, 15))
 
