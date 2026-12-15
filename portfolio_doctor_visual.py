@@ -285,7 +285,7 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
                      'outperformance' if benchmark_gap > 0 else 'parity')
         line('Historical {} vs Nifty 50: {:.1f} percentage points.'.format(
             direction, abs(benchmark_gap)), 10, True, 15, RED if benchmark_gap < 0 else INK)
-        line('Matched {} sessions: fixed holdings {:+.1f}% | Nifty 50 {:+.1f}% (price only).'.format(
+        line('Matched {} sessions: fixed holdings {:+.2f}% | Nifty 50 {:+.2f}% (price only).'.format(
             risk.get('chart_coverage', len(risk['chart_portfolio'])),
             risk['chart_portfolio_change_pct'], risk['chart_nifty_change_pct']), 8, leading=12)
         if benchmark_gap < 0:

@@ -154,7 +154,11 @@ class HistoricalRiskAcceptance(unittest.TestCase):
             100 * (benchmark["Close"].iloc[-1] /
                    benchmark["Close"].iloc[0] - 1)), 2))
         self.assertNotEqual(risk["chart_portfolio_change_pct"], risk["static_change_pct"])
-        text = PdfReader(io.BytesIO(build_pdf_bytes(self.holdings, risk=risk))).pages[4].extract_text()
+        pages = PdfReader(io.BytesIO(build_pdf_bytes(self.holdings, risk=risk))).pages
+        self.assertIn("Matched 119 sessions: fixed holdings {:+.2f}% | Nifty 50 {:+.2f}%".format(
+            risk["chart_portfolio_change_pct"], risk["chart_nifty_change_pct"]),
+            pages[0].extract_text())
+        text = pages[4].extract_text()
         self.assertIn("Nifty 50 (same dates)", text)
         self.assertIn("Chart window: 119 observed sessions", text)
         self.assertIn(expected_dates[0], text)
