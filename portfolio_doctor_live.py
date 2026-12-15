@@ -579,7 +579,9 @@ def run_isolated_memory(filename, payload, timeout=150, *, audit=False, preferen
         # Preserve the original basic/advanced gate for up to five holdings.
         if preferences is not None and not standard:
             raise PortfolioDoctorError("PDF_FAILED")
-        if not 1 <= count <= 10:
+        # A live five-holding report may include one bounded official-roster
+        # appendix page in addition to the standard ten-page envelope.
+        if not 1 <= count <= 11:
             raise PortfolioDoctorError("PDF_FAILED")
         if env.get("MSK_PORTFOLIO_DOCTOR_ADVANCED_ENABLED") != "1" and count > 5:
             dossiers = [i for i, body in enumerate(titles)
