@@ -12,12 +12,14 @@ def _audit_staged_history(bank, result, version, *, budget):
     """Persist staging diagnostics only, using the same reviewed adapters as CI."""
     from functools import partial
     from msk_ai_builder_diagnostics import audit_quarter_history
+    from msk_ai_builder_quarter_check import check_historical_quarter
     from msk_ai_builder_discovery import discover_legacy_quarter, fetch_legacy_listing
     from msk_ai_builder_legacy_xml import verify_legacy_quarter, _download_diagnostic_xml
     from msk_ai_builder_historical_identity import (
         check_history_with_transition, historical_legacy_discovery, historical_legacy_verify)
     report = audit_quarter_history(result.companies, result.primary_checks,
-        verify=check_history_with_transition,
+        verify=partial(check_history_with_transition,
+            verify=partial(check_historical_quarter,archive=bank.archived_filing)),
         legacy_discover=partial(historical_legacy_discovery, discover=discover_legacy_quarter),
         legacy_verify=partial(historical_legacy_verify, verify=partial(verify_legacy_quarter,
             exchange_listing=fetch_legacy_listing, diagnostic_download=_download_diagnostic_xml)),
@@ -76,7 +78,7 @@ def _resume_staged_history(bank, *, budget):
                 or values(fresh.quarterly) != stored_values(row["quarterly"])):
             # Do not silently attach revised figures to a prior snapshot.
             return {"status":"SNAPSHOT_REVISION_REVIEW_REQUIRED","publication_status":"WITHHELD"}
-        obs = diagnose_quarter(member,fresh)
+        obs = diagnose_quarter(member,fresh,archive=bank.archived_filing)
         if obs.get("status") != "LATEST_QUARTER_MATCHED_ONLY":
             return {"status":"RECOVERY_LATEST_UNVERIFIED","reason":obs.get("status"),
                     "publication_status":"WITHHELD"}
@@ -107,8 +109,10 @@ def run_weekly_job(*, environ=None, bank_factory=build_weekly_bank, refresh=None
     started=time.monotonic()
     history=None
     if refresh is None:
+        from functools import partial
         from msk_ai_builder_diagnostics import diagnose_quarter
-        result, version = stage_week(bank, once_per_week=True, quarter_verifier=diagnose_quarter)
+        result, version = stage_week(bank, once_per_week=True,
+            quarter_verifier=partial(diagnose_quarter,archive=bank.archived_filing))
         if result.status=="INTERNAL_SECONDARY_STAGING" and version:
             # Leave room for setup/cleanup in the existing 12-minute workflow.
             budget=min(240,int(540-(time.monotonic()-started)))

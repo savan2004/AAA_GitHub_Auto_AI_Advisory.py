@@ -230,6 +230,37 @@ def encode_recovery_memory(report, snapshot):
     return sha256(raw.encode()).hexdigest(),raw
 
 
+# Bounded archive of original official iXBRL bytes, separate from the head
+# and approval registry. No customer data; no paid storage expansion.
+FILING_ARCHIVE_LIMIT=32_000_000
+_FILING_ARCHIVE_SCHEMA="""CREATE TABLE IF NOT EXISTS msk_builder_research.filing_documents (
+    reference_key CHAR(64) NOT NULL,
+    document_sha256 CHAR(64) NOT NULL,
+    source_url TEXT NOT NULL,
+    reference_payload TEXT NOT NULL CHECK(octet_length(reference_payload)<=2048),
+    body BYTEA NOT NULL CHECK(octet_length(body) BETWEEN 1 AND 2000000),
+    first_retrieved_at TIMESTAMPTZ NOT NULL,
+    last_retrieved_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY(reference_key,document_sha256)
+)"""
+
+def filing_reference_key(ref):
+    from msk_ai_builder_discovery import FilingReference
+    from msk_ai_builder_filings import check_url
+    if (not isinstance(ref,FilingReference) or not SYMBOL.fullmatch(ref.symbol)
+            or type(ref.period_end) is not date or ref.scope not in ("standalone","consolidated")):
+        raise BankError("ARCHIVE_REFERENCE_INVALID")
+    published=_aware(ref.broadcast_at)
+    revised=_aware(ref.revised_at) if ref.revised_at is not None else None
+    if published.date()<ref.period_end-timedelta(days=1) or (revised and revised<published):
+        raise BankError("ARCHIVE_REFERENCE_INVALID")
+    raw=json.dumps({"symbol":ref.symbol,"period":ref.period_end.isoformat(),
+        "scope":ref.scope,"url":check_url(ref.url),"broadcast_at":published.isoformat(),
+        "revised_at":revised.isoformat() if revised else None},
+        sort_keys=True,separators=(",",":"))
+    return sha256(raw.encode()).hexdigest(),raw
+
+
 class WeeklyResearchBank:
     """Explicitly initialized MSK schema. Transactional immutable snapshot + head.
 
@@ -328,6 +359,60 @@ class WeeklyResearchBank:
         if sha256(raw.encode()).hexdigest()!=digest:
             raise BankError("RECOVERY_MEMORY_CORRUPT")
         return digest,json.loads(raw)
+
+    def archived_filing(self,ref,*,download=None,clock=None):
+        """Use only fresh bytes for an exact freshly discovered revision.
+
+        Keep historical bytes indefinitely within the explicit storage cap,
+        but never relabel their retrieval timestamp or allow stale offline
+        evidence. Normal issuer/parser/numerical checks still run upstream.
+        """
+        from msk_ai_builder_filings import DownloadedFiling, MAX_BYTES, download_filing
+        clock=clock or (lambda:datetime.now(timezone.utc))
+        download=download or download_filing
+        key,raw=filing_reference_key(ref)
+        now=_aware(clock())
+        with self._connect(self._dsn) as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(%s)",(LOCK,))
+            conn.execute(_FILING_ARCHIVE_SCHEMA)
+            row=conn.execute("""SELECT document_sha256,source_url,reference_payload,body,last_retrieved_at
+                FROM msk_builder_research.filing_documents WHERE reference_key=%s
+                ORDER BY last_retrieved_at DESC,document_sha256 DESC LIMIT 1""",(key,)).fetchone()
+        if row is not None:
+            digest,url,payload,body,retrieved=row
+            body=bytes(body)
+            if (url!=ref.url or payload!=raw or not 0<len(body)<=MAX_BYTES
+                    or sha256(body).hexdigest()!=digest or _aware(retrieved)>now):
+                raise BankError("ARCHIVE_DOCUMENT_CORRUPT")
+            if now-retrieved<=timedelta(hours=24):
+                return DownloadedFiling(url,body,retrieved)
+        doc=download(ref.url)
+        fetched=_aware(clock())
+        if (not isinstance(doc,DownloadedFiling) or doc.url!=ref.url
+                or not isinstance(doc.body,bytes) or not 0<len(doc.body)<=MAX_BYTES
+                or not timedelta(0)<=fetched-_aware(doc.retrieved_at)<=timedelta(hours=24)):
+            raise BankError("ARCHIVE_DOWNLOAD_INVALID")
+        with self._connect(self._dsn) as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(%s)",(LOCK,))
+            existing=conn.execute("""SELECT source_url,reference_payload,body FROM
+                msk_builder_research.filing_documents WHERE reference_key=%s AND document_sha256=%s""",
+                (key,doc.digest)).fetchone()
+            if existing is not None:
+                if existing[0]!=ref.url or existing[1]!=raw or bytes(existing[2])!=doc.body:
+                    raise BankError("ARCHIVE_DOCUMENT_CORRUPT")
+                conn.execute("""UPDATE msk_builder_research.filing_documents SET
+                    last_retrieved_at=GREATEST(last_retrieved_at,%s)
+                    WHERE reference_key=%s AND document_sha256=%s""",(doc.retrieved_at,key,doc.digest))
+            else:
+                used=conn.execute("SELECT COALESCE(sum(octet_length(body)),0) FROM msk_builder_research.filing_documents").fetchone()[0]
+                # Storage is optional once the cap is reached. Never delete
+                # retained history or make live validation depend on capacity.
+                if used+len(doc.body)<=FILING_ARCHIVE_LIMIT:
+                    conn.execute("""INSERT INTO msk_builder_research.filing_documents
+                        (reference_key,document_sha256,source_url,reference_payload,body,first_retrieved_at,last_retrieved_at)
+                        VALUES(%s,%s,%s,%s,%s,%s,%s)""",
+                        (key,doc.digest,ref.url,raw,doc.body,doc.retrieved_at,doc.retrieved_at))
+        return doc
 
     def read_for_customer(self):
         raise BankError("PRODUCTION_PUBLICATION_DISABLED")

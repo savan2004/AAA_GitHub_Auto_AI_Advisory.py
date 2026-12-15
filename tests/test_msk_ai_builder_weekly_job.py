@@ -55,6 +55,7 @@ class WeeklyJobTests(unittest.TestCase):
         self.assertEqual(summary["historical_audit"]["status"],"INCOMPLETE")
         self.assertTrue(stage.call_args.kwargs["once_per_week"])
         self.assertTrue(callable(stage.call_args.kwargs["quarter_verifier"]))
+        self.assertIs(stage.call_args.kwargs["quarter_verifier"].keywords["archive"],bank.archived_filing)
 
     def test_history_audit_uses_reviewed_adapters_and_persists_partial_report(self):
         from msk_ai_builder_weekly_job import _audit_staged_history

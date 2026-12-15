@@ -9,22 +9,22 @@ from msk_ai_builder_filings import download_filing, extract_quarter
 
 def check_latest_quarter(member, evidence, *, listing=fetch_listing,
                          download=download_filing, clock=lambda: datetime.now(timezone.utc),
-                         audit=None):
+                         audit=None, archive=None):
     return _check_quarter(member, evidence, period_end=None, listing=listing,
-                          download=download, clock=clock, audit=audit)
+                          download=download, clock=clock, audit=audit, archive=archive)
 
 
 def check_historical_quarter(member, evidence, *, period_end, listing=fetch_listing,
                              download=download_filing, clock=lambda: datetime.now(timezone.utc),
-                             audit=None):
+                             audit=None, archive=None):
     """Check one missing historical period, preserving existing latest evidence."""
     if type(period_end) is not date:
         raise EvidenceError("QUARTER_CHECK_PERIOD_NOT_IN_HISTORY")
     return _check_quarter(member, evidence, period_end=period_end, listing=listing,
-                          download=download, clock=clock, audit=audit)
+                          download=download, clock=clock, audit=audit, archive=archive)
 
 
-def _check_quarter(member, evidence, *, period_end, listing, download, clock, audit):
+def _check_quarter(member, evidence, *, period_end, listing, download, clock, audit, archive=None):
     if (not isinstance(member, IndexMember) or not isinstance(evidence, SecondarySnapshot)
             or member.symbol != evidence.symbol or evidence.eligible_for_selection
             or len(evidence.quarterly) != 8):
@@ -45,7 +45,7 @@ def _check_quarter(member, evidence, *, period_end, listing, download, clock, au
     payload = listing(member.symbol, period.end)
     ref = parse_listing(payload, symbol=member.symbol, period_end=period.end,
                         scope=evidence.scope, now=clock())
-    doc = download(ref.url)
+    doc = archive(ref) if archive is not None else download(ref.url)
     if doc.url != ref.url:
         raise EvidenceError("QUARTER_CHECK_DOCUMENT_MISMATCH")
     result = extract_quarter(doc, member, expected_end=period.end, now=clock(), scope=evidence.scope)

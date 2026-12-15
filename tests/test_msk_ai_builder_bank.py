@@ -159,6 +159,48 @@ class PostgresBankTests(unittest.TestCase):
         with self.assertRaisesRegex(BankError,"PRODUCTION_PUBLICATION_DISABLED"):
             b.read_for_customer()
 
+    def test_filing_archive_reuse_revision_expiry_and_integrity(self):
+        from unittest.mock import Mock
+        from msk_ai_builder_discovery import FilingReference
+        from msk_ai_builder_filings import DownloadedFiling
+        from test_msk_ai_builder_filings import URL
+        ref=FilingReference("FIXTURE",date(2026,9,30),"consolidated",
+            NOW-timedelta(days=1),None,URL)
+        first=DownloadedFiling(URL,b"fictional fixture bytes",NOW)
+        fetch=Mock(return_value=first)
+        self.assertEqual(self.bank.archived_filing(ref,download=fetch,clock=lambda:NOW),first)
+        self.assertEqual(self.bank.archived_filing(ref,download=fetch,clock=lambda:NOW+timedelta(hours=1)),first)
+        fetch.assert_called_once_with(URL)
+        later=NOW+timedelta(days=2)
+        second=DownloadedFiling(URL,b"changed fixture bytes",later)
+        fetch.return_value=second
+        self.assertEqual(self.bank.archived_filing(ref,download=fetch,clock=lambda:later),second)
+        self.assertEqual(fetch.call_count,2)
+        revised=replace(ref,revised_at=NOW)
+        self.bank.archived_filing(revised,download=fetch,clock=lambda:later)
+        self.assertEqual(fetch.call_count,3)
+        with self.connect(None) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM msk_builder_research.filing_documents").fetchone()[0],3)
+            conn.execute("UPDATE msk_builder_research.filing_documents SET body=%s",(b"corrupt",))
+        with self.assertRaisesRegex(BankError,"ARCHIVE_DOCUMENT_CORRUPT"):
+            self.bank.archived_filing(ref,download=fetch,clock=lambda:later)
+        self.assertEqual(fetch.call_count,3)
+
+    def test_filing_archive_cap_keeps_live_validation_available(self):
+        from unittest.mock import Mock, patch
+        from msk_ai_builder_discovery import FilingReference
+        from msk_ai_builder_filings import DownloadedFiling
+        from test_msk_ai_builder_filings import URL
+        ref=FilingReference("FIXTURE",date(2026,9,30),"consolidated",
+            NOW-timedelta(days=1),None,URL)
+        fetch=Mock(return_value=DownloadedFiling(URL,b"fixture",NOW))
+        with patch("msk_ai_builder_bank.FILING_ARCHIVE_LIMIT",1):
+            for _ in range(2):
+                self.assertEqual(self.bank.archived_filing(ref,download=fetch,clock=lambda:NOW),fetch.return_value)
+        self.assertEqual(fetch.call_count,2)
+        with self.connect(None) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM msk_builder_research.filing_documents").fetchone()[0],0)
+
     def test_corrupt_snapshot_rejected(self):
         v=self.bank.replace([company()],reviewed_at=NOW,close_date=CLOSE,
                             reviews={},expected_version=None,now=NOW)

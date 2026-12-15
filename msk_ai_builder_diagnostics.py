@@ -193,7 +193,7 @@ def ai_source_hints(symbol, period, scope, *, environ=None, request=None):
 
 
 def diagnose_quarter(member, evidence, *, listing=fetch_listing,
-                     download=download_filing, clock=None, audit=None):
+                     download=download_filing, clock=None, audit=None, archive=None):
     """Run the same strict production comparison with a bounded failure record.
 
     Wrappers retain useful metadata (count and source template) without saving
@@ -229,7 +229,7 @@ def diagnose_quarter(member, evidence, *, listing=fetch_listing,
     try:
         result = check_latest_quarter(
             member, evidence, listing=observed_listing,
-            download=observed_download, clock=clock, audit=observed_audit)
+            download=observed_download, clock=clock, audit=observed_audit, archive=archive)
         return {**result, "stage": "LATEST_QUARTER_ONLY",
                 "next_action": "Complete all historic-quarter, annual, valuation, corporate-action and release verification.",
                 "listing_total": coverage.get("listing_total"),
