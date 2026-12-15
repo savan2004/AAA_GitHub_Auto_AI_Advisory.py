@@ -146,6 +146,8 @@ def load_verified_sector_report(*, output_dir=None):
 
 def main():
     """Use a scheduled research worker; this action never sends Telegram messages."""
+    from msk_central_archive_transport_v4 import require_completed_archive
+    require_completed_archive("sector_report", _expected_session())
     from sector_report import collect, assemble, build_pdf, summary_lines
     from report_generator import OUTPUT_DIR
     target = Path(OUTPUT_DIR)

@@ -39,6 +39,29 @@ class SwingButtonProgressTest(unittest.TestCase):
                 self.assertEqual(messages, [(17, "⏳ Swing scanning… (~25s)"),
                                             (17, "Swing report")])
 
+    def test_provider_exception_is_withheld_without_leaking_details(self):
+        source = Path(__file__).resolve().parents[1] / "main.py"
+        module = ast.parse(source.read_text(encoding="utf-8"))
+        handler = next(node for node in module.body
+                       if isinstance(node, ast.FunctionDef) and node.name == "swing_btn")
+        handler.decorator_list = []
+        compiled = compile(ast.Module(body=[handler], type_ignores=[]), str(source), "exec")
+        messages, jobs = [], []
+        namespace = {
+            "_allow_heavy": lambda message: True,
+            "safe_send": lambda chat, message: messages.append((chat, message)),
+            "executor": SimpleNamespace(submit=jobs.append),
+            "logger": SimpleNamespace(error=lambda *args, **kwargs: None),
+            "get_swing_trades": lambda mode: (_ for _ in ()).throw(
+                RuntimeError("private provider credential leaked")),
+        }
+        exec(compiled, namespace)
+        namespace["swing_btn"](SimpleNamespace(chat=SimpleNamespace(id=17),
+                                                text="🎯 Swing (Safe)"))
+        jobs[0]()
+        self.assertIn("⛔ NO TRADE", messages[-1][1])
+        self.assertNotIn("private provider credential", messages[-1][1])
+
 
 if __name__ == "__main__":
     unittest.main()

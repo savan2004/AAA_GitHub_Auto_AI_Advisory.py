@@ -107,7 +107,11 @@ def roster_rows(data):
     return _roster_details(data)[0]
 
 
-def archive_rows(data, roster, session, *, series=None, total_shadow=False):
+ARCHIVE_PARSER_VERSION = "udiff-equity-v4.1"
+
+
+def archive_rows(data, roster, session, *, series=None, total_shadow=False,
+                 return_provenance=False):
     required = {"TRADDT","TCKRSYMB","SCTYSRS","ISIN","OPNPRIC","HGHPRIC",
                 "LWPRIC","CLSPRIC","TTLTRADGVOL"}
     series = series if series is not None else {sym:"EQ" for sym in roster}
@@ -159,7 +163,19 @@ def archive_rows(data, roster, session, *, series=None, total_shadow=False):
                     bad.add(sym)
     if eq_total < 400:
         raise ValueError("implausibly small exchange file")
-    return accepted - bad, bad
+    result = (accepted - bad, bad)
+    if not return_provenance:
+        return result
+    return result + ({
+        "parser_version": ARCHIVE_PARSER_VERSION,
+        "session_field": "TRADDT",
+        "symbol_field": "TCKRSYMB",
+        "series_field": "SCTYSRS",
+        "isin_field": "ISIN",
+        "ohlcv_fields": ["OPNPRIC", "HGHPRIC", "LWPRIC", "CLSPRIC", "TTLTRADGVOL"],
+        "accepted_count": len(accepted - bad),
+        "rejected_count": len(bad),
+    },)
 
 
 def probe(session, *, get=fetch, retrieved_at=None, roster_urls=ROSTERS, roster_parser=_roster_details):

@@ -53,7 +53,7 @@ class ReleaseStampTests(unittest.TestCase):
                          "🆕 Version timestamp unavailable")
 
     def test_version_command_and_six_product_buttons(self):
-        tree = ast.parse((Path(__file__).resolve().parents[1] / "main.py").read_text())
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8"))
         menu = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main_keyboard")
         labels = [a.value for n in ast.walk(menu) if isinstance(n, ast.Call)
                   and isinstance(n.func, ast.Attribute) and n.func.attr == "add"
@@ -62,7 +62,7 @@ class ReleaseStampTests(unittest.TestCase):
                                   "🔍 Stock Research", "🔥 Stocks Buzz",
                                   "🏆 Top 5 Stocks", "💰 Mutual Fund Doctor"])
         self.assertIn('kb.add("🆕 New Version", "🔙 Menu")',
-                      (Path(__file__).resolve().parents[1] / "main.py").read_text())
+                      (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8"))
         refresh = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "cmd_menu")
         commands = [ast.literal_eval(k.value) for d in refresh.decorator_list if isinstance(d, ast.Call)
                     for k in d.keywords if k.arg == "commands"]
@@ -95,7 +95,7 @@ class ReleaseStampTests(unittest.TestCase):
                                                             "RENDER_GIT_COMMIT": COMMIT}), expected)
 
     def test_real_menu_handler_single_message_and_menu_preserved(self):
-        tree = ast.parse((Path(__file__).resolve().parents[1] / "main.py").read_text())
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8"))
         funcs = [node for node in tree.body if isinstance(node, ast.FunctionDef)
                  and node.name in ("cmd_start", "cmd_menu")]
         self.assertEqual(len(funcs), 2)
