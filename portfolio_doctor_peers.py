@@ -148,9 +148,9 @@ def research_industry_peers(holdings, *, members=None, history_fetcher=None,
         ordered = ordered[:MAX_SCREENED]
         # Reuse one official archive for the whole bounded peer cohort.
         from portfolio_doctor_live import expected_doctor_session
-        from portfolio_doctor_bhavcopy import fetch_nse_bhavcopy_rows
+        from portfolio_doctor_bhavcopy import peer_reference_rows
         if reference_fetcher is None:
-            reference_fetcher = lambda day, symbols: fetch_nse_bhavcopy_rows(
+            reference_fetcher = lambda day, symbols: peer_reference_rows(
                 day, symbols, max_symbols=MAX_SCREENED)
         remaining = deadline - time.monotonic()
         if remaining >= 1:
