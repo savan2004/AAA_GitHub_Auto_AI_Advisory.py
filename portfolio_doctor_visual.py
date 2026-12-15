@@ -238,6 +238,29 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
                 evidence = 'Verified; not qualified'
         text_fit(evidence, x + 325, top - 15, 160, 7.2, False, MUTED)
 
+    def evidence_matrix(x, top, width, rows):
+        """Show the evidence chain and the next validation step in one aligned table."""
+        header_height, row_height = 18, 24
+        columns = (145, 115, width - 260)
+        pdf.setFillColor(NAVY)
+        pdf.roundRect(x, top - header_height, width, header_height, 3, stroke=0, fill=1)
+        for label, offset, column_width in (
+                ('CHECK', 8, columns[0]), ('STATUS', 153, columns[1]),
+                ('NEXT VALIDATION', 275, columns[2])):
+            text_fit(label, x + offset, top - 12, column_width, 6.9, True, WHITE)
+        yy = top - header_height
+        for index, (check, status, next_step) in enumerate(rows):
+            pdf.setFillColor(PANEL if index % 2 else WHITE)
+            pdf.setStrokeColor(BORDER)
+            pdf.setLineWidth(0.45)
+            pdf.rect(x, yy - row_height, width, row_height, stroke=1, fill=1)
+            text_fit(check, x + 8, yy - 15, columns[0] - 12, 7.4, True, INK)
+            text_fit(status, x + 153, yy - 15, columns[1] - 10, 7.2, True,
+                     GREEN if status == 'Verified' else RED if status in ('Blocked', 'Missing') else MUTED)
+            text_fit(next_step, x + 275, yy - 15, columns[2] - 12, 7.2, False, INK)
+            yy -= row_height
+        return yy - 8
+
     def footer():
         pdf.setStrokeColor(BORDER)
         pdf.line(left, 62, right, 62)
@@ -703,6 +726,32 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         line('Model portfolio: submit a risk preference and horizon, e.g. Model medium 36.', 8)
     line('Technical strength is not fundamental quality, suitability or expected returns.', 8)
     line('Candidates are for further research; no automatic replacement or order.', 8)
+
+    # When peer screening is unavailable, use the otherwise empty lower half of
+    # the page to make the evidence gap and next validation step actionable.
+    if screen_status != 'SCREENED':
+        subhead('EVIDENCE READINESS | WHAT CAN BE ACTED ON NOW')
+        pool_status = ('No eligible' if screen_status == 'NO_SAME_INDUSTRY_PEERS'
+                       else 'Not screened')
+        evidence_rows = [
+            ('Official Nifty roster', 'Verified' if peers.get('roster_verified') else 'Blocked',
+             'Retain roster date and source URL'),
+            ('Same-industry peer pool', pool_status,
+             'Confirm eligible symbols and industry labels'),
+            ('Peer completed OHLCV', 'Missing',
+             'Collect 21+ matched sessions per peer'),
+            ('Issuer fundamentals', 'Not reconciled',
+             'Check filings before quality or valuation use'),
+        ]
+        y = evidence_matrix(left, y, right - left, evidence_rows)
+        subhead('ACTIONABLE NEXT STEPS')
+        for message in (
+                'Reconfirm industry labels from the official roster before calling a stock a peer.',
+                'Collect dated, exchange-matched peer closes before comparing returns or RSI.',
+                'Reconcile issuer filings and corporate actions before any fundamental ranking.',
+                'Re-run this screen after the evidence checks; do not infer a replacement today.',
+        ):
+            line(message, 8, leading=15)
 
     # PAGE 4: explicit evidence gaps, risk and scope.
     new_page('{:02d} / RISK, SOURCES AND LIMITS'.format(3 + holding_pages),
