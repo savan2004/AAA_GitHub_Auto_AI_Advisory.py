@@ -1135,6 +1135,9 @@ def deliver_daily_reports(chat_id, profiles):
                       "⏳ STATUS: VERIFIED REPORT PENDING\n"
                       "The latest completed-session report is unavailable. "
                       "No prices or BUY calls can be confirmed.")
+            # One request gets one withheld status; do not emit misleading
+            # per-profile duplicates when a shared ledger is unavailable.
+            break
 
 
 @bot.message_handler(commands=["top5", "top_5", "fullreport", "all", "lc", "mc", "sc"])
