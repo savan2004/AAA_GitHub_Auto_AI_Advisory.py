@@ -715,7 +715,7 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
                 '{:.2f}% of price'.format(atr) if atr is not None else 'Unavailable',
                 '{:.2f}x'.format(volume) if volume is not None else 'Unavailable'), 8.5)
             line('Avg buy {} | EMA levels listed above; benchmark chart retained.'.format(
-                money(held_row['buy']).replace('.00', '')), 8, color=MUTED)
+                money(held_row['buy']).removesuffix('.00')), 8, color=MUTED)
         subhead('FUNDAMENTAL AND VALUATION FACTS')
         finance = company.get('financial') or {}
         if finance.get('status') == 'SECONDARY':
