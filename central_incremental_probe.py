@@ -175,7 +175,8 @@ def reconcile_public_final_bar(frame, *, prior, latest, prior_day, session, now)
                 or not official_daily_bar_matches(repaired.iloc[-1], latest)):
             return None
         pd.testing.assert_frame_equal(repaired.iloc[:-1], prefix, check_exact=True,
-                                      check_dtype=False, check_freq=False)
+                                      check_dtype=False, check_freq=False,
+                                      check_names=False)
         return repaired
     except (AssertionError, ValueError, TypeError, KeyError, IndexError, AttributeError):
         return None

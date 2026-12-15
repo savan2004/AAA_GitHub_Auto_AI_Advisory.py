@@ -39,6 +39,7 @@ class OfficialEodEvidenceTests(unittest.TestCase):
                                           pause=self.sleeps.append)
         self.assertEqual(set(current), set(IDENTITIES))
         self.assertEqual(set(prior), set(IDENTITIES))
+        self.assertEqual(current["ONE"]["PreviousClose"], prior["ONE"]["Close"])
         self.assertEqual(self.sleeps, [1])
         self.assertEqual(seen[:len(SOURCES)], list(SOURCES))
 
