@@ -147,6 +147,7 @@ class DoctorReportUpgradeTests(unittest.TestCase):
         ]
         values = weighted_secondary_portfolio_ratios(rows, evidence)
         self.assertAlmostEqual(values["pe"]["value"], 25)
+        self.assertAlmostEqual(values["pe_earnings_proxy"], 20)
         self.assertAlmostEqual(values["pe"]["coverage_pct"], 100)
         self.assertAlmostEqual(values["roe"]["value"], 8)
         self.assertAlmostEqual(values["roe"]["coverage_pct"], 25)
@@ -154,6 +155,7 @@ class DoctorReportUpgradeTests(unittest.TestCase):
         evidence[0]["financial"]["metrics"][0]["value"] = float("nan")
         values = weighted_secondary_portfolio_ratios(rows, evidence)
         self.assertAlmostEqual(values["pe"]["coverage_pct"], 75)
+        self.assertIsNone(values["pe_earnings_proxy"])
 
     def test_screen_attempts_all_151_and_prioritizes_biggest_industry(self):
         members = {"TOPHOLD": "Consumer Services",
