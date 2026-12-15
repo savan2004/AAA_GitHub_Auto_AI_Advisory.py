@@ -241,6 +241,7 @@ _FILING_ARCHIVE_SCHEMA="""CREATE TABLE IF NOT EXISTS msk_builder_research.filing
     body BYTEA NOT NULL CHECK(octet_length(body) BETWEEN 1 AND 2000000),
     first_retrieved_at TIMESTAMPTZ NOT NULL,
     last_retrieved_at TIMESTAMPTZ NOT NULL,
+    strong_etag TEXT,
     PRIMARY KEY(reference_key,document_sha256)
 )"""
 
@@ -367,26 +368,32 @@ class WeeklyResearchBank:
         but never relabel their retrieval timestamp or allow stale offline
         evidence. Normal issuer/parser/numerical checks still run upstream.
         """
-        from msk_ai_builder_filings import DownloadedFiling, MAX_BYTES, download_filing
+        from msk_ai_builder_filings import DownloadedFiling, MAX_BYTES, download_filing, strong_etag
         clock=clock or (lambda:datetime.now(timezone.utc))
+        conditional=download is None
         download=download or download_filing
         key,raw=filing_reference_key(ref)
         now=_aware(clock())
         with self._connect(self._dsn) as conn:
             conn.execute("SELECT pg_advisory_xact_lock(%s)",(LOCK,))
             conn.execute(_FILING_ARCHIVE_SCHEMA)
-            row=conn.execute("""SELECT document_sha256,source_url,reference_payload,body,last_retrieved_at
+            conn.execute("ALTER TABLE msk_builder_research.filing_documents ADD COLUMN IF NOT EXISTS strong_etag TEXT")
+            row=conn.execute("""SELECT document_sha256,source_url,reference_payload,body,last_retrieved_at,strong_etag
                 FROM msk_builder_research.filing_documents WHERE reference_key=%s
                 ORDER BY last_retrieved_at DESC,document_sha256 DESC LIMIT 1""",(key,)).fetchone()
+        previous=None
         if row is not None:
-            digest,url,payload,body,retrieved=row
+            digest,url,payload,body,retrieved,etag=row
             body=bytes(body)
             if (url!=ref.url or payload!=raw or not 0<len(body)<=MAX_BYTES
                     or sha256(body).hexdigest()!=digest or _aware(retrieved)>now):
                 raise BankError("ARCHIVE_DOCUMENT_CORRUPT")
+            previous=DownloadedFiling(url,body,retrieved,strong_etag(etag))
             if now-retrieved<=timedelta(hours=24):
-                return DownloadedFiling(url,body,retrieved)
-        doc=download(ref.url)
+                return previous
+        # Fresh revision discovery remains mandatory; no strong tag means full download.
+        doc=(download(ref.url,previous=previous) if conditional and previous is not None
+             and previous.etag is not None else download(ref.url))
         fetched=_aware(clock())
         if (not isinstance(doc,DownloadedFiling) or doc.url!=ref.url
                 or not isinstance(doc.body,bytes) or not 0<len(doc.body)<=MAX_BYTES
@@ -401,17 +408,19 @@ class WeeklyResearchBank:
                 if existing[0]!=ref.url or existing[1]!=raw or bytes(existing[2])!=doc.body:
                     raise BankError("ARCHIVE_DOCUMENT_CORRUPT")
                 conn.execute("""UPDATE msk_builder_research.filing_documents SET
+                    strong_etag=CASE WHEN last_retrieved_at<=%s THEN %s ELSE strong_etag END,
                     last_retrieved_at=GREATEST(last_retrieved_at,%s)
-                    WHERE reference_key=%s AND document_sha256=%s""",(doc.retrieved_at,key,doc.digest))
+                    WHERE reference_key=%s AND document_sha256=%s""",
+                    (doc.retrieved_at,strong_etag(doc.etag),doc.retrieved_at,key,doc.digest))
             else:
                 used=conn.execute("SELECT COALESCE(sum(octet_length(body)),0) FROM msk_builder_research.filing_documents").fetchone()[0]
                 # Storage is optional once the cap is reached. Never delete
                 # retained history or make live validation depend on capacity.
                 if used+len(doc.body)<=FILING_ARCHIVE_LIMIT:
                     conn.execute("""INSERT INTO msk_builder_research.filing_documents
-                        (reference_key,document_sha256,source_url,reference_payload,body,first_retrieved_at,last_retrieved_at)
-                        VALUES(%s,%s,%s,%s,%s,%s,%s)""",
-                        (key,doc.digest,ref.url,raw,doc.body,doc.retrieved_at,doc.retrieved_at))
+                        (reference_key,document_sha256,source_url,reference_payload,body,first_retrieved_at,last_retrieved_at,strong_etag)
+                        VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
+                        (key,doc.digest,ref.url,raw,doc.body,doc.retrieved_at,doc.retrieved_at,strong_etag(doc.etag)))
         return doc
 
     def read_for_customer(self):

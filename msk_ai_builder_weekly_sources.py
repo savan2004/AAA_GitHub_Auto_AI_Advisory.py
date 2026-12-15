@@ -172,3 +172,65 @@ def fetch_closes(day,roster,*,get=None):
         final_url=FINAL_ZIP.format(d=day.strftime("%Y%m%d"))
         return parse_final_closes(_download(final_url,4_000_000,get=get,binary=True),day,roster)
     return parse_closes(raw,day,roster)
+
+
+def prepare_daily_price_review(raw, *, now=None, get=None):
+    """Stage current price receipts for a previously independently approved basket.
+
+    Two official NSE archive formats must agree exactly. This does not
+    authorize the new session's allocation, corporate-action/valuation review,
+    or publication. Never rewrite or auto-approve the prior artifact.
+    """
+    import json
+    from datetime import datetime, timezone
+    from hashlib import sha256
+    from msk_ai_builder_automatic import _candidate
+    from msk_ai_builder_research_release import require_reviewed_research
+    from portfolio_doctor_live import expected_doctor_session
+    now=now or datetime.now(timezone.utc)
+    if not isinstance(now,datetime) or now.utcoffset() is None:
+        raise EvidenceError("DAILY_PRICE_TIME_INVALID")
+    session=expected_doctor_session(now)
+    if not isinstance(raw,str) or not 0<len(raw.encode())<=64000:
+        raise EvidenceError("DAILY_PRICE_PRIOR_UNAPPROVED")
+    try:
+        payload=json.loads(raw,parse_float=Decimal)
+        prior=date.fromisoformat(payload["close_date"])
+        rows=payload["companies"]
+        if (payload.get("schema_version")!=1 or payload.get("publication_status")!="APPROVED"
+                or payload.get("source_class")!="ISSUER_PRIMARY_VERIFIED"
+                or payload.get("regulatory_review_status")!="APPROVED"
+                or not 0<=(session-prior).days<=8 or not isinstance(rows,list)
+                or not 1<=len(rows)<=20):
+            raise ValueError()
+        require_reviewed_research(raw,latest_session=prior,companies=rows)
+        candidates=tuple(_candidate(row,prior) for row in rows)
+        if len({c.symbol for c in candidates})!=len(candidates) or len({c.isin for c in candidates})!=len(candidates):
+            raise ValueError()
+    except (KeyError,TypeError,ValueError,ArithmeticError,AttributeError):
+        raise EvidenceError("DAILY_PRICE_PRIOR_UNAPPROVED") from None
+    roster=fetch_roster(get=get)
+    by_symbol={c.member.symbol:c for c in roster}
+    if any(c.symbol not in by_symbol or by_symbol[c.symbol].member.isin!=c.isin
+           or by_symbol[c.symbol].series!="EQ" for c in candidates):
+        raise EvidenceError("DAILY_PRICE_IDENTITY_CHANGED")
+    legacy_url=CLOSE_CSV.format(d=session.strftime("%d%m%Y"))
+    final_url=FINAL_ZIP.format(d=session.strftime("%Y%m%d"))
+    legacy_raw=_download(legacy_url,20*1024*1024,get=get,binary=True)
+    final_raw=_download(final_url,4_000_000,get=get,binary=True)
+    legacy=parse_closes(legacy_raw.decode("utf-8-sig"),session,roster)
+    final=parse_final_closes(final_raw,session,roster)
+    prices=[]
+    for c in candidates:
+        left,right=legacy.get(c.symbol),final.get(c.symbol)
+        if left is None or right is None or left.price!=right.price:
+            raise EvidenceError("DAILY_PRICE_RECONCILIATION_FAILED")
+        prices.append({"symbol":c.symbol,"isin":c.isin,"close_date":session.isoformat(),
+                       "close_rupees":str(right.price),"price_source_url":final_url})
+    return {"schema_version":1,"publication_status":"WITHHELD",
+            "status":"PRICE_RECONCILED_ONLY","close_date":session.isoformat(),
+            "prior_artifact_sha256":sha256(raw.encode()).hexdigest(),
+            "source_receipts":[{"url":legacy_url,"sha256":sha256(legacy_raw).hexdigest()},
+                               {"url":final_url,"sha256":sha256(final_raw).hexdigest()}],
+            "companies":prices,"remaining_release_gates":["corporate actions","valuation and risk",
+                "independent daily artifact approval"]}

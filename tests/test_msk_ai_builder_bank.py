@@ -186,6 +186,24 @@ class PostgresBankTests(unittest.TestCase):
             self.bank.archived_filing(ref,download=fetch,clock=lambda:later)
         self.assertEqual(fetch.call_count,3)
 
+    def test_expired_archive_revalidates_strong_etag_without_new_body(self):
+        from unittest.mock import patch
+        from msk_ai_builder_discovery import FilingReference
+        from msk_ai_builder_filings import DownloadedFiling
+        from test_msk_ai_builder_filings import URL
+        ref=FilingReference("FIXTURE",date(2026,9,30),"consolidated",
+            NOW-timedelta(days=1),None,URL)
+        old=DownloadedFiling(URL,b"fixture",NOW,'"v1"')
+        later=NOW+timedelta(days=2)
+        confirmed=replace(old,retrieved_at=later)
+        with patch("msk_ai_builder_filings.download_filing",side_effect=[old,confirmed]) as fetch:
+            self.bank.archived_filing(ref,clock=lambda:NOW)
+            self.assertEqual(self.bank.archived_filing(ref,clock=lambda:later),confirmed)
+            self.assertEqual(fetch.call_args.kwargs["previous"],old)
+        with self.connect(None) as conn:
+            row=conn.execute("SELECT count(*),min(first_retrieved_at),max(last_retrieved_at) FROM msk_builder_research.filing_documents").fetchone()
+            self.assertEqual(row,(1,NOW,later))
+
     def test_filing_archive_cap_keeps_live_validation_available(self):
         from unittest.mock import Mock, patch
         from msk_ai_builder_discovery import FilingReference

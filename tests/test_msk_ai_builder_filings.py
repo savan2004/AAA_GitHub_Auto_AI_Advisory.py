@@ -220,6 +220,27 @@ class FilingTests(unittest.TestCase):
         self.assertFalse(session.get.call_args.kwargs["allow_redirects"])
         self.assertTrue(session.get.call_args.kwargs["stream"])
 
+    def test_strong_validator_revalidation_and_changed_representation(self):
+        session,response=self.mocked_session()
+        response.headers["ETag"]='"v1"'
+        old=download_filing(URL,session=session)
+        self.assertEqual(old.etag,'"v1"')
+        response.status_code=304
+        result=download_filing(URL,session=session,previous=old)
+        self.assertEqual(result.body,old.body)
+        self.assertEqual(result.digest,old.digest)
+        self.assertEqual(session.get.call_args.kwargs["headers"]["If-None-Match"],'"v1"')
+        for tag in ('W/"v1"','"different"',None):
+            response.headers["ETag"]=tag
+            with self.assertRaisesRegex(EvidenceError,"REVALIDATION_UNCONFIRMED"):
+                download_filing(URL,session=session,previous=old)
+        response.status_code=200
+        response.headers["ETag"]='"v2"'
+        response.iter_content.return_value=[b"new body"]
+        changed=download_filing(URL,session=session,previous=old)
+        self.assertNotEqual(changed.digest,old.digest)
+        self.assertEqual(changed.etag,'"v2"')
+
     def test_download_rejections(self):
         for field,value in (("status_code",302),("url",URL+"?x=1"),
                             ("headers",{"Content-Type":"text/plain"}),

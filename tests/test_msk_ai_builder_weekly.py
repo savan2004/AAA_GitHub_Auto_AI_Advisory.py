@@ -280,3 +280,39 @@ class WeeklyTests(unittest.TestCase):
         self.assertEqual(len(result.primary_checks),20)
         self.assertEqual(len(result.primary_rejections),3)
         self.assertEqual(result.status,"INTERNAL_SECONDARY_STAGING")
+
+
+class DailyPriceReviewTests(unittest.TestCase):
+    def test_prior_approval_and_current_two_archive_matches_required(self):
+        import json
+        from datetime import timedelta
+        from decimal import Decimal
+        from dataclasses import replace
+        from msk_ai_builder_weekly_sources import prepare_daily_price_review
+        from msk_ai_builder_allocation import ApprovedCandidate
+        roster,closes=inputs()
+        member=roster[0].member
+        prior=CLOSE-timedelta(days=1)
+        raw=json.dumps({"schema_version":1,"publication_status":"APPROVED",
+            "source_class":"ISSUER_PRIMARY_VERIFIED","regulatory_review_status":"APPROVED",
+            "close_date":prior.isoformat(),"companies":[{"symbol":member.symbol}]})
+        candidate=ApprovedCandidate(member.symbol,member.isin,roster[0].sector,
+                                    prior,Decimal("100"),Decimal("80"))
+        price=closes[member.symbol]
+        with patch.dict("sys.modules",{"portfolio_doctor_live":SimpleNamespace(expected_doctor_session=lambda now:CLOSE)}), \
+             patch("msk_ai_builder_research_release.require_reviewed_research") as approve, \
+             patch("msk_ai_builder_automatic._candidate",return_value=candidate), \
+             patch("msk_ai_builder_weekly_sources.fetch_roster",return_value=roster), \
+             patch("msk_ai_builder_weekly_sources._download",return_value=b"fixture"), \
+             patch("msk_ai_builder_weekly_sources.parse_closes",return_value=closes), \
+             patch("msk_ai_builder_weekly_sources.parse_final_closes",return_value=closes) as final:
+            result=prepare_daily_price_review(raw,now=NOW)
+            self.assertEqual(result["publication_status"],"WITHHELD")
+            self.assertEqual(result["companies"][0]["close_rupees"],str(price.price))
+            approve.assert_called_once_with(raw,latest_session=prior,companies=[{"symbol":member.symbol}])
+            final.return_value={member.symbol:replace(price,price=price.price+1)}
+            with self.assertRaisesRegex(EvidenceError,"DAILY_PRICE_RECONCILIATION_FAILED"):
+                prepare_daily_price_review(raw,now=NOW)
+            approve.side_effect=ValueError("not reviewed")
+            with self.assertRaisesRegex(EvidenceError,"DAILY_PRICE_PRIOR_UNAPPROVED"):
+                prepare_daily_price_review(raw,now=NOW)

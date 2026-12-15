@@ -38,6 +38,7 @@ class DownloadedFiling:
     url: str
     body: bytes
     retrieved_at: datetime
+    etag: str | None = None
 
     @property
     def digest(self):
@@ -76,18 +77,37 @@ def check_url(url):
         raise EvidenceError("FILING_URL_INVALID")
     return url
 
-def download_filing(url, *, session=None, clock=time.monotonic):
+def strong_etag(value):
+    # Weak tags cannot prove byte identity; reject arbitrary stored headers.
+    return value if isinstance(value,str) and re.fullmatch(r'"[\x21\x23-\x7e]{1,200}"',value) else None
+
+
+def download_filing(url, *, session=None, clock=time.monotonic, previous=None):
     """HTTPS allowlist; redirect refusal, byte cap and cooperative time limit."""
     import requests
     check_url(url)
     own=session is None
     session=session or requests.Session()
     start=clock()
+    headers={"User-Agent":"Mozilla/5.0","Accept":"text/html","Accept-Encoding":"identity"}
+    if previous is not None:
+        if (not isinstance(previous,DownloadedFiling) or previous.url!=url
+                or not isinstance(previous.body,bytes) or not 0<len(previous.body)<=MAX_BYTES
+                or not strong_etag(previous.etag)):
+            raise EvidenceError("FILING_REVALIDATION_INVALID")
+        headers["If-None-Match"]=previous.etag
     try:
-        with session.get(url, headers={"User-Agent":"Mozilla/5.0",
-                         "Accept":"text/html"}, timeout=(4,8),
+        with session.get(url, headers=headers, timeout=(4,8),
                          allow_redirects=False, stream=True) as resp:
-            if resp.status_code!=200 or resp.url!=url:
+            if resp.url!=url:
+                raise EvidenceError("FILING_HTTP_STATUS")
+            encoding=resp.headers.get("Content-Encoding","identity").strip().lower()
+            etag=strong_etag(resp.headers.get("ETag")) if encoding=="identity" else None
+            if resp.status_code==304:
+                if previous is None or etag!=previous.etag or etag is None:
+                    raise EvidenceError("FILING_REVALIDATION_UNCONFIRMED")
+                return DownloadedFiling(url,previous.body,datetime.now(timezone.utc),etag)
+            if resp.status_code!=200:
                 raise EvidenceError("FILING_HTTP_STATUS")
             if resp.headers.get("Content-Type","").split(";")[0].strip().lower()!="text/html":
                 raise EvidenceError("FILING_CONTENT_TYPE")
@@ -103,7 +123,7 @@ def download_filing(url, *, session=None, clock=time.monotonic):
                 body.extend(chunk)
             if not body:
                 raise EvidenceError("FILING_EMPTY")
-            return DownloadedFiling(url,bytes(body),datetime.now(timezone.utc))
+            return DownloadedFiling(url,bytes(body),datetime.now(timezone.utc),etag)
     except EvidenceError:
         raise
     except (requests.RequestException, ValueError, TypeError) as exc:
