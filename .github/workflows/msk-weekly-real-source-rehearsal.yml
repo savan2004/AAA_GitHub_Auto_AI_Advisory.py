@@ -223,8 +223,15 @@ jobs:
           for row in history["companies"]:
               print("HISTORICAL_ISSUER_PERIODS",row["symbol"],json.dumps({
                   period:obs["status"] for period,obs in row["periods"].items()},sort_keys=True))
-          assert history["matched"]==history["requested"]==160, (
-              "Eight-quarter primary coverage incomplete; see quarter_history in attached report")
+          from msk_ai_builder_weekly_job import accepted_internal_history
+          accepted = accepted_internal_history(stored_memory["records"], matched=history["matched"],
+              requested=history["requested"], source_stop_reason=history.get("source_stop_reason"))
+          assert history["attempted"] == 160 and accepted, (
+              "Internal 140/160 staging milestone not met; see quarter_history in attached report")
+          assert history["recovery_queue"]["pending_count"] == 160-history["matched"]
+          persist(internal_staging_accepted=True, full_historical_coverage=history["matched"]==160,
+              publication_blocked=True)
+          print("INTERNAL_STAGING_ACCEPTED",history["matched"],"/160; PUBLICATION WITHHELD")
           PY
       - uses: actions/upload-artifact@v4
         if: always()

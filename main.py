@@ -2953,6 +2953,10 @@ if __name__ == "__main__":
             from research_cloud_daily import loop as research_cloud_loop
             threading.Thread(target=research_cloud_loop,
                              name="msk-research-cloud-daily", daemon=True).start()
+        if os.getenv("MSK_BUILDER_DAILY_PRICE_JOB_ENABLED") == "1":
+            from msk_ai_builder_weekly_daily import loop as builder_daily_loop
+            threading.Thread(target=builder_daily_loop,
+                             name="msk-builder-daily-price", daemon=True).start()
         from waitress import serve
         logger.info("Production HTTP server listening on port %s", os.getenv("PORT", "8000"))
         serve(app, host="0.0.0.0", port=int(os.getenv("PORT", "8000")), threads=12, connection_limit=200)

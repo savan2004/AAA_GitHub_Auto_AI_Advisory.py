@@ -8,6 +8,36 @@ from msk_ai_builder_bank import BankError, build_weekly_bank
 from msk_ai_builder_weekly import stage_week
 
 
+# Owner-approved 15 December INTERNAL milestone. Never a public approval.
+STAGING_HISTORY_MIN_MATCHED = 140
+STAGING_HISTORY_REQUESTED = 160
+_MATCHED = frozenset(("LATEST_QUARTER_MATCHED_ONLY","HISTORICAL_QUARTER_MATCHED_ONLY"))
+
+
+def accepted_internal_history(records, *, matched, requested, source_stop_reason=None):
+    """Accept partial research coverage, not a partial request or source outage."""
+    if (source_stop_reason is not None or requested!=STAGING_HISTORY_REQUESTED
+            or type(matched) is not int or not STAGING_HISTORY_MIN_MATCHED<=matched<=requested
+            or not isinstance(records,list) or len(records)!=requested):
+        return False
+    keys=set()
+    issuers={}
+    for row in records:
+        if (not isinstance(row,dict) or row.get("publication_status")!="WITHHELD"
+                or row.get("status") in (None,"NOT_ATTEMPTED")):
+            return False
+        key=tuple(row.get(k) for k in ("symbol","isin","scope","period"))
+        if any(not isinstance(v,str) or not v for v in key) or key in keys:
+            return False
+        keys.add(key)
+        issuers.setdefault(key[:3],[]).append(row)
+    if (len(issuers)!=20 or len({k[0] for k in issuers})!=20 or len({k[1] for k in issuers})!=20
+            or any(len(rows)!=8 or sum(r["status"]=="LATEST_QUARTER_MATCHED_ONLY" for r in rows)!=1
+                   for rows in issuers.values())):
+        return False
+    return sum(r["status"] in _MATCHED for r in records)==matched
+
+
 def _audit_staged_history(bank, result, version, *, budget):
     """Persist staging diagnostics only, using the same reviewed adapters as CI."""
     from functools import partial
@@ -25,7 +55,13 @@ def _audit_staged_history(bank, result, version, *, budget):
             exchange_listing=fetch_legacy_listing, diagnostic_download=_download_diagnostic_xml)),
         deadline_seconds=budget, environ={}, discovery_limit=0)
     digest=bank.save_recovery_memory(version,report)
-    return {"status":"MATCHED_ONLY" if report["matched"]==report["requested"] else "INCOMPLETE",
+    records=[dict(obs,symbol=row["symbol"],isin=row["isin"],scope=row["scope"],period=period)
+             for row in report.get("companies",[]) for period,obs in row["periods"].items()]
+    accepted=accepted_internal_history(records,matched=report["matched"],requested=report["requested"],
+        source_stop_reason=report.get("source_stop_reason"))
+    status=("MATCHED_ONLY" if report["matched"]==report["requested"] else
+            "ACCEPTED_PARTIAL_INTERNAL" if accepted else "INCOMPLETE")
+    return {"status":status,
             "matched":report["matched"],"requested":report["requested"],
             "recovery_digest":digest,"source_stop_reason":report.get("source_stop_reason"),
             "publication_status":"WITHHELD"}
@@ -57,6 +93,11 @@ def _resume_staged_history(bank, *, budget):
             return {"status":"ALREADY_MATCHED_ONLY","matched":stored["matched"],
                     "requested":stored["requested"],"recovery_digest":digest,
                     "publication_status":"WITHHELD"}
+        if (stored.get("publication_status")=="WITHHELD" and stored.get("production_ready") is False
+                and accepted_internal_history(stored.get("records"),matched=stored.get("matched"),
+                    requested=stored.get("requested"))):
+            return {"status":"ALREADY_ACCEPTED_PARTIAL_INTERNAL","matched":stored["matched"],
+                    "requested":stored["requested"],"recovery_digest":digest,"publication_status":"WITHHELD"}
     started = time.monotonic()
     companies, checks = [], []
     expected = snapshot.get("companies")
@@ -153,7 +194,7 @@ def main():
         return 1
     print(json.dumps(summary, sort_keys=True))
     history=summary.get("historical_audit")
-    if history is not None and history.get("status") not in ("MATCHED_ONLY","ALREADY_MATCHED_ONLY"):
+    if history is not None and history.get("status") not in ("MATCHED_ONLY","ALREADY_MATCHED_ONLY","ACCEPTED_PARTIAL_INTERNAL","ALREADY_ACCEPTED_PARTIAL_INTERNAL"):
         return 1
     return 0 if summary["status"] in (
         "DISABLED", "SKIPPED_ALREADY_REVIEWED", "INTERNAL_SECONDARY_STAGING"

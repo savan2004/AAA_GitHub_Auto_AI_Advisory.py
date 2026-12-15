@@ -143,6 +143,34 @@ class WeeklyJobTests(unittest.TestCase):
             self.assertEqual(main(),1)
         run.assert_called_once_with(resume_history=True)
 
+    def test_owner_internal_milestone_preserves_denominator_and_failures(self):
+        from msk_ai_builder_weekly_job import accepted_internal_history
+        rows=[]
+        for i in range(20):
+            for j in range(8):
+                rows.append({"symbol":f"TEST{i}","isin":f"INE{i:09}","scope":"consolidated",
+                    "period":str(j),"publication_status":"WITHHELD",
+                    "status":"LATEST_QUARTER_MATCHED_ONLY" if j==7 else
+                    "QUARTER_CHECK_VALUE_MISMATCH" if j==0 else "HISTORICAL_QUARTER_MATCHED_ONLY"})
+        self.assertTrue(accepted_internal_history(rows,matched=140,requested=160))
+        self.assertFalse(accepted_internal_history(rows,matched=139,requested=160))
+        self.assertFalse(accepted_internal_history(rows,matched=140,requested=160,source_stop_reason="OUTAGE"))
+        self.assertFalse(accepted_internal_history(rows[:-1],matched=140,requested=160))
+        for bad in ("NOT_ATTEMPTED","LATEST_QUARTER_MATCHED_ONLY"):
+            changed=[dict(r) for r in rows]
+            changed[0]["status"]=bad
+            self.assertFalse(accepted_internal_history(changed,matched=140,requested=160))
+        bank=Mock()
+        bank.read_for_review.return_value=("version",{"publication_status":"WITHHELD","companies":[{}]*20})
+        bank.read_recovery_memory.return_value=("digest",{"publication_status":"WITHHELD",
+            "production_ready":False,"records":rows,"matched":140,"requested":160})
+        from msk_ai_builder_weekly_job import _resume_staged_history
+        with patch("msk_ai_builder_evidence.collect_secondary") as collect:
+            result=_resume_staged_history(bank,budget=120)
+        self.assertEqual(result["status"],"ALREADY_ACCEPTED_PARTIAL_INTERNAL")
+        self.assertEqual(result["publication_status"],"WITHHELD")
+        collect.assert_not_called()
+
     def test_same_session_week_skips_before_provider_calls(self):
         bank, roster, closes = Mock(), Mock(), Mock()
         bank.read_for_review.return_value = ("old", {"close_date": CLOSE.isoformat()})
