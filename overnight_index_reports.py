@@ -180,6 +180,9 @@ class EvidenceStore:
         return json.loads(row[0]) if row else None
 
     def save_session_membership(self, day, profile, value):
+        if self.pg:
+            # Different categories can reach first use concurrently.
+            self._execute("SELECT pg_advisory_xact_lock(hashtext(?))", (TBL_MEMBERSHIP,))
         self._execute(f"""CREATE TABLE IF NOT EXISTS {TBL_MEMBERSHIP} (
             trade_date TEXT NOT NULL, profile TEXT NOT NULL, data TEXT NOT NULL,
             PRIMARY KEY(trade_date,profile))""")
