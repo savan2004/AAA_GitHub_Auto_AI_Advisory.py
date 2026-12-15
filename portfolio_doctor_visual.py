@@ -377,7 +377,7 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         line('Portfolio P/E: {} | Portfolio ROE: {}'.format(pe, roe), 9.2, True)
         pe_coverage = '{:.1f}%'.format(pe_ratio['coverage_pct']) if pe_ratio else '0%'
         roe_coverage = '{:.1f}%'.format(roe_ratio['coverage_pct']) if roe_ratio else '0%'
-        line('Value coverage: P/E {} | ROE {}. Arithmetic weighting.'.format(
+        line('Value coverage: P/E {} | ROE {}. Weighted arithmetic means.'.format(
             pe_coverage, roe_coverage), 8)
         line('Screener.in secondary; issuer financials NOT reconciled.', 8, color=MUTED)
     if len(top) > 5:
@@ -390,11 +390,23 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
     if biggest['weight'] > 40:
         line('Concentration warning: a single holding exceeds the illustrative 40% threshold.', 9,
              color=RED)
+    below50 = [row['symbol'] for row in top if row.get('ema50') is not None
+               and float(row['close']) < float(row['ema50'])]
+    losses = [row['symbol'] for row in top if float(row['pnl']) < 0]
+    line('Below EMA50: {} | Unrealised loss: {} of {} holdings.'.format(
+        ', '.join(below50) or 'None', len(losses), len(top)), 8, leading=12)
+    if exposures:
+        line('Largest industry: {} ({:.1f}% of value).'.format(
+            exposures[0]['industry'], exposures[0]['weight']), 8, leading=12)
+    if has_risk and risk.get('chart_nifty_change_pct') is not None:
+        gap = risk['chart_portfolio_change_pct'] - risk['chart_nifty_change_pct']
+        line('Fixed-holdings vs Nifty 50: {:+.1f} percentage points (matched dates).'.format(
+            gap), 8, leading=12, color=RED if gap < 0 else INK)
     if len(top) > 5:
         line('CURRENT HOLDING ALLOCATION', 8, True, 12, NAVY)
     else:
         subhead('CURRENT HOLDING ALLOCATION')
-    bar_step = 20 if len(top) > 5 else 37
+    bar_step = 17 if len(top) > 5 else 32
     for row in top:
         pct = float(row['weight'])
         text_fit(row['symbol'], left, y - 1, 86, 9, True, INK)
@@ -485,6 +497,16 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
             peers['universe'], peers['pool'], peers['screened'], peers['fresh']), 9)
         line('Moderate technical screen qualified: {}; up to 3 per industry shown.'.format(
             peers['qualified']), 9)
+        if peers.get('unattempted', 0):
+            line('Partial scan: {} peers not attempted within resource limit.'.format(
+                peers['unattempted']), 8, leading=12, color=MUTED)
+        if not peers['fresh']:
+            line('No fresh peer evidence received; no negative stock conclusion.', 8, leading=12, color=RED)
+        if peers.get('official_required'):
+            line('Latest exchange OHLCV matched: {} of {} fresh peers.'.format(
+                peers.get('official_matched', 0), peers['fresh']), 8, leading=12)
+        if peers.get('failure_counts', {}).get('PEER_OFFICIAL_MISMATCH_OR_MISSING'):
+            line('Unmatched or missing official peer bars withheld.', 8, leading=12, color=RED)
         if exposures:
             subhead('OFFICIAL INDUSTRY EXPOSURE (NOT TARGET ALLOCATION)')
             for group in exposures[:5]:
@@ -508,7 +530,8 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
                     row['symbol'], row['industry'], float(row['score']),
                     money(row['close']), row['date']), 8.3, leading=13)
         else:
-            line('No candidate passed the full moderate technical screen.', 9)
+            line('No candidate passed the full moderate technical screen.' if peers.get('fresh')
+                 else 'Screen incomplete; qualification cannot be determined.', 9)
             counts = peers.get('failure_counts') or {}
             if counts:
                 line('Gate failures: {} moderate rules, {} missing/stale OHLCV, {} short histories.'.format(
@@ -631,7 +654,7 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         line('Current drawdown: {:.1f}% | Observed window change: {:+.1f}%'.format(
             risk['current_drawdown_pct'], risk['static_change_pct']), 9.0)
         if risk.get('beta') is not None:
-            line('Beta vs Nifty 50: {:.2f} | Paired observations: {}'.format(
+            line('Beta vs Nifty 50: {:.2f} | Paired price sessions: {}'.format(
                 risk['beta'], risk['beta_coverage']), 9)
         else:
             line('Beta vs Nifty 50: not verified on enough matching index sessions.', 8.5)
@@ -697,8 +720,8 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
             line('ATR14: {} | Latest volume / previous 20-day mean: {}'.format(
                 '{:.2f}% of price'.format(atr) if atr is not None else 'Unavailable',
                 '{:.2f}x'.format(volume) if volume is not None else 'Unavailable'), 8.5)
-            subhead('DAILY PRICE, MOVING AVERAGES AND VOLUME')
-            company_price_chart(company, average_buy=held_row['buy'])
+            line('Avg buy {} | Individual EMA levels listed above.'.format(
+                money(held_row['buy']).removesuffix('.00')), 8, color=MUTED)
         subhead('FUNDAMENTAL AND VALUATION FACTS')
         finance = company.get('financial') or {}
         if finance.get('status') == 'SECONDARY':
@@ -723,7 +746,7 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         # Page 3 gives two different buckets: qualified candidates AND
         # verified-but-not-qualified comparisons. Carry both into each dossier.
         peer_records = (list(peers.get('candidates') or []) +
-                        list(peers.get('comparisons') or []))
+                        list(peers.get('company_comparisons', peers.get('comparisons')) or []))
         matched_peers, used_symbols = [], set()
         for peer in peer_records:
             if (held_row.get('exchange') == 'BSE' or company.get('status') != 'VERIFIED'

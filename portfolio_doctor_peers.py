@@ -70,7 +70,7 @@ def _parse_roster(raw):
 
 
 def research_industry_peers(holdings, *, members=None, history_fetcher=None,
-                            evaluator=None, now=None):
+                            evaluator=None, now=None, budget_seconds=24, reference_fetcher=None):
     """Screen every same-industry member up to a bounded 180-stock cap.
 
     Prioritize the *highest current portfolio exposure* first. An incomplete
@@ -119,32 +119,86 @@ def research_industry_peers(holdings, *, members=None, history_fetcher=None,
     for _, industry in pool:
         coverage[industry]["pool"] += 1
     sampled = pool[:MAX_SCREENED]
-    for _, industry in sampled:
-        coverage[industry]["attempted"] += 1
-    out["screened"] = len(sampled)
     out["industry_coverage"] = [coverage[industry] for industry in industries]
     if not sampled:
         out["status"] = "NO_SAME_INDUSTRY_PEERS"
         return out
 
-    if history_fetcher is None:
-        from market_data import bulk_history
-        # Three 60-symbol bounded chunks cover a typical 151-stock peer pool;
-        # no per-symbol retries, giant concurrent job or synthetic candles.
-        history_fetcher = lambda symbols: bulk_history(
-            symbols, "1y", chunk_size=60, retries=0,
-            max_fallbacks=0, download_timeout=9)
     if evaluator is None:
         from investment_screener import evaluate_candidate
         evaluator = evaluate_candidate
-    try:
-        histories = history_fetcher([sym for sym, _ in sampled])
-    except Exception:
-        out["failure_counts"] = {"PRICE_PROVIDER_UNAVAILABLE": len(sampled)}
-        return out
-    if not isinstance(histories, dict):
-        out["failure_counts"] = {"PRICE_PROVIDER_UNAVAILABLE": len(sampled)}
-        return out
+    attempted, histories, provider_failed = [], {}, set()
+    production = history_fetcher is None
+    official_required = production or reference_fetcher is not None
+    out.update(official_required=official_required, official_matched=0)
+    reference = {}
+    if history_fetcher is None:
+        import time
+        from collections import deque
+        from market_data import bulk_history
+        from portfolio_doctor_live import optional_review_deadline, OptionalReviewTimeout
+        deadline = time.monotonic() + max(0, min(24, budget_seconds))
+        groups = {industry: deque(sym for sym, label in pool if label == industry)
+                  for industry in industries}
+        ordered = []
+        while any(groups.values()):
+            for industry in industries:
+                if groups[industry]:
+                    ordered.append((groups[industry].popleft(), industry))
+        ordered = ordered[:MAX_SCREENED]
+        # Reuse one official archive for the whole bounded peer cohort.
+        from portfolio_doctor_live import expected_doctor_session
+        from portfolio_doctor_bhavcopy import peer_reference_rows
+        if reference_fetcher is None:
+            reference_fetcher = lambda day, symbols: peer_reference_rows(
+                day, symbols, max_symbols=MAX_SCREENED)
+        remaining = deadline - time.monotonic()
+        if remaining >= 1:
+            try:
+                with optional_review_deadline(min(8, remaining)):
+                    raw = reference_fetcher(expected_doctor_session(now), [sym for sym, _ in ordered])
+                if isinstance(raw, dict):
+                    reference = raw
+            except (Exception, OptionalReviewTimeout):
+                pass
+        for offset in range(0, len(ordered), 16):
+            remaining = deadline - time.monotonic()
+            if remaining < 1:
+                break
+            batch = ordered[offset:offset + 16]
+            attempted.extend(batch)
+            symbols = [sym for sym, _ in batch]
+            try:
+                with optional_review_deadline(min(6, remaining)):
+                    received = bulk_history(symbols, "1y", chunk_size=16,
+                                            retries=0, max_fallbacks=0,
+                                            download_timeout=4)
+                if not isinstance(received, dict):
+                    raise ValueError("invalid peer provider response")
+                histories.update({sym: received[sym] for sym in symbols if sym in received})
+            except (Exception, OptionalReviewTimeout):
+                provider_failed.update(symbols)
+    else:
+        attempted = sampled
+        if reference_fetcher is not None:
+            from portfolio_doctor_live import expected_doctor_session
+            try:
+                raw = reference_fetcher(expected_doctor_session(now), [sym for sym, _ in attempted])
+                if isinstance(raw, dict):
+                    reference = raw
+            except Exception:
+                pass
+        try:
+            received = history_fetcher([sym for sym, _ in attempted])
+            if not isinstance(received, dict):
+                raise ValueError("invalid peer provider response")
+            histories = received
+        except Exception:
+            provider_failed.update(sym for sym, _ in attempted)
+    out["screened"] = len(attempted)
+    out["unattempted"] = out["pool"] - len(attempted)
+    for _, industry in attempted:
+        coverage[industry]["attempted"] += 1
 
     from portfolio_doctor_live import verified_completed_daily_frame
     from portfolio_doctor_calculations import _rsi
@@ -153,7 +207,10 @@ def research_industry_peers(holdings, *, members=None, history_fetcher=None,
     def rejected(reason):
         failures[reason] = failures.get(reason, 0) + 1
 
-    for sym, industry in sampled:
+    for sym, industry in attempted:
+        if sym in provider_failed:
+            rejected("PRICE_PROVIDER_UNAVAILABLE")
+            continue
         try:
             checked = verified_completed_daily_frame(histories.get(sym), now=now)
         except Exception:
@@ -161,6 +218,12 @@ def research_industry_peers(holdings, *, members=None, history_fetcher=None,
             continue
         out["fresh"] += 1
         coverage[industry]["fresh"] += 1
+        if official_required:
+            from portfolio_doctor_bhavcopy import official_daily_bar_matches
+            if not official_daily_bar_matches(checked.iloc[-1], reference.get(sym)):
+                rejected("PEER_OFFICIAL_MISMATCH_OR_MISSING")
+                continue
+            out["official_matched"] += 1
         try:
             closes = [float(x) for x in checked["Close"].tolist()]
             if len(closes) < 51 or not all(math.isfinite(x) and x > 0 for x in closes):
@@ -190,7 +253,7 @@ def research_industry_peers(holdings, *, members=None, history_fetcher=None,
                 continue
             score, price = float(scored["score"]), float(scored["ltp"])
             if not all(math.isfinite(x) for x in (score, price)) or not (
-                    0 <= score <= 100 and price > 0):
+                    0 <= score <= 100 and price > 0 and abs(price - closes[-1]) <= .05 + 1e-9):
                 rejected("INVALID_MODERATE_SCORE")
                 continue
             qualified.append({
@@ -231,6 +294,9 @@ def research_industry_peers(holdings, *, members=None, history_fetcher=None,
                          key=lambda row: (-row["return20"], row["symbol"]))
         observations.extend(ordered[:MAX_PER_INDUSTRY])
     out["comparisons"] = observations[:MAX_RESULTS]
+    # Carry qualified rows outside the display cap as qualified, not as failed
+    # comparisons; preserve exact-date evidence for every covered industry.
+    out["company_comparisons"] = qualified + observations
     out["failure_counts"] = failures
     out["status"] = "SCREENED"
     return out
