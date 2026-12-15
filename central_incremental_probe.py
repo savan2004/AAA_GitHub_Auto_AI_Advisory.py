@@ -96,6 +96,106 @@ def run_probe(symbols, previous_session, new_sessions, fetch=bulk_history):
             "delta_fetch_seconds": round(delta_seconds, 3), "symbols": results}
 
 
+def recover_missing_prior_seed(symbols, frames, *, prior, references, fetch=bulk_history):
+    """Retry up to three absent or independently rejected historical prefixes.
+
+    Preserve matching inputs. The recovered prefix is not raw probe parity;
+    callers must still compare the separately fetched delta and final archive.
+    """
+    from portfolio_doctor_bhavcopy import official_daily_bar_matches
+    if not 1 <= len(symbols) <= 10 or len(set(symbols)) != len(symbols):
+        raise ValueError("bounded unique sample required")
+    def accepted(symbol, frame):
+        prefix = validated_daily_history(frame, prior.isoformat())
+        return (prefix is not None and len(prefix) >= 60
+                and symbol in references
+                and official_daily_bar_matches(prefix.iloc[-1], references[symbol]))
+    missing = [s for s in symbols if s in references and not accepted(s, frames.get(s))][:3]
+    result = {}
+    for symbol in missing:
+        try:
+            incoming = fetch([symbol], period="1y", chunk_size=1, retries=0,
+                             max_fallbacks=0, cache_ttl=0, adjusted=False,
+                             download_timeout=12)
+            frame = (incoming or {}).get(symbol)
+            if accepted(symbol, frame):
+                result[symbol] = frame
+        except (ValueError, TypeError, KeyError, AttributeError, OSError):
+            continue
+    return result
+
+
+def reconcile_public_final_bar(frame, *, prior, latest, prior_day, session, now):
+    """Reject a divergent last candle and recover only with exact prior overlap.
+
+    Raw provider agreement is a separate result. An official replacement never
+    constitutes independent agreement for the replaced candle.
+    """
+    from portfolio_doctor_bhavcopy import official_daily_bar_matches, reconcile_rejected_current_day
+    if not prior or not latest or frame is None:
+        return None
+    try:
+        if (not isinstance(frame.index, pd.DatetimeIndex)
+                or frame.index.hasnans or not frame.index.is_unique
+                or not frame.index.is_monotonic_increasing
+                or len(set(frame.index.date)) != len(frame)):
+            return None
+        current = validated_daily_history(frame, session.isoformat())
+        if current is not None and official_daily_bar_matches(current.iloc[-1], latest):
+            return None  # already matching, not a recovery
+        prefix = validated_daily_history(frame, prior_day.isoformat())
+        if prefix is None or not official_daily_bar_matches(prefix.iloc[-1], prior):
+            return None
+        repaired = reconcile_rejected_current_day(frame, prior=prior, latest=latest,
+            previous_day=prior_day, expected_day=session, now=now)
+        repaired = validated_daily_history(repaired, session.isoformat())
+        if (repaired is None or len(repaired) != len(prefix) + 1
+                or not official_daily_bar_matches(repaired.iloc[-1], latest)):
+            return None
+        pd.testing.assert_frame_equal(repaired.iloc[:-1], prefix, check_exact=True,
+                                      check_dtype=False, check_freq=False)
+        return repaired
+    except (AssertionError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+        return None
+
+
+def recovered_incremental_parity(full, delta, repaired, *, prior, latest, prior_day, session):
+    """Compare a separately captured delta to the repaired full history.
+
+    Remove only a missing/rejected final observation, prove exact overlap
+    across the remaining delta, and use the same dated official final row.
+    This is recovery parity, not independent final-candle corroboration.
+    """
+    from msk_chart_release import REQUIRED
+    from portfolio_doctor_bhavcopy import official_daily_bar_matches
+    try:
+        if repaired is None or delta is None or delta.empty:
+            return False
+        if (not isinstance(delta.index, pd.DatetimeIndex) or delta.index.hasnans
+                or not delta.index.is_unique or not delta.index.is_monotonic_increasing
+                or len(set(delta.index.date)) != len(delta) or not delta.columns.is_unique):
+            return False
+        prefix = validated_daily_history(full, prior_day.isoformat())
+        if prefix is None or not official_daily_bar_matches(prefix.iloc[-1], prior):
+            return False
+        overlap = delta.loc[delta.index <= pd.Timestamp(prior_day), list(REQUIRED)].copy()
+        if overlap.empty or overlap.index[-1] != pd.Timestamp(prior_day):
+            return False
+        if not official_daily_bar_matches(overlap.iloc[-1], prior):
+            return False
+        row = pd.DataFrame([{k: latest[k] for k in REQUIRED}],
+                           index=[pd.Timestamp(session)])
+        merged = merge_verified_history(prefix, pd.concat([overlap, row]),
+            prior_day.isoformat(), session.isoformat(), [session.isoformat()])
+        if merged is None:
+            return False
+        pd.testing.assert_frame_equal(merged, repaired, check_exact=True,
+                                      check_dtype=False, check_freq=False)
+        return True
+    except (AssertionError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+        return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--symbols", nargs="+", required=True)

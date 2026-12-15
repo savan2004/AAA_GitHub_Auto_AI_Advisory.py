@@ -320,13 +320,12 @@ class ArchiveRecovery:
         return history
 
 
-def yahoo_host_history(symbol, session, *, get=None, recover=None):
-    """Bounded query1/query2 daily JSON recovery; never convert intraday to EOD."""
+def _yahoo_daily_frames(symbol, day, lookback, *, get=None, require_nse=False):
+    """Yield raw daily data in host preference order with provider identity."""
     if not re.fullmatch(r"[A-Z0-9&._-]{1,25}\.NS", symbol):
-        return None
+        return
     get = get or requests.get
-    day = pd.Timestamp(str(session), tz="Asia/Kolkata")
-    params = {"period1":int((day-pd.Timedelta(days=370)).timestamp()),
+    params = {"period1":int((day-pd.Timedelta(days=lookback)).timestamp()),
               "period2":int((day+pd.Timedelta(days=1)).timestamp()),
               "interval":"1d","includePrePost":"false"}
     for host in YAHOO_HOSTS:
@@ -346,13 +345,33 @@ def yahoo_host_history(symbol, session, *, get=None, recover=None):
             meta = item["meta"]
             if (meta.get("symbol") != symbol or meta.get("currency") != "INR"
                     or meta.get("exchangeTimezoneName") not in ("Asia/Kolkata","Asia/Calcutta")
-                    or meta.get("dataGranularity") != "1d"):
+                    or meta.get("dataGranularity") != "1d"
+                    or (require_nse and meta.get("exchangeName") != "NSI")):
                 continue
             bars = item["indicators"]["quote"]
             if len(bars) != 1 or len(item["timestamp"]) > 400:
                 continue
             idx = pd.to_datetime(item["timestamp"], unit="s", utc=True).tz_convert("Asia/Kolkata")
             frame = pd.DataFrame({k:bars[0][k.lower()] for k in REQUIRED},index=idx)
+            yield host, frame
+        except (requests.RequestException, ValueError, TypeError, KeyError,
+                IndexError, AttributeError, OverflowError, OSError) as exc:
+            print(f"YAHOO_CHART host={host} symbol={symbol} unavailable={type(exc).__name__}", flush=True)
+
+
+def yahoo_daily_session_frames(symbol, session, *, get=None):
+    """Read raw Yahoo daily rows in a narrow window for exact-session comparison."""
+    day = pd.Timestamp(str(session), tz="Asia/Kolkata")
+    yield from _yahoo_daily_frames(symbol, day, 2, get=get, require_nse=True)
+
+
+def yahoo_host_history(symbol, session, *, get=None, recover=None):
+    """Bounded query1/query2 daily JSON recovery; never convert intraday to EOD."""
+    if not re.fullmatch(r"[A-Z0-9&._-]{1,25}\.NS", symbol):
+        return None
+    day = pd.Timestamp(str(session), tz="Asia/Kolkata")
+    for host, frame in _yahoo_daily_frames(symbol, day, 370, get=get):
+        try:
             complete = validated_daily_history(frame, session)
             if complete is not None:
                 complete.attrs["history_source"] = host

@@ -1,136 +1,194 @@
-"""Durable, atomic admission ledger for the Central Data V4 roster.
+"""Persistent MSK public stock admission, explicit construction, default OFF.
 
-The in-memory ``Universe`` contract remains useful for planning, but it is
-not sufficient when two workers admit symbols at the same time.  This module
-is the small durable boundary: it validates symbol/ISIN identity, commits a
-complete roster version in one transaction, and makes the 500 + 200 limits
-database-enforced rather than advisory.
-
-This is deliberately storage-injected and has no network or production
-connection defaults.  A deployment must provide the approved Neon connection
-and the official roster receipt to use it.
+A fixed independently sourced 500-core roster and at most 200 extra equities
+share one PostgreSQL quota. Existing admissions never silently expire or
+change ISIN. Roster/corporate-action revisions require reviewed migration.
+No portfolio/customer data, collection scheduler or production flag changes.
 """
-from contextlib import closing
-from datetime import datetime, timezone
-from pathlib import Path
+import json
 import re
-import sqlite3
+from datetime import datetime, timezone
+from msk_central_data_v4 import CORE_LIMIT, TOTAL_LIMIT, normalize_symbol
+from scripts.msk_central_500_evidence import SYMBOL, ISIN, ROSTERS, fetch
+from msk_central_security_master_v4 import SOURCES
 
-from msk_central_data_v4 import CORE_LIMIT, EXTRA_LIMIT, TOTAL_LIMIT, normalize_symbol
-
-ISIN = re.compile(r"IN[A-Z0-9]{9}[0-9]")
-SERIES = {"EQ", "BE", "BZ", "SM", "ST"}
-SCHEMA_VERSION = 1
-
-
-def validate_identity(symbol, isin, series="EQ"):
-    symbol = normalize_symbol(symbol)
-    if not isinstance(isin, str) or not ISIN.fullmatch(isin.strip().upper()):
-        raise ValueError("valid ISIN required")
-    series = str(series).strip().upper()
-    if series not in SERIES:
-        raise ValueError("unsupported NSE series")
-    return symbol, isin.strip().upper(), series
+TABLE="public.msk_v4_stock_admission"
+META="public.msk_v4_stock_admission_meta"
+LOCK=40701053
 
 
-def _validated_rows(rows, *, core):
-    if not isinstance(rows, dict):
-        rows = dict(rows)
-    out = {}
-    seen_isins = set()
-    for symbol, value in rows.items():
-        if isinstance(value, str):
-            isin, series = value, "EQ"
-        else:
-            try:
-                isin, series = value
-            except (TypeError, ValueError):
-                raise ValueError("roster rows must be ISIN or (ISIN, series)")
-        symbol, isin, series = validate_identity(symbol, isin, series)
-        if isin in seen_isins:
-            raise ValueError("duplicate ISIN")
-        seen_isins.add(isin)
-        out[symbol] = (isin, series, "core" if core else "extra")
-    return out
+def _digest(value):
+    return isinstance(value,str) and re.fullmatch(r"[0-9a-f]{64}",value) is not None
 
 
-class AdmissionLedger:
-    """SQLite implementation used by shadow CI and as a Neon schema model."""
+def _identity(symbol,isin):
+    return (isinstance(symbol,str) and SYMBOL.fullmatch(symbol) is not None
+            and normalize_symbol(symbol)==symbol
+            and isinstance(isin,str) and ISIN.fullmatch(isin) is not None)
 
-    def __init__(self, path):
-        path = Path(path)
-        if not path.is_absolute() or not path.parent.is_dir() or path.is_symlink():
-            raise ValueError("explicit local admission database required")
-        self.path = path
-        with closing(self._connect()) as db, db:
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("""CREATE TABLE IF NOT EXISTS msk_v4_roster_versions (
-                roster_version TEXT PRIMARY KEY,
-                source_sha256 TEXT NOT NULL,
-                source_url TEXT NOT NULL,
-                admitted_at TEXT NOT NULL,
-                schema_version INTEGER NOT NULL,
-                core_count INTEGER NOT NULL CHECK(core_count=500),
-                extra_count INTEGER NOT NULL CHECK(extra_count BETWEEN 0 AND 200),
-                total_count INTEGER NOT NULL CHECK(total_count BETWEEN 500 AND 700))""")
-            db.execute("""CREATE TABLE IF NOT EXISTS msk_v4_admissions (
-                roster_version TEXT NOT NULL REFERENCES msk_v4_roster_versions(roster_version),
-                symbol TEXT NOT NULL,
-                isin TEXT NOT NULL,
-                series TEXT NOT NULL,
-                tier TEXT NOT NULL CHECK(tier IN ('core','extra')),
-                PRIMARY KEY(roster_version, symbol),
-                UNIQUE(roster_version, isin))""")
 
-    def _connect(self):
-        return sqlite3.connect(self.path, timeout=5)
+class AdmissionStore:
+    def __init__(self,connect):
+        if not callable(connect):
+            raise ValueError("explicit public MSK connection required")
+        self.connect=connect
 
-    def replace_roster(self, roster_version, core, extras=(), *, source_sha256, source_url,
-                       admitted_at=None):
-        """Atomically publish one complete validated roster version.
+    def initialize(self):
+        with self.connect() as db:
+            db.execute("SET LOCAL statement_timeout = '10000ms'")
+            db.execute(f"""CREATE TABLE IF NOT EXISTS {META} (
+                singleton BOOLEAN PRIMARY KEY CHECK(singleton),
+                receipt JSONB NOT NULL)""")
+            db.execute(f"""CREATE TABLE IF NOT EXISTS {TABLE} (
+                slot SMALLINT PRIMARY KEY CHECK(slot BETWEEN 1 AND {TOTAL_LIMIT}),
+                symbol VARCHAR(30) NOT NULL UNIQUE,
+                isin CHAR(12) NOT NULL UNIQUE,
+                evidence JSONB NOT NULL)""")
 
-        Existing versions are immutable.  Replaying the same version is
-        idempotent only when its rows and receipt metadata are identical.
-        """
-        if not isinstance(roster_version, str) or not roster_version.strip():
-            raise ValueError("roster version required")
-        if not isinstance(source_sha256, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", source_sha256):
-            raise ValueError("source sha256 required")
-        if not isinstance(source_url, str) or not source_url.startswith("https://"):
-            raise ValueError("official source URL required")
-        core_rows = _validated_rows(core, core=True)
-        extra_rows = _validated_rows(extras, core=False)
-        if len(core_rows) != CORE_LIMIT or len(extra_rows) > EXTRA_LIMIT:
-            raise ValueError("roster must contain exactly 500 core and at most 200 extras")
-        if set(core_rows) & set(extra_rows) or {v[0] for v in core_rows.values()} & {v[0] for v in extra_rows.values()}:
-            raise ValueError("duplicate core/extra identity")
-        rows = {**core_rows, **extra_rows}
-        if len(rows) > TOTAL_LIMIT:
-            raise ValueError("atomic 700-stock admission cap exceeded")
-        stamp = admitted_at or datetime.now(timezone.utc).isoformat()
-        with closing(self._connect()) as db, db:
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("BEGIN IMMEDIATE")
-            existing = db.execute("SELECT source_sha256,source_url FROM msk_v4_roster_versions WHERE roster_version=?",
-                                  (roster_version,)).fetchone()
+    @staticmethod
+    def _lock(db):
+        db.execute("SET LOCAL statement_timeout = '10000ms'")
+        db.execute("SELECT pg_advisory_xact_lock(%s)",(LOCK,))
+
+    def _seed(self, identities, receipt):
+        # Internal transaction boundary. Public callers must use seed_official_core.
+        identities=dict(identities)
+        if (len(identities)!=CORE_LIMIT or len(set(identities.values()))!=CORE_LIMIT
+                or not all(_identity(s,i) for s,i in identities.items())):
+            raise ValueError("exact unique 500-core identities required")
+        if (not isinstance(receipt,dict) or not _digest(receipt.get("sha256"))
+                or receipt.get("source_url") not in ROSTERS
+                or receipt.get("regular_core_count")!=CORE_LIMIT
+                or receipt.get("official_roster_count") not in (500,501)):
+            raise ValueError("official core receipt required")
+        overflow=receipt.get("overflow_not_collected")
+        if (not isinstance(overflow,dict) or len(overflow)!=receipt["official_roster_count"]-CORE_LIMIT
+                or set(overflow)&set(identities)
+                or set(overflow.values())&set(identities.values())
+                or not all(_identity(s,i) for s,i in overflow.items())):
+            raise ValueError("official transitional overflow must be disclosed")
+        evidence=json.dumps({"source_url":receipt["source_url"],"sha256":receipt["sha256"]},
+                            separators=(",",":"))
+        with self.connect() as db:
+            self._lock(db)
+            rows=db.execute(f"SELECT slot,symbol,isin FROM {TABLE} ORDER BY slot").fetchall()
+            meta=db.execute(f"SELECT receipt FROM {META} WHERE singleton=TRUE").fetchone()
+            if rows or meta:
+                current={r[1]:str(r[2]).strip() for r in rows if r[0]<=CORE_LIMIT}
+                if (meta and current==identities
+                        and [r[0] for r in rows]==list(range(1,len(rows)+1))):
+                    return "reused"
+                raise ValueError("existing core differs; reviewed roster migration required")
+            db.execute(f"INSERT INTO {META}(singleton,receipt) VALUES(TRUE,%s::jsonb)",
+                       (json.dumps(receipt,sort_keys=True),))
+            with db.cursor() as cur:
+                cur.executemany(f"INSERT INTO {TABLE}(slot,symbol,isin,evidence) VALUES(%s,%s,%s,%s::jsonb)",
+                    [(slot,s,i,evidence) for slot,(s,i) in enumerate(identities.items(),1)])
+        return "stored"
+
+    def seed_official_core(self, *, get=fetch):
+        """Reuse the reviewed official component/500 selection and overflow policy."""
+        from scripts.msk_central_500_pilot import load_membership
+        identities,receipt=load_membership(get=get)
+        return self._seed(identities,receipt)
+
+    def _admit(self,symbol,isin,receipt):
+        # Internal boundary: public wrapper independently parses official security master.
+        if (not _identity(symbol,isin) or not isinstance(receipt,dict)
+                or receipt.get("source_url") not in SOURCES
+                or not _digest(receipt.get("sha256"))):
+            raise ValueError("exact official extra identity required")
+        stamp=datetime.fromisoformat(receipt["retrieved_at"])
+        if stamp.tzinfo is None:
+            raise ValueError("timestamped source receipt required")
+        with self.connect() as db:
+            self._lock(db)
+            slots=[r[0] for r in db.execute(f"SELECT slot FROM {TABLE} ORDER BY slot").fetchall()]
+            if (len(slots)<CORE_LIMIT or slots!=list(range(1,len(slots)+1))
+                    or not db.execute(f"SELECT 1 FROM {META} WHERE singleton=TRUE").fetchone()):
+                raise ValueError("official core must be seeded first")
+            existing=db.execute(f"SELECT symbol,isin FROM {TABLE} WHERE symbol=%s OR isin=%s",
+                               (symbol,isin)).fetchall()
             if existing:
-                if tuple(existing) != (source_sha256, source_url):
-                    raise ValueError("roster version receipt mismatch")
-                return self.snapshot(roster_version)
-            db.execute("INSERT INTO msk_v4_roster_versions VALUES(?,?,?,?,?,?,?,?)",
-                       (roster_version, source_sha256, source_url, stamp, SCHEMA_VERSION,
-                        len(core_rows), len(extra_rows), len(rows)))
-            db.executemany("INSERT INTO msk_v4_admissions VALUES(?,?,?,?,?)",
-                           [(roster_version, symbol, isin, series, tier)
-                            for symbol, (isin, series, tier) in rows.items()])
-        return self.snapshot(roster_version)
+                if len(existing)==1 and existing[0][0]==symbol and str(existing[0][1]).strip()==isin:
+                    return "reused"
+                return "withheld_identity_conflict"
+            if len(slots)>=TOTAL_LIMIT:
+                return "withheld_capacity"
+            db.execute(f"INSERT INTO {TABLE}(slot,symbol,isin,evidence) VALUES(%s,%s,%s,%s::jsonb)",
+                       (len(slots)+1,symbol,isin,json.dumps(receipt,sort_keys=True)))
+            return "stored"
 
-    def snapshot(self, roster_version):
-        with closing(self._connect()) as db:
-            meta = db.execute("SELECT roster_version,source_sha256,source_url,admitted_at,core_count,extra_count,total_count FROM msk_v4_roster_versions WHERE roster_version=?", (roster_version,)).fetchone()
-            if not meta:
-                return None
-            rows = db.execute("SELECT symbol,isin,series,tier FROM msk_v4_admissions WHERE roster_version=? ORDER BY tier,symbol", (roster_version,)).fetchall()
-        return {"roster_version": meta[0], "source_sha256": meta[1], "source_url": meta[2],
-                "admitted_at": meta[3], "core_count": meta[4], "extra_count": meta[5],
-                "total_count": meta[6], "rows": rows}
+    def admit_requested_public_equity(self,symbol,*,get=fetch,now=None):
+        """One explicitly requested public EQ symbol, never holdings-derived admission."""
+        from msk_central_security_master_v4 import load_master
+        symbol=normalize_symbol(symbol)
+        stamp=now or datetime.now(timezone.utc)
+        if stamp.tzinfo is None:
+            raise ValueError("timezone-aware retrieval time required")
+        rows,receipt=load_master(fetch=get,now=stamp)
+        value=rows.get(symbol)
+        if not value or value[1]>stamp.date():
+            return "withheld_unverified_identity"
+        return self._admit(symbol,value[0],receipt)
+
+    def admit_requested_public_equities(self, symbols, *, get=fetch, now=None):
+        """Use one official security-master receipt for a bounded public batch."""
+        from msk_central_security_master_v4 import load_master
+        requested = tuple(dict.fromkeys(normalize_symbol(symbol) for symbol in symbols))
+        if len(requested) > TOTAL_LIMIT - CORE_LIMIT or any(not SYMBOL.fullmatch(s) for s in requested):
+            raise ValueError("invalid public extra requests")
+        state = self.read()
+        admitted = set(state["core"]) | set(state["extras"])
+        pending = [symbol for symbol in requested if symbol not in admitted]
+        outcomes = {symbol: "reused" for symbol in requested if symbol in admitted}
+        if not pending:
+            return outcomes
+        stamp = now or datetime.now(timezone.utc)
+        if stamp.tzinfo is None:
+            raise ValueError("timezone-aware retrieval time required")
+        rows, receipt = load_master(fetch=get, now=stamp)
+        for symbol in pending:
+            value = rows.get(symbol)
+            outcomes[symbol] = (self._admit(symbol, value[0], receipt)
+                                if value and value[1] <= stamp.date() else "withheld_unverified_identity")
+        return outcomes
+
+    def read(self, *, allow_unseeded=False):
+        """One atomic read transaction; partial or inconsistent membership fails closed."""
+        with self.connect() as db:
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            db.execute("SET LOCAL statement_timeout = '5000ms'")
+            meta=db.execute(f"SELECT receipt FROM {META} WHERE singleton=TRUE").fetchone()
+            rows=db.execute(f"SELECT slot,symbol,isin FROM {TABLE} ORDER BY slot").fetchall()
+        if allow_unseeded and not meta and not rows:
+            return None
+        if (not meta or not CORE_LIMIT<=len(rows)<=TOTAL_LIMIT
+                or [r[0] for r in rows]!=list(range(1,len(rows)+1))):
+            raise ValueError("incomplete persistent admission")
+        identities={r[1]:str(r[2]).strip() for r in rows}
+        if len(identities)!=len(rows) or len(set(identities.values()))!=len(rows) or not all(_identity(s,i) for s,i in identities.items()):
+            raise ValueError("invalid persistent identity")
+        return {"core":dict(list(identities.items())[:CORE_LIMIT]),
+                "extras":dict(list(identities.items())[CORE_LIMIT:]),
+                "receipt":meta[0]}
+
+
+def verified_coverage(admitted, verified, *, target):
+    """Count only exact admitted identities from independently verified receipts."""
+    if target not in (CORE_LIMIT, TOTAL_LIMIT) or len(admitted) > target:
+        raise ValueError("invalid acceptance cohort")
+    minimum = (992 * target + 999) // 1000
+    matched = sum(_identity(symbol, isin) and verified.get(symbol) == isin
+                  for symbol, isin in admitted.items())
+    return {"target": target, "admitted": len(admitted), "verified": matched,
+            "minimum": minimum, "missing": target - matched,
+            "eligible": len(admitted) == len(set(admitted.values())) == target and matched >= minimum}
+
+
+def audited_daily_coverage(rows, *, target):
+    """Apply the acceptance floor after the probe's identity and OHLCV audit."""
+    admitted = {symbol: row.get("isin") for symbol, row in rows.items()}
+    verified = {symbol: admitted[symbol] for symbol, row in rows.items()
+                if row.get("batch_status") == "observed" and row.get("latest_raw_ohlcv_match") is True}
+    return verified_coverage(admitted, verified, target=target)
