@@ -543,26 +543,29 @@ class OvernightLedgerTests(unittest.TestCase):
             now=datetime(2026,10,30,8,10,tzinfo=n.IST))
         self.assertIn("withheld",message.lower())
 
-    def test_large_cap_membership_survives_restart_during_provider_outage(self):
-        from index_constituents import _NIFTY100_OFFICIAL_MIRROR
+    def test_membership_survives_restart_during_provider_outage(self):
+        from index_constituents import _OFFICIAL_MIRROR
 
-        universe = dict(make_universe("conservative"),
-                        source_urls=[_NIFTY100_OFFICIAL_MIRROR])
         now = datetime(2026, 10, 29, 18, tzinfo=n.IST)
+
         class FixedClock(datetime):
             @classmethod
             def now(cls, tz=None):
                 return now if tz is None else now.astimezone(tz)
 
-        with patch.object(n, "datetime", FixedClock), patch.object(
-                n, "get_index_universe", return_value=universe):
-            n._session_universe("conservative", self.store, self.day)
-        with n.EvidenceStore(self.store.url) as reopened, patch.object(
-                n, "get_index_universe", side_effect=RuntimeError("NSE unavailable")):
-            saved = n._session_universe("conservative", reopened, self.day)
-            self.assertEqual(saved["symbols"], universe["symbols"])
-            with self.assertRaisesRegex(RuntimeError, "NSE unavailable"):
-                n._session_universe("conservative", reopened, date(2026, 10, 30))
+        for profile, count in (("conservative", 100), ("aggressive", 99)):
+            with self.subTest(profile=profile):
+                universe = dict(make_universe(profile, count),
+                                source_urls=[_OFFICIAL_MIRROR + n.INDEXES[profile]["filename"]])
+                with patch.object(n, "datetime", FixedClock), patch.object(
+                        n, "get_index_universe", return_value=universe):
+                    n._session_universe(profile, self.store, self.day)
+                with n.EvidenceStore(self.store.url) as reopened, patch.object(
+                        n, "get_index_universe", side_effect=RuntimeError("NSE unavailable")):
+                    saved = n._session_universe(profile, reopened, self.day)
+                    self.assertEqual(saved["symbols"], universe["symbols"])
+                    with self.assertRaisesRegex(RuntimeError, "NSE unavailable"):
+                        n._session_universe(profile, reopened, date(2026, 10, 30))
 
     def test_recovery_cli_keeps_explicit_session_and_quarter_hour_budget(self):
         with patch.object(n,"EvidenceStore",return_value=nullcontext(self.store)), \

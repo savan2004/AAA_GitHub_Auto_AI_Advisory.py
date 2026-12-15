@@ -238,24 +238,22 @@ def _member_hash(universe):
 
 
 def _session_universe(profile, store, session):
-    # Persist only a same-session, freshly acquired official Large Cap list.
-    # Later attempts reuse the frozen roster when the exchange HTTP route fails.
-    from index_constituents import validate_large_cap_snapshot
+    # Freeze a verified roster for the exact session across worker restarts.
+    from index_constituents import validate_membership_snapshot
 
-    if profile == "conservative":
-        saved = store.session_membership(session, profile)
-        if saved is not None:
-            return validate_large_cap_snapshot(saved, session)
+    saved = store.session_membership(session, profile)
+    if saved is not None:
+        return validate_membership_snapshot(saved, profile, session)
     universe = get_index_universe(profile)
     if universe.get("stale"):
         raise RuntimeError("stale NSE membership cannot produce an exact-session report")
-    if (profile == "conservative" and not universe.get("cached")
-            and datetime.now(IST).date() == session and universe.get("source_urls")):
+    captured = datetime.now(IST)
+    if not universe.get("cached") and captured.date() == session and universe.get("source_urls"):
         value = dict(universe, symbols=list(universe["symbols"]),
-                     captured_at=datetime.now(IST).isoformat())
-        validate_large_cap_snapshot(value, session)
+                     captured_at=captured.isoformat())
+        validate_membership_snapshot(value, profile, session)
         store.save_session_membership(session, profile, value)
-        return validate_large_cap_snapshot(store.session_membership(session, profile), session)
+        return validate_membership_snapshot(store.session_membership(session, profile), profile, session)
     return universe
 
 

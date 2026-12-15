@@ -166,30 +166,33 @@ def _load_snapshot():
         if (stamp.tzinfo is None or stamp.astimezone(IST).date()!=now.date()
                 or not 0<=(now-stamp).total_seconds()<=24*3600):
             return None
-        return validate_large_cap_snapshot(value, now.date())
+        return validate_membership_snapshot(value, "conservative", now.date())
     except (OSError,ValueError,KeyError,TypeError,AttributeError):
         return None
 
 
-def validate_large_cap_snapshot(value, session):
+def validate_membership_snapshot(value, profile, session):
     stamp = datetime.fromisoformat(value["captured_at"])
     if stamp.tzinfo is None or stamp.astimezone(IST).date() != session:
         raise ValueError("NSE membership snapshot session mismatch")
     symbols=value["symbols"]
     industries=value["industries"]
     urls=value["source_urls"]
-    direct=[host+INDEXES["conservative"]["filename"] for host in (*_HOSTS,_OFFICIAL_MIRROR)]
+    meta = INDEXES[profile]
+    direct=[host+meta["filename"] for host in (*_HOSTS,_OFFICIAL_MIRROR)]
     components=[[host+filename for host in (*_HOSTS,_OFFICIAL_MIRROR)] for filename in _COMPONENTS]
     if not (isinstance(urls,list) and
             ((len(urls)==1 and urls[0] in direct) or
-             (len(urls)==2 and all(url in allowed for url,allowed in zip(urls,components))))):
-        raise ValueError("invalid official Large Cap membership snapshot")
-    if (not isinstance(symbols,list) or len(symbols)!=100
+             (profile == "conservative" and len(urls)==2 and
+              all(url in allowed for url,allowed in zip(urls,components))))):
+        raise ValueError("invalid official NSE membership snapshot")
+    allowed_tolerance = 0 if profile == "conservative" else meta["tolerance"]
+    if (not isinstance(symbols,list) or abs(len(symbols)-meta["count"]) > allowed_tolerance
             or any(not isinstance(x,str) or not re.fullmatch(r"[A-Z0-9&_.-]{1,30}",x) for x in symbols)
-            or len(set(symbols))!=100 or not isinstance(industries,dict)
+            or len(set(symbols)) != len(symbols) or not isinstance(industries,dict)
             or set(industries)!=set(symbols) or any(not isinstance(x,str) for x in industries.values())):
-        raise ValueError("invalid official Large Cap membership snapshot")
-    return dict(name=INDEXES["conservative"]["name"],cap=INDEXES["conservative"]["cap"],
+        raise ValueError("invalid official NSE membership snapshot")
+    return dict(name=meta["name"],cap=meta["cap"],
                 symbols=tuple(symbols),industries=industries,asof=stamp.astimezone(IST).strftime("%d-%b-%Y %H:%M IST"),
                 source="Official NSE same-day constituent snapshot",source_urls=urls,cached=True)
 
