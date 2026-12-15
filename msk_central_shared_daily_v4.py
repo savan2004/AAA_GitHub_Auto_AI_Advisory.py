@@ -5,7 +5,7 @@ not collect private holdings, call AI, approve trades or enable a live route.
 The caller owns independently verified current roster identities and calendar.
 A daily bar is not proof of independently verified full history/fundamentals.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from hashlib import sha256
 from itertools import islice
@@ -15,7 +15,7 @@ import json
 from msk_central_consumer_v4 import DailyConsumer, ConsumerResult, PRODUCTS, MAX_SYMBOLS_PER_READ
 from msk_central_daily_document_v4 import OfficialDailyDocument
 from msk_central_evidence_v4 import official_url, Resolution
-from scripts.msk_central_500_evidence import ARCHIVES, archive_rows, CORE_SERIES, TOTAL_SERIES, SYMBOL, ISIN
+from scripts.msk_central_500_evidence import ARCHIVES, archive_rows, CORE_SERIES, TOTAL_SERIES, SYMBOL, ISIN, ARCHIVE_PARSER_VERSION
 
 MAX_ARCHIVE = 4_000_000
 MAX_SESSIONS = 8
@@ -31,6 +31,8 @@ class SourceArchive:
     url: str
     digest: str
     raw: bytes
+    parser_version: str = ARCHIVE_PARSER_VERSION
+    field_provenance: dict = field(default_factory=dict)
 
     def __post_init__(self):
         if (type(self.session) is not date or type(self.observed_on) is not date
@@ -62,7 +64,13 @@ class PostgresArchiveStore:
                 source_url TEXT NOT NULL, digest CHAR(64) NOT NULL,
                 raw BYTEA CHECK (octet_length(raw) BETWEEN 1 AND {MAX_ARCHIVE}),
                 conflict BOOLEAN NOT NULL DEFAULT FALSE,
+                parser_version TEXT NOT NULL DEFAULT '{ARCHIVE_PARSER_VERSION}',
+                field_provenance JSONB NOT NULL DEFAULT '{{}}'::jsonb,
+                retained_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                 CHECK (observed_on >= session))""")
+            db.execute(f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS parser_version TEXT NOT NULL DEFAULT '{ARCHIVE_PARSER_VERSION}'")
+            db.execute(f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS field_provenance JSONB NOT NULL DEFAULT '{{}}'::jsonb")
+            db.execute(f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS retained_at TIMESTAMPTZ NOT NULL DEFAULT now()")
 
     def load(self, session):
         if type(session) is not date:
@@ -70,11 +78,12 @@ class PostgresArchiveStore:
         with self.connect() as db:
             db.execute("SET TRANSACTION READ ONLY")
             db.execute("SET LOCAL statement_timeout = '5000ms'")
-            row = db.execute(f"SELECT observed_on,source_url,digest,raw,conflict FROM {TABLE} WHERE session=%s AND octet_length(raw)<=%s",
+            row = db.execute(f"SELECT observed_on,source_url,digest,raw,conflict,parser_version,field_provenance FROM {TABLE} WHERE session=%s AND octet_length(raw)<=%s",
                              (session, MAX_ARCHIVE)).fetchone()
         if row is None or row[4]:
             return None
-        return SourceArchive(session, row[0], row[1], str(row[2]).strip(), bytes(row[3]))
+        provenance = row[6] if isinstance(row[6], dict) else json.loads(row[6] or "{}")
+        return SourceArchive(session, row[0], row[1], str(row[2]).strip(), bytes(row[3]), row[5], provenance)
 
     def retain(self, source):
         if not isinstance(source, SourceArchive):
@@ -93,8 +102,9 @@ class PostgresArchiveStore:
                 return "reused" if row[2] else "withheld_archived"
             if db.execute(f"SELECT count(*) FROM {TABLE} WHERE raw IS NOT NULL").fetchone()[0] >= MAX_SESSIONS:
                 return "withheld_capacity"
-            db.execute(f"INSERT INTO {TABLE} (session,observed_on,source_url,digest,raw) VALUES (%s,%s,%s,%s,%s)",
-                       (source.session,source.observed_on,source.url,source.digest,source.raw))
+            db.execute(f"INSERT INTO {TABLE} (session,observed_on,source_url,digest,raw,parser_version,field_provenance) VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                       (source.session,source.observed_on,source.url,source.digest,source.raw,
+                        source.parser_version, json.dumps(source.field_provenance, sort_keys=True)))
             return "stored"
 
     def enable_archival(self):
@@ -206,12 +216,15 @@ class SharedDailyGateway:
                 item = SourceArchive(session, observed, url, sha256(raw).hexdigest(), raw)
                 if item.observed_on > observed_on:
                     continue
-                accepted, rejected = archive_rows(raw, self.identities, session,
-                    series=self.series, total_shadow=True)
+                accepted, rejected, provenance = archive_rows(raw, self.identities, session,
+                    series=self.series, total_shadow=True, return_provenance=True)
                 if not accepted:
                     continue
             except Exception:
                 continue
+            item = SourceArchive(item.session, item.observed_on, item.url, item.digest, item.raw,
+                                 ARCHIVE_PARSER_VERSION, {**provenance, "requested_count": len(self.identities),
+                                                           "source_sha256": item.digest})
             if best is None or len(accepted) > len(best[1]):
                 best = item, accepted, rejected
             if len(accepted) == len(self.identities):

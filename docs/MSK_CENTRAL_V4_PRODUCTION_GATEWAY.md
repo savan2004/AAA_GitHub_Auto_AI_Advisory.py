@@ -3,6 +3,25 @@
 Status: candidate only; production flags, schedulers and Neon schema unchanged.
 Base: #300 merged and deployed, #313 Stock Buzz quality repair preserved.
 
+## Implemented in the current candidate
+
+- `msk_central_admission_v4.py` adds a durable admission ledger with atomic
+  roster-version commits, unique symbol/ISIN constraints, exact 500-core and
+  200-extra limits, receipt metadata, and idempotent replay. It is still
+  storage-injected and is not connected to production Neon by default.
+- `msk_central_coverage_v4.py` produces separate daily, technical,
+  fundamentals, corporate-action and intraday matched/missing counts. A
+  historical `696/700` or `681/700` result therefore remains a visible gap,
+  not a pass condition.
+- The official archive parser now emits parser version and field-level
+  provenance (session, symbol, series, ISIN and OHLCV fields); the PostgreSQL
+  archive schema retains that provenance with the original bytes and digest.
+- The security-master receipt now records byte size, parser version and the
+  exact parsed fields, in addition to source URL, retrieval time and SHA-256.
+
+These changes are covered by offline tests. They do not claim live NSE
+acceptance, Neon capacity, or production migration.
+
 This change provides an explicit, bounded PostgreSQL source archive store
 and one read interface for Doctor, Builder, Research PDF, Smart Chart, Top 5,
 Stocks Buzz, Scanner and Market Health. The exact original official bytes
