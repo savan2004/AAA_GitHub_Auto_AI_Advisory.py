@@ -98,7 +98,29 @@ def _financial_evidence(fund):
                   else None)
         values.append({"label": label, "value": value, "unit": unit,
                        "period": period})
+    # The existing same-page collector already supplies dated quarterly figures.
+    # Only show a fresh, complete latest pair from the same reporting scope.
+    latest_quarter = None
+    quarters = fund.get("quarterly")
+    if fund.get("freshness") == "FRESH" and isinstance(quarters, list) and quarters:
+        try:
+            from datetime import date
+            valid = [q for q in quarters if isinstance(q, dict)
+                     and q.get("scope") == fund["scope"]
+                     and q.get("source") == fund["source"]
+                     and q.get("retrieved_utc") == fund["retrieved_utc"]]
+            if len(valid) == len(quarters):
+                dates = [date.fromisoformat(q["period"]) for q in valid]
+                if len(set(dates)) == len(dates):
+                    q = valid[dates.index(max(dates))]
+                    revenue, profit = _safe_float(q.get("revenue")), _safe_float(q.get("profit"))
+                    if revenue is not None and revenue > 0 and profit is not None:
+                        latest_quarter = {"period": q["period"], "revenue": revenue,
+                                          "profit": profit}
+        except (ValueError, TypeError, KeyError):
+            pass
     return {
+        "latest_quarter": latest_quarter,
         "status": "SECONDARY" if values else "UNAVAILABLE",
         "metrics": values,
         "scope": fund["scope"], "source": fund["source"],
