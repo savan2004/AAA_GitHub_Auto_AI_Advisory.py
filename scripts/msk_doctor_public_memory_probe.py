@@ -13,7 +13,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from pypdf import PdfReader
-from portfolio_doctor_live import run_isolated_memory, expected_doctor_session
+from portfolio_doctor_live import (PortfolioDoctorError, expected_doctor_session,
+                                   run_isolated_memory)
 from portfolio_doctor_bhavcopy import fetch_nse_bhavcopy_rows
 
 
@@ -42,7 +43,20 @@ def _run(case, folder):
     invested = "{:,.2f}".format(sum(Decimal(qty) * Decimal(buy)
                                     for _, qty, buy in positions))
     start = time.monotonic()
-    data = run_isolated_memory(filename, payload, timeout=150)
+    data = None
+    last_error = None
+    for attempt in range(2):
+        try:
+            data = run_isolated_memory(filename, payload, timeout=150)
+            break
+        except PortfolioDoctorError as error:
+            last_error = error
+            if attempt == 0 and error.code in {"NO_PRICES", "STALE_PRICES", "PDF_FAILED"}:
+                time.sleep(2)
+                continue
+            raise
+    if data is None:
+        raise last_error or PortfolioDoctorError("WORKER_FAILED")
     pages = PdfReader(io.BytesIO(data), strict=True).pages
     text = "\n".join(page.extract_text() or "" for page in pages)
     assert all(symbol in text for symbol in symbols), "incomplete PDF holdings"
