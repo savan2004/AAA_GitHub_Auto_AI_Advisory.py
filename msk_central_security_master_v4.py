@@ -13,6 +13,7 @@ SOURCES = (
     "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv",
     "https://archives.nseindia.com/content/equities/EQUITY_L.csv",
 )
+PARSER_VERSION = "nse-equity-master-v4.1"
 
 def parse_master(raw):
     reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
@@ -52,6 +53,8 @@ def load_master(*, fetch=None, now=None):
             if len(rows)<400:
                 continue
             return rows, {"source_url":url,"sha256":hashlib.sha256(raw).hexdigest(),
+                          "byte_size":len(raw), "parser_version":PARSER_VERSION,
+                          "fields":["SYMBOL","NAME OF COMPANY","SERIES","DATE OF LISTING","ISIN NUMBER"],
                           "retrieved_at":stamp.isoformat()}
         except Exception:
             continue
