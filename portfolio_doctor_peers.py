@@ -70,7 +70,7 @@ def _parse_roster(raw):
 
 
 def research_industry_peers(holdings, *, members=None, history_fetcher=None,
-                            evaluator=None, now=None, budget_seconds=24):
+                            evaluator=None, now=None, budget_seconds=24, reference_fetcher=None):
     """Screen every same-industry member up to a bounded 180-stock cap.
 
     Prioritize the *highest current portfolio exposure* first. An incomplete
@@ -128,19 +128,39 @@ def research_industry_peers(holdings, *, members=None, history_fetcher=None,
         from investment_screener import evaluate_candidate
         evaluator = evaluate_candidate
     attempted, histories, provider_failed = [], {}, set()
+    production = history_fetcher is None
+    official_required = production or reference_fetcher is not None
+    out.update(official_required=official_required, official_matched=0)
+    reference = {}
     if history_fetcher is None:
         import time
         from collections import deque
         from market_data import bulk_history
         from portfolio_doctor_live import optional_review_deadline, OptionalReviewTimeout
         deadline = time.monotonic() + max(0, min(24, budget_seconds))
-        groups = {industry: deque(sym for sym, label in sampled if label == industry)
+        groups = {industry: deque(sym for sym, label in pool if label == industry)
                   for industry in industries}
         ordered = []
         while any(groups.values()):
             for industry in industries:
                 if groups[industry]:
                     ordered.append((groups[industry].popleft(), industry))
+        ordered = ordered[:MAX_SCREENED]
+        # Reuse one official archive for the whole bounded peer cohort.
+        from portfolio_doctor_live import expected_doctor_session
+        from portfolio_doctor_bhavcopy import fetch_nse_bhavcopy_rows
+        if reference_fetcher is None:
+            reference_fetcher = lambda day, symbols: fetch_nse_bhavcopy_rows(
+                day, symbols, max_symbols=MAX_SCREENED)
+        remaining = deadline - time.monotonic()
+        if remaining >= 1:
+            try:
+                with optional_review_deadline(min(8, remaining)):
+                    raw = reference_fetcher(expected_doctor_session(now), [sym for sym, _ in ordered])
+                if isinstance(raw, dict):
+                    reference = raw
+            except (Exception, OptionalReviewTimeout):
+                pass
         for offset in range(0, len(ordered), 16):
             remaining = deadline - time.monotonic()
             if remaining < 1:
@@ -160,6 +180,14 @@ def research_industry_peers(holdings, *, members=None, history_fetcher=None,
                 provider_failed.update(symbols)
     else:
         attempted = sampled
+        if reference_fetcher is not None:
+            from portfolio_doctor_live import expected_doctor_session
+            try:
+                raw = reference_fetcher(expected_doctor_session(now), [sym for sym, _ in attempted])
+                if isinstance(raw, dict):
+                    reference = raw
+            except Exception:
+                pass
         try:
             received = history_fetcher([sym for sym, _ in attempted])
             if not isinstance(received, dict):
@@ -190,6 +218,12 @@ def research_industry_peers(holdings, *, members=None, history_fetcher=None,
             continue
         out["fresh"] += 1
         coverage[industry]["fresh"] += 1
+        if official_required:
+            from portfolio_doctor_bhavcopy import official_daily_bar_matches
+            if not official_daily_bar_matches(checked.iloc[-1], reference.get(sym)):
+                rejected("PEER_OFFICIAL_MISMATCH_OR_MISSING")
+                continue
+            out["official_matched"] += 1
         try:
             closes = [float(x) for x in checked["Close"].tolist()]
             if len(closes) < 51 or not all(math.isfinite(x) and x > 0 for x in closes):
@@ -219,7 +253,7 @@ def research_industry_peers(holdings, *, members=None, history_fetcher=None,
                 continue
             score, price = float(scored["score"]), float(scored["ltp"])
             if not all(math.isfinite(x) for x in (score, price)) or not (
-                    0 <= score <= 100 and price > 0):
+                    0 <= score <= 100 and price > 0 and abs(price - closes[-1]) <= .05 + 1e-9):
                 rejected("INVALID_MODERATE_SCORE")
                 continue
             qualified.append({
@@ -260,7 +294,9 @@ def research_industry_peers(holdings, *, members=None, history_fetcher=None,
                          key=lambda row: (-row["return20"], row["symbol"]))
         observations.extend(ordered[:MAX_PER_INDUSTRY])
     out["comparisons"] = observations[:MAX_RESULTS]
-    out["company_comparisons"] = observations
+    # Carry qualified rows outside the display cap as qualified, not as failed
+    # comparisons; preserve exact-date evidence for every covered industry.
+    out["company_comparisons"] = qualified + observations
     out["failure_counts"] = failures
     out["status"] = "SCREENED"
     return out
