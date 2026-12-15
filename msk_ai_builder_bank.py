@@ -221,7 +221,11 @@ def encode_recovery_memory(report, snapshot):
     matched=sum(r["status"] in _RECOVERY_MATCHES for r in records)
     if report.get("requested")!=len(records) or report.get("matched")!=matched:
         raise BankError("RECOVERY_COUNTS")
+    stop_reason=report.get("source_stop_reason")
+    if stop_reason is not None and (not isinstance(stop_reason,str) or not _RECOVERY_CODE.fullmatch(stop_reason)):
+        raise BankError("RECOVERY_STATUS")
     payload={"schema_version":1,"publication_status":"WITHHELD","production_ready":False,
+             "source_stop_reason":stop_reason,
              "requested":len(records),"matched":matched,
              "records":sorted(records,key=lambda r:(r["symbol"],r["period"]))}
     raw=json.dumps(payload,sort_keys=True,separators=(",",":"),allow_nan=False,ensure_ascii=True)

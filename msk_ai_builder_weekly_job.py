@@ -95,7 +95,7 @@ def _resume_staged_history(bank, *, budget):
                     "publication_status":"WITHHELD"}
         if (stored.get("publication_status")=="WITHHELD" and stored.get("production_ready") is False
                 and accepted_internal_history(stored.get("records"),matched=stored.get("matched"),
-                    requested=stored.get("requested"))):
+                    requested=stored.get("requested"),source_stop_reason=stored.get("source_stop_reason"))):
             return {"status":"ALREADY_ACCEPTED_PARTIAL_INTERNAL","matched":stored["matched"],
                     "requested":stored["requested"],"recovery_digest":digest,"publication_status":"WITHHELD"}
     started = time.monotonic()

@@ -51,6 +51,9 @@ class BankContractTests(unittest.TestCase):
         self.assertEqual(len(saved["records"]),8)
         self.assertTrue(all(r["revalidation_required"] for r in saved["records"]))
         self.assertFalse(saved["production_ready"])
+        self.assertIsNone(saved["source_stop_reason"])
+        blocked=json.loads(encode_recovery_memory(dict(report,source_stop_reason="CONSECUTIVE_SOURCE_FAILURES"),snap)[1])
+        self.assertEqual(blocked["source_stop_reason"],"CONSECUTIVE_SOURCE_FAILURES")
         self.assertNotIn("raw_provider_body",raw)
         with self.assertRaises(BankError):
             encode_recovery_memory(dict(report,matched=8),snap)
