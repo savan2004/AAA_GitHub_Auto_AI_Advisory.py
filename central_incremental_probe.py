@@ -151,13 +151,12 @@ def reconcile_public_final_bar(frame, *, prior, latest, prior_day, session, now)
         # of routing through the generic stitcher, which is intentionally
         # stricter about missing-day recovery and may reject a present-but-
         # divergent current candle. The prior history remains untouched.
-        from msk_history_quality import clean_daily_history
         from portfolio_doctor_live import verified_completed_daily_frame
-        original = clean_daily_history(frame)
-        if original is None:
-            return None
-        original = original.loc[original.index.date <= prior_day]
-        if original.empty or original.index[-1].date() != prior_day:
+        # Validate only the retained prefix. A malformed or incomplete
+        # provider candle on the rejected current session must not poison a
+        # recovery that is independently anchored to the prior NSE session.
+        original = validated_daily_history(frame, prior_day.isoformat())
+        if original is None or original.index[-1].date() != prior_day:
             return None
         if not official_daily_bar_matches(original.iloc[-1], prior):
             return None
@@ -170,7 +169,7 @@ def reconcile_public_final_bar(frame, *, prior, latest, prior_day, session, now)
         row = pd.DataFrame(
             [{field: latest[field] for field in ("Open", "High", "Low", "Close", "Volume")}],
             index=pd.DatetimeIndex([pd.Timestamp(session)]))
-        repaired = clean_daily_history(pd.concat([original, row]))
+        repaired = pd.concat([original, row])
         repaired = validated_daily_history(repaired, session.isoformat())
         if (repaired is None or len(repaired) != len(prefix) + 1
                 or not official_daily_bar_matches(repaired.iloc[-1], latest)):
