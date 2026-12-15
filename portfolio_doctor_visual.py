@@ -130,6 +130,114 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
                 s = s[:-1]
             pdf.drawString(x, baseline, s + ellipsis)
 
+    def metric_card(x, top, width, height, label, value, note, accent=BLUE):
+        """Draw one aligned dashboard metric with a clear reading order."""
+        pdf.setFillColor(WHITE)
+        pdf.setStrokeColor(BORDER)
+        pdf.setLineWidth(0.6)
+        pdf.roundRect(x, top - height, width, height, 6, stroke=1, fill=1)
+        pdf.setFillColor(accent)
+        pdf.roundRect(x, top - height, 5, height, 3, stroke=0, fill=1)
+        text_fit(label.upper(), x + 13, top - 16, width - 20, 7.2, True, MUTED)
+        value_y = top - 36 if height >= 52 else top - 27
+        note_y = top - height + 8
+        text_fit(value, x + 13, value_y, width - 20, 13.5, True, accent)
+        text_fit(note, x + 13, note_y, width - 20, 7.1, False, MUTED)
+
+    def panel(x, top, width, height, title, accent=BLUE):
+        """Draw a light panel and return its content origin."""
+        pdf.setFillColor(WHITE)
+        pdf.setStrokeColor(BORDER)
+        pdf.setLineWidth(0.6)
+        pdf.roundRect(x, top - height, width, height, 6, stroke=1, fill=1)
+        pdf.setFillColor(accent)
+        pdf.roundRect(x, top - 4, width, 4, 2, stroke=0, fill=1)
+        text_fit(title, x + 12, top - 18, width - 24, 8.4, True, NAVY)
+        return top - 35
+
+    def sector_bars(x, top, width, height, rows):
+        """Render ranked sector exposure with one shared numeric alignment."""
+        if not rows:
+            text_fit('No verified sector exposure', x, top, width, 8, color=MUTED)
+            return
+        max_value = max(float(amount) for _, amount in rows) or 1
+        step = min(19, (height - 8) / max(1, len(rows)))
+        bar_x = x + 112
+        bar_width = width - 158
+        for index, (name, amount) in enumerate(rows):
+            yy = top - index * step
+            pct = 100 * float(amount) / float(review['total'])
+            text_fit(name, x, yy, 106, 7.5, True if index == 0 else False, INK)
+            pdf.setFillColor(PANEL)
+            pdf.roundRect(bar_x, yy - 7, bar_width, 8, 3, stroke=0, fill=1)
+            pdf.setFillColor(BLUE if name != 'Financial Services' else RED)
+            pdf.roundRect(bar_x, yy - 7, max(1, bar_width * float(amount) / max_value),
+                          8, 3, stroke=0, fill=1)
+            text_fit('{:.1f}%'.format(pct), x + width - 43, yy, 43, 7.7, True,
+                     RED if name == 'Financial Services' else NAVY)
+
+    def mini_benchmark_chart(x, top, width, height, details):
+        """Compact dashboard benchmark visual. The full chart remains in risk pages."""
+        values = details.get('chart_portfolio') or []
+        benchmark = details.get('chart_nifty') or []
+        if len(values) < 2 or len(values) != len(benchmark):
+            text_fit('Matched benchmark unavailable', x, top, width, 8, color=MUTED)
+            return
+        low = min(values + benchmark) - 2
+        high = max(values + benchmark) + 2
+        if high <= low:
+            high = low + 1
+        left_axis, right_axis = x + 28, x + width - 10
+        top_axis, bottom_axis = top - 20, top - height + 22
+        pdf.setStrokeColor(BORDER)
+        pdf.setLineWidth(0.5)
+        for fraction in (0, .5, 1):
+            yy = bottom_axis + (top_axis - bottom_axis) * fraction
+            pdf.line(left_axis, yy, right_axis, yy)
+        def trace(points, color):
+            pdf.setStrokeColor(color)
+            pdf.setLineWidth(1.35)
+            previous = None
+            for index, point in enumerate(points):
+                px = left_axis + (right_axis - left_axis) * index / (len(points) - 1)
+                py = bottom_axis + (top_axis - bottom_axis) * (point - low) / (high - low)
+                if previous is not None:
+                    pdf.line(previous[0], previous[1], px, py)
+                previous = (px, py)
+        trace(values, BLUE)
+        trace(benchmark, MUTED)
+        text_fit('Portfolio', x + 8, top - 17, 66, 7.1, True, BLUE)
+        text_fit('Nifty 50', x + width - 66, top - 17, 58, 7.1, True, MUTED)
+        text_fit('Start', left_axis, bottom_axis - 13, 34, 6.8, color=MUTED)
+        text_fit('Latest', right_axis - 34, bottom_axis - 13, 34, 6.8, color=MUTED)
+
+    def peer_table_header(x, top, width):
+        pdf.setFillColor(NAVY)
+        pdf.roundRect(x, top - 18, width, 18, 3, stroke=0, fill=1)
+        for label, offset, column_width in (
+                ('SYMBOL', 8, 58), ('INDUSTRY', 70, 170),
+                ('20D RETURN', 245, 72), ('EVIDENCE', 325, 160)):
+            text_fit(label, x + offset, top - 12, column_width, 6.9, True, WHITE)
+
+    def peer_table_row(x, top, width, row, *, candidate=False, shade=False):
+        pdf.setFillColor(PANEL if shade else WHITE)
+        pdf.setStrokeColor(BORDER)
+        pdf.setLineWidth(0.45)
+        pdf.rect(x, top - 30, width, 30, stroke=1, fill=1)
+        text_fit(row.get('symbol', ''), x + 8, top - 15, 58, 7.8, True, NAVY)
+        text_fit(row.get('industry', ''), x + 70, top - 15, 165, 7.3, False, INK)
+        change = row.get('return20')
+        text_fit('{:+.1f}%'.format(float(change)) if change is not None else 'n/a',
+                 x + 245, top - 15, 70, 7.8, True,
+                 GREEN if change is not None and float(change) >= 0 else RED)
+        evidence = row.get('_evidence')
+        if evidence is None:
+            if candidate:
+                evidence = 'Qualified {:.0f}/100'.format(float(row.get('score', 0)))
+            else:
+                evidence = 'Verified; not qualified'
+        text_fit(evidence, x + 325, top - 15, 160, 7.2, False, MUTED)
+
     def footer():
         pdf.setStrokeColor(BORDER)
         pdf.line(left, 62, right, 62)
@@ -249,6 +357,7 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
     insights = diagnose_portfolio(holdings)
     exposures = industry_exposure(holdings, peers)
     ratios = weighted_secondary_portfolio_ratios(holdings, companies)
+    biggest = top[0]
     sectors = sorted(((name, amount) for name, amount in review['sectors'].items() if amount),
                      key=lambda item: (-item[1], item[0]))
     sector_summary = sectors[:3]
@@ -261,24 +370,34 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
     by_company = {entry['symbol']: entry for entry in companies}
     stamp = datetime.now(IST).strftime('%d %b %Y %H:%M IST')
 
-    # PAGE 1: verified prices and exposure, followed by labeled secondary ratios.
+    # PAGE 1: a dashboard with aligned metric cards, exposure bars and a compact benchmark visual.
     new_page('01 / PORTFOLIO DASHBOARD', 'Generated {} | As-of: completed daily closing prices'.format(stamp))
-    # Research-style full-width financial table; amounts are never abbreviated.
     subhead('YOUR MONEY AT A GLANCE | PORTFOLIO SUMMARY')
-    for i, (label, amount, accent) in enumerate((
-        ('You invested', money(invested), INK),
-        ('Value at last close', money(value), INK),
-        ('Change in value', 'Rs {:+,.2f} ({:+.2f}%)'.format(pnl, 100 * pnl / invested),
-         GREEN if pnl >= 0 else RED),
-    )):
-        pdf.setFillColor(PANEL if i % 2 == 0 else WHITE)
-        pdf.rect(left, y - 9, right - left, 22, stroke=0, fill=1)
-        line(label + ' ' + amount, 9, True, 22, accent)
-        pdf.setStrokeColor(BORDER)
-        pdf.setLineWidth(0.4)
-        pdf.line(left, y + 13, right, y + 13)
-    line('This is a paper gain/loss, not money received from selling.', 8, leading=12, color=MUTED)
-    line('This report describes evidence; it does not choose investments for you.', 8, leading=12, color=MUTED)
+    metric_top = y
+    card_gap = 8
+    card_width = (right - left - 3 * card_gap) / 4
+    metric_card(left, metric_top, card_width, 58, 'Portfolio gain',
+                'Rs {:+,.0f}'.format(pnl), '{:+.2f}% since purchase'.format(100 * pnl / invested),
+                GREEN if pnl >= 0 else RED)
+    metric_card(left + card_width + card_gap, metric_top, card_width, 58,
+                'Current value', money(value), 'last verified close', NAVY)
+    metric_card(left + 2 * (card_width + card_gap), metric_top, card_width, 58,
+                'Largest holding', '{} {:.1f}%'.format(biggest['symbol'], biggest['weight']),
+                'share of portfolio value', RED if biggest['weight'] > 25 else BLUE)
+    sector_card_value = next((100 * amount / review['total'] for name, amount in sectors
+                              if name == 'Financial Services'), None)
+    metric_card(left + 3 * (card_width + card_gap), metric_top, card_width, 58,
+                'Financial Services', '{:.1f}%'.format(sector_card_value or 0),
+                'current value exposure', RED if sector_card_value and sector_card_value > 25 else BLUE)
+    y = metric_top - 68
+    # Keep exact audit strings available in a small aligned row below the cards.
+    text_fit('You invested ' + money(invested), left, y, 165, 7.4, True, INK)
+    text_fit('Value at last close ' + money(value), left + 175, y, 180, 7.4, True, INK)
+    text_fit('Change in value Rs {:+,.2f} ({:+.2f}%)'.format(pnl, 100 * pnl / invested),
+             left + 365, y, right - left - 365, 7.4, True, GREEN if pnl >= 0 else RED)
+    y -= 15
+    line('This is a paper gain/loss, not money received from selling. This report describes evidence; it does not choose investments for you.',
+         7.5, leading=11, color=MUTED)
     subhead('WHAT NEEDS YOUR ATTENTION | EXECUTIVE DIAGNOSIS')
     if benchmark_gap is not None:
         direction = ('underperformance' if benchmark_gap < 0 else
@@ -293,7 +412,6 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
                  8, leading=12)
     else:
         line('Nifty 50 comparison unavailable on verified matching dates.', 8, leading=12, color=MUTED)
-    biggest = top[0]
     line('Largest holding: {} at {:.1f}% | A 10% fall in this holding alone would reduce value by {:.2f}%.'.format(
         biggest['symbol'], biggest['weight'], insights['largest_stress_portfolio_pct']),
         8.8, True, 14, RED if biggest['weight'] > 40 else INK)
@@ -307,18 +425,37 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
     if below50:
         line('Check recent issuer disclosures for these positions, starting with {}.'.format(
             below50[0]), 8, leading=12)
-    line('CURRENT SECTOR ALLOCATION | SHARE OF PORTFOLIO VALUE', 8, True, 13, NAVY)
-    line(' | '.join('{} {:.1f}%'.format(name, 100 * amount / review['total'])
-                    for name, amount in sector_summary), 8.5, True, 14)
+    panel_top = y - 3
+    panel_height = 112
+    sector_panel_width = 250
+    sector_origin = panel(left, panel_top, sector_panel_width, panel_height,
+                          'CURRENT SECTOR ALLOCATION | SHARE OF PORTFOLIO VALUE', NAVY)
+    sector_bars(left + 12, sector_origin, sector_panel_width - 24, 70, sectors[:5])
+    text_fit(' | '.join('{} {:.1f}%'.format(name, 100 * amount / review['total'])
+                        for name, amount in sector_summary), left + 12,
+             panel_top - panel_height + 26, sector_panel_width - 24, 6.9, True, NAVY)
     largest_sector = next((name for name, _ in sectors if name != UNKNOWN), None)
     if largest_sector:
-        line('Review shared exposure within {} and compare it with your portfolio limits.'.format(
-            largest_sector), 8, leading=12)
-    if len(top) > 5:
-        line('CURRENT HOLDING ALLOCATION', 8, True, 12, NAVY)
+        text_fit('Review shared exposure within {}.'.format(largest_sector), left + 12,
+                 panel_top - panel_height + 13, sector_panel_width - 24, 7.3, color=MUTED)
+    chart_x = left + sector_panel_width + 10
+    chart_width = right - chart_x
+    chart_origin = panel(chart_x, panel_top, chart_width, panel_height,
+                         'HISTORICAL BENCHMARK | MATCHED DATES', MUTED)
+    if has_risk:
+        mini_benchmark_chart(chart_x + 8, chart_origin + 8, chart_width - 16, 72, risk)
+        if benchmark_gap is not None:
+            text_fit('Gap {:+.1f} pp'.format(benchmark_gap), chart_x + 12,
+                     panel_top - panel_height + 13, chart_width - 24, 7.5, True,
+                     RED if benchmark_gap < 0 else GREEN)
     else:
-        subhead('CURRENT HOLDING ALLOCATION')
-    bar_step = 15 if len(top) > 5 else 25
+        text_fit('Matched benchmark unavailable', chart_x + 12, chart_origin,
+                 chart_width - 24, 8, color=MUTED)
+        text_fit('Requires at least 65 common sessions.', chart_x + 12, chart_origin - 16,
+                 chart_width - 24, 7.2, color=MUTED)
+    y = panel_top - panel_height - 14
+    line('CURRENT HOLDING ALLOCATION', 8, True, 12, NAVY)
+    bar_step = 14 if len(top) > 5 else 24
     for row in top:
         pct = float(row['weight'])
         text_fit(row['symbol'], left, y - 1, 86, 9, True, INK)
@@ -421,6 +558,18 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
     subhead('WHAT WAS ACTUALLY SCREENED')
     screen_status = peers.get('status')
     if screen_status == 'SCREENED':
+        coverage_top = y
+        coverage_gap = 7
+        coverage_width = (right - left - 3 * coverage_gap) / 4
+        for index, (label, value, color) in enumerate((
+                ('Eligible pool', peers.get('pool', 0), NAVY),
+                ('Attempted', peers.get('screened', 0), BLUE),
+                ('Exchange matched', peers.get('official_matched', 0), GREEN),
+                ('Qualified', peers.get('qualified', 0), RED if peers.get('qualified', 0) else MUTED),
+        )):
+            metric_card(left + index * (coverage_width + coverage_gap), coverage_top,
+                        coverage_width, 42, label, str(value), 'verified peer count', color)
+        y = coverage_top - 51
         line('Official constituents: {} | Same-industry pool: {} | Screened: {} | Fresh: {}'.format(
             peers['universe'], peers['pool'], peers['screened'], peers['fresh']), 9)
         line('Moderate technical screen qualified: {}; up to 3 per industry shown.'.format(
@@ -446,17 +595,27 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         coverage = peers.get('industry_coverage') or []
         if coverage:
             subhead('SCREEN COVERAGE BY CURRENT PORTFOLIO EXPOSURE')
+            peer_table_header(left, y, right - left)
+            y -= 24
             for group in coverage[:5]:
-                line('{} | attempted {}/{} | fresh {} | qualified {}'.format(
-                    group['industry'], group['attempted'], group['pool'],
-                    group['fresh'], group['qualified']), 8, leading=13)
+                peer_table_row(left, y, right - left, {
+                    'symbol': '{}'.format(group['attempted']),
+                    'industry': group['industry'],
+                    'return20': None,
+                    '_evidence': 'fresh {} | qualified {}'.format(group['fresh'], group['qualified']),
+                }, candidate=False, shade=bool(group['qualified']))
+                y -= 30
         subhead('QUALIFIED TECHNICAL WATCHLIST')
         candidates = peers.get('candidates') or []
         if candidates:
+            peer_table_header(left, y, right - left)
+            y -= 24
             for row in candidates[:6]:
-                line('{} | {} | Technical score {:.0f}/100 | Close {} ({})'.format(
-                    row['symbol'], row['industry'], float(row['score']),
-                    money(row['close']), row['date']), 8.3, leading=13)
+                peer_table_row(left, y, right - left, row, candidate=True,
+                               shade=(candidates.index(row) % 2 == 1))
+                text_fit('Close {} | {}'.format(money(row['close']), row['date']),
+                         left + 325, y - 26, 160, 7.0, False, MUTED)
+                y -= 30
         else:
             line('No candidate passed the full moderate technical screen.' if peers.get('fresh')
                  else 'Screen incomplete; qualification cannot be determined.', 9)
@@ -478,15 +637,22 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         # Preserve page 3 at one page even when 12+ stocks qualify; the
         # matched peer evidence remains available to the appendix pages.
         visible_limit = max(0, (5 if len(holdings) > 5 else 11) - min(len(candidates), 6))
+        if comparisons:
+            peer_table_header(left, y, right - left)
+            y -= 30
         for row in comparisons:
             if row.get('symbol') in names:
                 continue
             if shown >= visible_limit:
                 break
-            line('{} | {} | Close {} | 20D {:+.1f}% | RSI14 {:.1f} ({})'.format(
-                row['symbol'], row['industry'], money(row['close']),
-                row['return20'], row['rsi14'], row['date']), 8, leading=13)
+            peer_table_row(left, y, right - left, row, candidate=False, shade=(shown % 2 == 1))
+            text_fit('Close {} | RSI14 {:.1f} | {}'.format(
+                money(row['close']), row['rsi14'], row['date']),
+                left + 325, y - 26, 160, 7.0, False, MUTED)
             shown += 1
+            y -= 30
+        if shown:
+            y -= 6
         if shown:
             line('These comparisons did not qualify for the moderate technical screen.', 8, color=MUTED)
         elif comparisons:
@@ -504,6 +670,21 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
             line('Official roster verified. Screening did not run. ' + coverage, 9)
         else:
             line('Unavailable: official membership could not be verified.', 9)
+        status_top = y - 4
+        status_gap = 8
+        status_width = (right - left - 2 * status_gap) / 3
+        roster_value = 'Verified' if peers.get('roster_verified') else 'Unavailable'
+        pool_value = str(peers.get('pool')) if peers.get('pool') else 'n/a'
+        screen_value = ('No eligible' if screen_status == 'NO_SAME_INDUSTRY_PEERS'
+                        else 'Not run' if peers.get('roster_verified') else 'Blocked')
+        for index, (label, value, note, color) in enumerate((
+                ('Official roster', roster_value, 'Nifty 500 membership', GREEN if peers.get('roster_verified') else RED),
+                ('Eligible peers', pool_value, 'same-industry pool', BLUE),
+                ('Screen status', screen_value, 'no candidate inferred', MUTED),
+        )):
+            metric_card(left + index * (status_width + status_gap), status_top,
+                        status_width, 46, label, value, note, color)
+        y = status_top - 58
         subhead('CURRENT INDUSTRY ALLOCATION')
         if exposures:
             line('Official roster labels; weighted by verified current value, not target allocation.', 8)
@@ -628,12 +809,21 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         new_page('{:02d} / COMPANY RESEARCH: {}'.format(
             (5 if has_risk else 4)+holding_pages-1+index+1, symbol),
             'Completed-session technical facts and dated secondary research coverage.')
-        line('Exchange close {}: {} | Current portfolio weight {:.2f}%'.format(
-            company['date'], money(held_row['close']), held_row['weight']), 9, True)
-        line('Industry: {}'.format(company.get('industry') or 'Not verified'), 8)
-        line('Cost basis {} | Current value {} | Unrealised P/L {} ({:+.1f}%)'.format(
-            money(held_row['invested']), money(held_row['value']),
-            money(held_row['pnl']), held_row['pnl_pct']), 8.5)
+        company_top = y
+        company_gap = 8
+        company_width = (right - left - 2 * company_gap) / 3
+        metric_card(left, company_top, company_width, 50, 'Current weight',
+                    '{:.1f}%'.format(held_row['weight']), symbol, BLUE)
+        metric_card(left + company_width + company_gap, company_top, company_width, 50,
+                    'Unrealised P/L', '{:+,.0f}'.format(held_row['pnl']),
+                    '{:+.1f}% against cost'.format(held_row['pnl_pct']),
+                    GREEN if held_row['pnl'] >= 0 else RED)
+        metric_card(left + 2 * (company_width + company_gap), company_top, company_width, 50,
+                    'Last close', money(held_row['close']), company['date'], NAVY)
+        y = company_top - 61
+        line('Industry: {} | Cost basis {} | Current value {}'.format(
+            company.get('industry') or 'Not verified', money(held_row['invested']),
+            money(held_row['value'])), 8, leading=12)
         if company.get('status') != 'VERIFIED':
             subhead('TECHNICAL EVIDENCE UNAVAILABLE')
             line('Not enough independently verified completed candles for analysis.', 9)
