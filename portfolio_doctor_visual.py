@@ -377,7 +377,7 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         line('Portfolio P/E: {} | Portfolio ROE: {}'.format(pe, roe), 9.2, True)
         pe_coverage = '{:.1f}%'.format(pe_ratio['coverage_pct']) if pe_ratio else '0%'
         roe_coverage = '{:.1f}%'.format(roe_ratio['coverage_pct']) if roe_ratio else '0%'
-        line('Value coverage: P/E {} | ROE {}. Arithmetic weighting.'.format(
+        line('Value coverage: P/E {} | ROE {}. Weighted arithmetic means.'.format(
             pe_coverage, roe_coverage), 8)
         line('Screener.in secondary; issuer financials NOT reconciled.', 8, color=MUTED)
     if len(top) > 5:
@@ -502,6 +502,11 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
                 peers['unattempted']), 8, leading=12, color=MUTED)
         if not peers['fresh']:
             line('No fresh peer evidence received; no negative stock conclusion.', 8, leading=12, color=RED)
+        if peers.get('official_required'):
+            line('Latest exchange OHLCV matched: {} of {} fresh peers.'.format(
+                peers.get('official_matched', 0), peers['fresh']), 8, leading=12)
+        if peers.get('failure_counts', {}).get('PEER_OFFICIAL_MISMATCH_OR_MISSING'):
+            line('Unmatched or missing official peer bars withheld.', 8, leading=12, color=RED)
         if exposures:
             subhead('OFFICIAL INDUSTRY EXPOSURE (NOT TARGET ALLOCATION)')
             for group in exposures[:5]:
@@ -525,7 +530,8 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
                     row['symbol'], row['industry'], float(row['score']),
                     money(row['close']), row['date']), 8.3, leading=13)
         else:
-            line('No candidate passed the full moderate technical screen.', 9)
+            line('No candidate passed the full moderate technical screen.' if peers.get('fresh')
+                 else 'Screen incomplete; qualification cannot be determined.', 9)
             counts = peers.get('failure_counts') or {}
             if counts:
                 line('Gate failures: {} moderate rules, {} missing/stale OHLCV, {} short histories.'.format(
@@ -648,7 +654,7 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         line('Current drawdown: {:.1f}% | Observed window change: {:+.1f}%'.format(
             risk['current_drawdown_pct'], risk['static_change_pct']), 9.0)
         if risk.get('beta') is not None:
-            line('Beta vs Nifty 50: {:.2f} | Paired observations: {}'.format(
+            line('Beta vs Nifty 50: {:.2f} | Paired price sessions: {}'.format(
                 risk['beta'], risk['beta_coverage']), 9)
         else:
             line('Beta vs Nifty 50: not verified on enough matching index sessions.', 8.5)
@@ -714,7 +720,7 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
             line('ATR14: {} | Latest volume / previous 20-day mean: {}'.format(
                 '{:.2f}% of price'.format(atr) if atr is not None else 'Unavailable',
                 '{:.2f}x'.format(volume) if volume is not None else 'Unavailable'), 8.5)
-            line('Avg buy {} | EMA levels listed above; benchmark chart retained.'.format(
+            line('Avg buy {} | Individual EMA levels listed above.'.format(
                 money(held_row['buy']).removesuffix('.00')), 8, color=MUTED)
         subhead('FUNDAMENTAL AND VALUATION FACTS')
         finance = company.get('financial') or {}
