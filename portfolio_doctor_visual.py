@@ -97,8 +97,17 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
                     len(risk.get("chart_portfolio") or []) >= 65)
     # Only currently submitted verified symbols may produce company pages.
     held = {row["symbol"] for row in holdings}
-    companies = [row for row in (companies or []) if isinstance(row, dict)
-                 and row.get("symbol") in held][:10]
+    unique_companies = []
+    seen_company_symbols = set()
+    for row in companies or []:
+        if (not isinstance(row, dict) or row.get("symbol") not in held
+                or row.get("symbol") in seen_company_symbols):
+            continue
+        seen_company_symbols.add(row["symbol"])
+        unique_companies.append(row)
+    # At most one company dossier may contribute a page for each submitted
+    # holding; duplicate research records must not expand the PDF envelope.
+    companies = unique_companies[:10]
     holding_pages = (len(holdings) + 4) // 5
     total_pages = (5 if has_risk else 4) + holding_pages - 1 + len(companies)
     from portfolio_doctor_allocation import UNKNOWN, allocation_review
