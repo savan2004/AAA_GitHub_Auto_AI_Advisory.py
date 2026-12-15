@@ -1,6 +1,7 @@
 import tempfile
 import sqlite3
 import unittest
+from contextlib import closing
 from pathlib import Path
 from msk_central_archive_vault_v4 import ArchiveVault
 from msk_central_consumer_v4 import DailyConsumer,daily_keys
@@ -20,7 +21,7 @@ class ArchiveVaultTests(unittest.TestCase):
             reader=DailyConsumer(ShadowEvidenceStore(root/"store.sqlite"),identities=IDENTITIES,
                             verify=verifier,completed_session=lambda d:d==DAY)
             self.assertIsNotNone(reader.read("doctor",["INFY"],session=DAY,as_of=OBSERVED,revision="r1")["INFY"].bar)
-            with sqlite3.connect(root/"vault.sqlite") as db:
+            with closing(sqlite3.connect(root/"vault.sqlite")) as db, db:
                 db.execute("UPDATE official_daily_bytes SET raw=?",(b"tampered",))
             self.assertIsNone(reader.read("doctor",["INFY"],session=DAY,as_of=OBSERVED,revision="r1")["INFY"].bar)
     def test_exact_receipt_and_wrong_isin_rejected(self):

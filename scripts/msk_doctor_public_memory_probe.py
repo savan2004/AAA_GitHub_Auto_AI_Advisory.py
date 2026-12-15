@@ -111,6 +111,21 @@ def _bse_public_evidence(folder):
 
 
 def main():
+    import sys
+    if sys.argv[1:] == ["--ten-only"]:
+        # Public tickers with fictional positions; actual provider candles and
+        # official closing-price reconciliation, never a customer report.
+        positions = tuple((symbol, str(i), "1000") for i, symbol in enumerate(
+            ("INFY","TCS","RELIANCE","HDFCBANK","ITC","SBIN","BHEL",
+             "ICICIBANK","LT","ASIANPAINT"), 1))
+        with tempfile.TemporaryDirectory(prefix="doctor-ten-public-probe-") as folder:
+            env = {key: folder for key in ("HOME","XDG_CACHE_HOME","CACHE_DIR","MPLCONFIGDIR")}
+            env.update(MSK_PORTFOLIO_DOCTOR_ADVANCED_ENABLED="0",PYTHONDONTWRITEBYTECODE="1")
+            with patch.dict(os.environ,env):
+                pages = _run(_case(positions), folder)
+            assert pages >= 10, "Ten-company report incomplete"
+        print("MSK_DOCTOR_TEN_PUBLIC_ACCEPTANCE holdings=10 pages={} telegram_delivery=NOT_TESTED".format(pages))
+        return
     one = (("INFY", "2", "1000"),)
     five = tuple((symbol, str(i), "1000") for i, symbol in enumerate(
         ("INFY", "TCS", "RELIANCE", "HDFCBANK", "ITC"), 1))

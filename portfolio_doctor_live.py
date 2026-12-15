@@ -10,7 +10,7 @@ import os
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, time as daytime, timedelta, timezone
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -226,7 +226,7 @@ def bse_daily_for_doctor(symbol, *, now=None, explicit=False, get=None):
         return None
 
 
-def price_holdings(holdings, *, include_frames=False):
+def price_holdings(holdings, *, include_frames=False, central_daily=False):
     """Use verified OHLC only, not an assumed live quote or fabricated tick."""
     from market_data import bulk_history
     symbols = [h["symbol"] for h in holdings]
@@ -234,6 +234,13 @@ def price_holdings(holdings, *, include_frames=False):
     frames = bulk_history(nse_symbols, "1y", chunk_size=5, retries=0,
                           max_fallbacks=0, download_timeout=12)
     now = datetime.now(IST)
+    reference = None
+    if central_daily and nse_symbols:
+        from functools import partial
+        from msk_doctor_daily_v4 import DoctorDailyRows, PUBLIC_ARCHIVE_DIR, read_retained_archive
+        directory = os.getenv(PUBLIC_ARCHIVE_DIR)
+        retained = partial(read_retained_archive, directory) if directory else None
+        reference = DoctorDailyRows(nse_symbols, now, retained=retained)
     today = now.date()
     # The shared bulk provider retries only MISSING tickers. It treats a valid
     # but OLD Yahoo frame as success; the Doctor must retry those stale frames.
@@ -254,8 +261,12 @@ def price_holdings(holdings, *, include_frames=False):
         # agrees with the original full historical series.
         try:
             from market_data import recover_verified_eod_frames
-            official = recover_verified_eod_frames(
-                frames, [sym for sym in stale_symbols if sym in nse_symbols], now=now)
+            wanted = [sym for sym in stale_symbols if sym in nse_symbols]
+            if reference is None:
+                official = recover_verified_eod_frames(frames, wanted, now=now)
+            else:
+                from portfolio_doctor_bhavcopy import recover_from_public_bhavcopy
+                official = recover_from_public_bhavcopy(frames, wanted, now=now, reference=reference)
             for sym, fresh in official.items():
                 frames[sym] = fresh
                 failures.pop(sym, None)
@@ -290,9 +301,17 @@ def price_holdings(holdings, *, include_frames=False):
             from market_data import crosscheck_doctor_current_frames
         except ImportError:
             crosscheck_doctor_current_frames = None
+        if reference is not None and crosscheck_doctor_current_frames is None:
+            raise PortfolioDoctorError("NO_PRICES")
         if crosscheck_doctor_current_frames is not None:
-            confirmed, repaired, conflicts = crosscheck_doctor_current_frames(
-                frames, current, now=now)
+            if reference is None:
+                confirmed, repaired, conflicts = crosscheck_doctor_current_frames(frames, current, now=now)
+            else:
+                from portfolio_doctor_bhavcopy import crosscheck_completed_doctor_frames
+                confirmed, repaired, conflicts = crosscheck_completed_doctor_frames(
+                    frames, current, now=now, reference=reference)
+                for sym in set(current).difference(confirmed, repaired, conflicts):
+                    conflicts[sym] = (None, None)
             for sym in current:
                 if sym in confirmed:
                     price_sources[sym] = "NSE EOD bhavcopy matched completed OHLCV"
@@ -360,7 +379,8 @@ def price_holdings(holdings, *, include_frames=False):
                 raise PortfolioDoctorError("STALE_PRICES")
             close = values[-1]
             amounts = position_values(holding, close)
-            out.append({**holding, "close": close, "date": price_date.isoformat(),
+            out.append({**holding, "exchange": "BSE" if price_sources[holding["symbol"]].startswith("BSE:") else "NSE",
+                        "close": close, "date": price_date.isoformat(),
                         "price_source": price_sources[holding["symbol"]],
                         **amounts,
                         "ema20": _ema(values, 20), "ema50": _ema(values, 50),
@@ -408,23 +428,39 @@ def worker_environment(source=None):
     return result
 
 
-def run_isolated_memory(filename, payload, timeout=150, *, audit=False):
+def run_isolated_memory(filename, payload, timeout=150, *, audit=False, preferences=None):
     """No customer file/DB writes: stdin bytes -> killable process -> PDF bytes."""
     if not (isinstance(payload, bytes) and 0 < len(payload) <= MAX_BYTES and
             str(filename).lower().endswith((".csv", ".xlsx"))):
         raise PortfolioDoctorError("BAD_INPUT")
     env = worker_environment()
+    if preferences is not None and not audit:
+        from portfolio_doctor_allocation import parse_preferences
+        risk, months = parse_preferences("Model {} {}".format(*preferences))
+        env["MSK_DOCTOR_PROFILE"] = f"Model {risk} {months}"
+        for key in ("MSK_BUILDER_V2_ENABLED", "MSK_BUILDER_V2_APPROVED_RESEARCH"):
+            if key in os.environ and len(os.environ[key].encode()) <= 64000:
+                env[key] = os.environ[key]
     worker_name = "input.xlsx" if str(filename).lower().endswith(".xlsx") else "input.csv"
     command = [sys.executable, os.path.abspath(__file__),
                "--audit-worker" if audit else "--worker", worker_name]
+    archives = nullcontext()
+    if not audit and os.getenv("MSK_DOCTOR_V4_DURABLE_ENABLED") == "1":
+        from msk_doctor_daily_v4 import PUBLIC_ARCHIVE_DIR, retained_public_archives
+        archives = retained_public_archives(datetime.now(IST))
     try:
-        child = subprocess.run(command, input=payload, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, timeout=timeout,
-                               check=False, env=env)
+        with archives as directory:
+            if directory is not None:
+                env[PUBLIC_ARCHIVE_DIR] = directory
+            child = subprocess.run(command, input=payload, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, timeout=timeout,
+                                   check=False, env=env)
     except subprocess.TimeoutExpired as exc:
         raise PortfolioDoctorError("TIMEOUT") from exc
     except OSError as exc:
         raise PortfolioDoctorError("WORKER_FAILED") from exc
+    except Exception:
+        raise PortfolioDoctorError("NO_PRICES") from None
     if child.returncode != 0:
         # Ignore child library logs. Only a whitelisted last-line code is used.
         code = "WORKER_FAILED"
@@ -456,11 +492,65 @@ def run_isolated_memory(filename, payload, timeout=150, *, audit=False):
         # Validate the expanded contract rather than relaxing the old limit.
         count = len(pdf.pages)
         submitted = parse_holdings(filename, payload)
+        # Check the request-bound appendix separately, then apply the original
+        # price/report structure gate to every core page, including dossiers.
+        all_titles = [page.extract_text() or "" for page in pdf.pages]
+        appendix_title = "CURRENT AND PROPOSED ALLOCATION"
+        appendix_at = next((i for i, t in enumerate(all_titles)
+                           if appendix_title in t.splitlines()), None)
+        core = all_titles[:appendix_at]
+        if (not core or any("ILLUSTRATIVE REBALANCING" in page.splitlines() for page in core)
+                or (preferences is not None and appendix_at is None)):
+            raise PortfolioDoctorError("PDF_FAILED")
+        if appendix_at is not None:
+            extra = all_titles[appendix_at:]
+            if (len(extra) > 3 or "BROAD SECTOR / NSE MACRO-ECONOMIC SECTOR" not in extra[0]
+                    or (preferences and f"Selected profile: {preferences[0]} risk | {preferences[1]} months" not in extra[0])
+                    or (not preferences and "Selected profile:" in extra[0])
+                    or any("ILLUSTRATIVE REBALANCING" not in t.splitlines() for t in extra[1:])
+                    or (len(extra) > 1 and (not preferences or
+                        f"Illustrative approved model | {preferences[0]} risk | {preferences[1]} months" not in extra[0]))
+                    or any("MSK | PORTFOLIO DOCTOR" not in t or
+                           f"Page {i} of {count}" not in t for i, t in enumerate(all_titles, 1))):
+                raise PortfolioDoctorError("PDF_FAILED")
+            from decimal import Decimal
+            import re
+            current = re.findall(r"^Current holding (NSE|BSE):([A-Z0-9&-]+) \| qty ([0-9.]+) \|",
+                                 extra[0], flags=re.MULTILINE)
+            if len(current) != len(submitted):
+                raise PortfolioDoctorError("PDF_FAILED")
+            for (exchange, symbol, quantity), row in zip(current, submitted):
+                if (row["symbol"] != symbol or Decimal(quantity) != Decimal(str(row["qty"]))
+                        or row.get("exchange", exchange) != exchange):
+                    raise PortfolioDoctorError("PDF_FAILED")
+        full_count = count
+        if appendix_at is not None:
+            count = appendix_at
+        titles = all_titles[:count]
+        # Verify exact exchange/symbol/quantity for every standard research report.
+        standard = bool(len(titles) > 1 and "02 / YOUR STOCKS, ONE BY ONE" in titles[1])
+        if standard:
+            # Bind the visible holding cards to the exact submitted request.
+            # Substring matching can accept a different stock or quantity.
+            from decimal import Decimal
+            import re
+            card_pattern = re.compile(
+                r"(?:(NSE|BSE):)?([A-Z0-9&-]{2,20}) \| Qty ([0-9]+(?:\.[0-9]+)?) \| Average purchase .+")
+            for page_index in range((len(submitted) + 4) // 5):
+                found = []
+                for line in titles[1 + page_index].splitlines():
+                    match = card_pattern.fullmatch(line.strip())
+                    if match:
+                        exchange, symbol, quantity = match.groups()
+                        found.append((exchange or "NSE", symbol, Decimal(quantity)))
+                expected = [(row.get("exchange", "NSE"), row["symbol"], Decimal(str(row["qty"])))
+                            for row in submitted[page_index * 5:(page_index + 1) * 5]]
+                if found != expected:
+                    raise PortfolioDoctorError("PDF_FAILED")
         if len(submitted) > 5:
             holding_count = len(submitted)
-            if not 5 <= count <= 6 + holding_count:
+            if not standard or not 5 <= count <= 6 + holding_count:
                 raise PortfolioDoctorError("PDF_FAILED")
-            titles = [page.extract_text() or "" for page in pdf.pages]
             required = (
                 "01 / PORTFOLIO DASHBOARD",
                 "02 / YOUR STOCKS, ONE BY ONE",
@@ -470,16 +560,10 @@ def run_isolated_memory(filename, payload, timeout=150, *, audit=False):
             )
             if (any("MSK | PORTFOLIO DOCTOR" not in t for t in titles)
                     or any(title not in titles[i] for i, title in enumerate(required))
-                    or any("Page {} of {}".format(i + 1, count) not in t
+                    or any("Page {} of {}".format(i + 1, full_count) not in t
                            for i, t in enumerate(titles))):
                 raise PortfolioDoctorError("PDF_FAILED")
             symbols = [row["symbol"] for row in submitted]
-            if any(symbol not in titles[1 + i // 5]
-                   for i, symbol in enumerate(symbols)):
-                raise PortfolioDoctorError("PDF_FAILED")
-            if any("Shares" not in titles[1 + i // 5]
-                   for i in range(len(symbols))):
-                raise PortfolioDoctorError("PDF_FAILED")
             first_dossier = 5
             if count > 5 and "06 / HISTORICAL RISK" in titles[5]:
                 first_dossier = 6
@@ -493,10 +577,11 @@ def run_isolated_memory(filename, payload, timeout=150, *, audit=False):
                 seen.add(matches[0])
             return raw
         # Preserve the original basic/advanced gate for up to five holdings.
+        if preferences is not None and not standard:
+            raise PortfolioDoctorError("PDF_FAILED")
         if not 1 <= count <= 10:
             raise PortfolioDoctorError("PDF_FAILED")
         if env.get("MSK_PORTFOLIO_DOCTOR_ADVANCED_ENABLED") != "1" and count > 5:
-            titles = [p.extract_text() or "" for p in pdf.pages]
             dossiers = [i for i, body in enumerate(titles)
                         if "COMPANY RESEARCH:" in body]
             if (not dossiers or dossiers[0] not in (4, 5) or
@@ -584,8 +669,11 @@ def build_optional_pdf(recs, frames, *, seconds=20, peers=None):
                 index_history("^NSEI", "1y", retries=0, timeout=12))
         except Exception:
             benchmark = None
+        from portfolio_doctor_allocation import MACRO
+        labels = (peers or {}).get("held_industries", {})
         review = assemble_review(
-            recs, frames, benchmark=benchmark, advanced_fundamentals=(
+            recs, frames, sector_lookup=lambda sym: MACRO.get(labels.get(sym)),
+            benchmark=benchmark, advanced_fundamentals=(
                 os.getenv("MSK_PORTFOLIO_DOCTOR_ADVANCED_FUNDAMENTALS", "0") == "1"))
         review["peer_watchlist"] = peers
         return render_advanced_pdf(review)
@@ -595,11 +683,36 @@ def _safe_peer_watchlist(recs):
     # An unavailable index roster or provider may never prevent a verified
     # holdings-only PDF. The worker already suppresses all sensitive logs.
     try:
-        from portfolio_doctor_peers import research_industry_peers
-        # One bounded batched fetch for up to 200 peers. Preserve a hard
-        # timeout and never withhold the holdings-only PDF on provider failure.
-        with optional_review_deadline(35):
-            return research_industry_peers(recs)
+        from portfolio_doctor_peers import (
+            official_nifty500_industries, research_industry_peers,
+            MIN_MEMBERS, MAX_MEMBERS,
+        )
+        # Classification is independent of historical peer screening. Keep
+        # validated roster labels even if the optional OHLCV screen times out.
+        provenance = {}
+        with optional_review_deadline(9):
+            members = official_nifty500_industries(provenance=provenance)
+        if not isinstance(members, dict) or not MIN_MEMBERS <= len(members) <= MAX_MEMBERS:
+            return None
+        matched = {
+            row["symbol"]: members[row["symbol"]]
+            for row in recs if row.get("exchange") != "BSE"
+            and not str(row.get("price_source", "")).startswith("BSE:")
+            and row["symbol"] in members
+        }
+        fallback = {"status": "UNAVAILABLE", "universe": len(members),
+                    "held_industries": matched, "roster_verified": True, **provenance}
+        try:
+            with optional_review_deadline(26):
+                result = research_industry_peers(recs, members=members)
+            if isinstance(result, dict):
+                result["held_industries"] = matched
+                result["roster_verified"] = True
+                result.update(provenance)
+                return result
+        except (Exception, OptionalReviewTimeout):
+            pass
+        return fallback
     except (Exception, OptionalReviewTimeout):
         return None
 
@@ -674,9 +787,9 @@ def worker_main(filename):
             remaining = max(1, min(58, 118 - (time.monotonic() - worker_started)))
             result = build_verified_audit(holdings, recs, frames,
                                           budget_seconds=remaining)
-        elif (advanced and len(holdings) <= 5
+        elif (advanced and not os.getenv("MSK_DOCTOR_PROFILE") and len(holdings) <= 5
               and not any(h.get("exchange") == "BSE" for h in holdings)):
-            recs, frames = price_holdings(holdings, include_frames=True)
+            recs, frames = price_holdings(holdings, include_frames=True, central_daily=True)
             peers = _safe_peer_watchlist(recs)
             try:
                 # Reserve time for the basic PDF before the parent's hard kill.
@@ -691,10 +804,13 @@ def worker_main(filename):
         else:
             # Keep the verified in-memory historical frames for the same
             # limited private report. No new holdings database or cache.
-            recs, frames = price_holdings(holdings, include_frames=True)
+            recs, frames = price_holdings(holdings, include_frames=True, central_daily=True)
             risk = _safe_historical_risk(recs, frames)
             peers = _safe_peer_watchlist(recs)
             # Reserve space in the hard worker deadline for PDF creation.
+            if os.getenv("MSK_DOCTOR_PROFILE"):
+                from portfolio_doctor_allocation import parse_preferences
+                peers = dict(peers or {}, doctor_preferences=parse_preferences(os.environ["MSK_DOCTOR_PROFILE"]))
             remaining = max(0, min(15, 120 - (time.monotonic() - worker_started)))
             companies = _safe_company_dossiers(recs, frames, peers,
                                                 seconds=remaining)

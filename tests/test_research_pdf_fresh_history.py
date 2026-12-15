@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 from research_pdf_fresh_history import (
     normalize_real_history, verified_pdf_history, _alternate_history, _recover_official_day,
+    expected_research_pdf_session,
 )
 
 SESSION = "2026-11-13"
@@ -171,6 +172,28 @@ class PdfCurrentEodRecovery(unittest.TestCase):
     def test_strict_missing_official_reference_is_not_bypassed(self):
         with self.assertRaisesRegex(ValueError,"reference missing"):
             verified_pdf_history("SBIN",lambda *a:bars(),SESSION,official_reference={})
+
+    def test_central_pdf_uses_frozen_completed_session_contract(self):
+        from datetime import date
+        from types import SimpleNamespace
+
+        expected = date(2026, 12, 1)
+        central = SimpleNamespace(
+            as_of=date(2026, 12, 2),
+            completed_session=lambda day: day == expected,
+        )
+        self.assertEqual(expected_research_pdf_session(central_evidence=central), expected)
+
+    def test_central_pdf_without_completed_session_fails_closed(self):
+        from datetime import date
+        from types import SimpleNamespace
+
+        central = SimpleNamespace(
+            as_of=date(2026, 12, 2),
+            completed_session=lambda day: False,
+        )
+        with self.assertRaisesRegex(ValueError, "no completed session"):
+            expected_research_pdf_session(central_evidence=central)
 
 if __name__ == "__main__":
     unittest.main()

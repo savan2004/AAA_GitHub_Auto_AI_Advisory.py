@@ -1,0 +1,3 @@
+# Doctor research-format reconciliation, 1 Dec 2026
+
+Owner prefers the Stock Research PDF style rather than the Portfolio card layout. Use the existing research renderer's navy/grey palette, square masthead, ruled section headings, full-precision financial table and flat holding rows. Preserve exact holding identity, completed-session gates, source disclosures, ten-stock limit, paise totals, private memory worker, optional approved model, and allocation appendix. Main #299 public QA labels and #308 math remain in the integration base. No change to Stock Research or AiAutoUpdate. Add small-report identity regression. Exact-head CI, real-data PDF visual acceptance and private Telegram proof remain pending; synthetic fixtures are not release evidence.

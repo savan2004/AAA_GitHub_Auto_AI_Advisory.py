@@ -737,19 +737,14 @@ def top_symbols(result: dict, n: int = 5) -> List[str]:
 
 
 def format_buzz(result: dict, top_n: int = 10, watch_n: int = 5) -> List[str]:
-    """Compact conditional trade plans with explicit session and source provenance."""
-    status, lag = _buzz_data_status(result)
+    """Compact EOD trade plans; source provenance remains in the stored scan."""
+    status, _ = _buzz_data_status(result)
     downloaded = int(result.get("downloaded") or 0)
     universe_size = int(result.get("universe_size") or 0)
     coverage_text = (
         f"{downloaded}/{universe_size} ({downloaded / universe_size * 100:.1f}%)"
         if universe_size > 0 else "unavailable (0/0)"
     )
-    generated_at = result.get("ts")
-    if isinstance(generated_at, datetime) and generated_at.tzinfo:
-        generated_text = generated_at.astimezone(IST).strftime("%d-%b-%Y %H:%M IST")
-    else:
-        generated_text = "unknown"
     confirmed, _, extended = _partition_breakouts(result)
     saved_extended = result.get("extended_setups") or []
     extended_count = (max(int(result.get("extended") or 0), len(saved_extended))
@@ -757,20 +752,15 @@ def format_buzz(result: dict, top_n: int = 10, watch_n: int = 5) -> List[str]:
     chosen = _quality_shortlist(result, top_n)
     lines = [
         "🔥 <b>STOCKS BUZZ — Breakout Radar</b>",
-        f"📅 EOD session: {result.get('data_session', 'unknown')} | DATA STATUS: <b>{status}</b>",
-        f"Generated: {generated_text} | Completed sessions behind: {lag if lag is not None else 'unknown'}",
+        f"📅 EOD: {result.get('data_session', 'unknown')} | <b>{status}</b>",
         f"Scanned: {coverage_text}",
-        f"Universe: {_e(result.get('source', 'not recorded'))}",
-        f"Benchmark source: {_e(result.get('benchmark_source', 'not recorded'))}",
-        f"EOD price sources: {_e(result.get('price_sources', 'not recorded'))}",
-        f"{len(confirmed)} confirmed breakouts · {extended_count} extended excluded",
-        "✅ <b>TRADE-READY BREAKOUTS — CONDITIONAL LONG SETUPS</b>",
-        f"Shortlist: {len(chosen)}/10 maximum unique stocks",
+        f"📊 {len(confirmed)} confirmed breakouts · {extended_count} extended excluded",
     ]
+    nearby = []
     if status != "FRESH":
         lines.append("⛔ No trade-ready calls on stale data.")
     elif not chosen:
-        lines.append("⛔ NO QUALIFYING TRADE SETUP — WAIT.")
+        lines.append("⏸ <b>NO QUALIFYING TRADE SETUP — WAIT</b>")
         nearby = _nearby_watchlist(result, min(top_n, watch_n))
         if nearby:
             lines.extend(["", "👀 <b>NEAR BREAKOUT — NOT CONFIRMED TRADE</b>"])
@@ -779,9 +769,11 @@ def format_buzz(result: dict, top_n: int = 10, watch_n: int = 5) -> List[str]:
                     f"<b>{i}. {_e(row['sym'])}</b> | EOD ₹{float(row['ltp']):,.2f} | Score {float(row['score']):.0f}/100",
                     f"Resistance ₹{float(row['level']):,.2f} | {row['observation_distance']:.2f}% below",
                 ])
-            lines.append("WAIT: price breakout, volume and risk/target structure are not confirmed. No entry, stop or targets issued.")
+            lines.append("WAIT: breakout, volume and risk not confirmed. No entry, SL or targets.")
         else:
-            lines.append("No verified near-breakout observations meet the watchlist rules.")
+            lines.append("No qualifying watchlist stocks.")
+    if chosen:
+        lines.append(f"✅ <b>CONDITIONAL LONG SETUPS ({len(chosen)})</b>")
     for i, row in enumerate(chosen, 1):
         entry, sl, t1 = (float(row[k]) for k in ("entry", "sl", "t1"))
         rr = (t1-entry)/(entry-sl)
@@ -794,11 +786,10 @@ def format_buzz(result: dict, top_n: int = 10, watch_n: int = 5) -> List[str]:
             f"T1 ₹{t1:,.2f}{t2}",
             f"R:R 1:{rr:.1f} | Risk {risk:.1f}% | Vol {float(row['vol_ratio']):.1f}×",
         ])
-    lines.extend([
-        "",
-        "EOD setups only. Before entry, verify the live quote and breakout, "
-        "and recalculate risk/reward. Skip if price is below trigger, gaps away, "
-        "or no longer meets the 1:1.5 minimum. No live execution confirmation.",
-        "Score is heuristic, not a win probability. Educational only; no guaranteed returns.",
-    ])
+    lines.append("")
+    if chosen:
+        lines.append("EOD only. Verify live breakout and R:R ≥ 1:1.5; skip gaps or price below trigger. No live execution confirmation.")
+    if chosen or (status == "FRESH" and nearby):
+        lines.append("Score is not a win probability.")
+    lines.append("Educational only; no guaranteed returns.")
     return ["\n".join(lines)]

@@ -21,7 +21,7 @@ import os
 import sqlite3
 import time
 from collections import Counter
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time as clock_time, timedelta
 from pathlib import Path
 
 from index_constituents import INDEXES, get_index_universe, IST
@@ -60,19 +60,18 @@ def _json(value):
                       separators=(",", ":"), sort_keys=True)
 
 
-def _session(value=None, *, now=None):
+def _session(value=None, *, now=None, scheduled_time=None):
     if value:
         return date.fromisoformat(str(value))
+    from portfolio_doctor_live import expected_doctor_session
+
     now = now or datetime.now(IST)
-    if now.hour < 15 or (now.hour == 15 and now.minute < 30):
-        # Morning build belongs to preceding trading *weekday*. Exchange
-        # holidays require price-session validation; never invent a candle.
-        x = now.date() - timedelta(days=1)
-    else:
-        x = now.date()
-    while x.weekday() >= 5:
-        x -= timedelta(days=1)
-    return x
+    now = now.astimezone(IST) if now.tzinfo else now.replace(tzinfo=IST)
+    if scheduled_time:
+        # A delayed morning job still belongs to the previous market close.
+        slot = datetime.combine(now.date(), clock_time.fromisoformat(scheduled_time), tzinfo=IST)
+        now = slot - timedelta(days=1) if slot > now else slot
+    return expected_doctor_session(now)
 
 
 class EvidenceStore:
@@ -487,7 +486,7 @@ def finalize_profile(profile, store, session=None):
     # Scheduled report and on-demand report use the SAME investor presentation.
     # Internal pipeline status stays in Neon state/stats, never in client text.
     from msk_daily_reports import format_report
-    body=format_report(profile,records,stats,session)
+    body=format_report(profile,records,stats,session,no_candidates=state=="NO_CANDIDATES")
     store.save_report(session,profile,state,stats,body)
     return dict(profile=profile,state=state,stats=stats,text=body)
 
@@ -515,28 +514,28 @@ def load_prepared_report(profile, *, store=None, now=None):
         return (f"⏳ Latest report is dated {date_loaded}; expected completed "
                 f"NSE session {expected}. Overnight report not ready. "
                 "Old rankings will not be presented as fresh.")
-    if record["state"]=="NO_CANDIDATES":
-        return record["text"]+"\n⛔ No Top 5 issued; await a new verified market setup."
-    if record["state"]!="READY":
+    if record["state"] not in ("READY", "NO_CANDIDATES"):
         return record["text"]+"\n⏳ Awaiting next overnight retry."
     # Telegram must apply the same real-ledger gate as morning CI. A report
     # labelled READY is not proof that its official company rows still exist.
     try:
         if store is not None:
-            check=readiness_check(store,expected,(profile,))
+            check=readiness_check(store,expected,(profile,), allow_no_candidates=True)
         else:
             with EvidenceStore() as owned:
-                check=readiness_check(owned,expected,(profile,))
+                check=readiness_check(owned,expected,(profile,), allow_no_candidates=True)
         if not check["ready"]:
             return ("🛑 Overnight report withheld: saved READY summary does not "
                     "match complete current-session company evidence.")
     except Exception as exc:
         LOG.warning("Telegram index readiness unavailable (%s)",type(exc).__name__)
         return "⚠️ Overnight research validation unavailable. Top 5 withheld."
+    if record["state"]=="NO_CANDIDATES":
+        return record["text"]+"\n⛔ No Top 5 issued; await a new verified market setup."
     return record["text"]
 
 
-def readiness_check(store, session=None, profiles=PROFILES):
+def readiness_check(store, session=None, profiles=PROFILES, *, allow_no_candidates=False):
     """Independent morning release gate based on durable report facts.
 
     No network calls, Telegram posts or guesses about companies are made.
@@ -593,12 +592,18 @@ def readiness_check(store, session=None, profiles=PROFILES):
             "candidate_count" not in stats or
             (type(stats["candidate_count"]) is int and
              0<=stats["candidate_count"]<=min(5,ledger_validated)))
-        # Reject legacy READY snapshots with no Smallcap recommendations too.
+        # A client may show a verified no-setup result with a WAIT watchlist.
+        # This state cannot pass the strict candidate-readiness gate. A caller
+        # explicitly checking report availability may accept it with full ledger proof.
+        state = (row or {}).get("state")
+        state_ready = state == "READY"
         if profile=="aggressive":
-            valid_candidates=valid_candidates and (
-                type(stats.get("candidate_count")) is int and
-                stats["candidate_count"]>0)
-        ready=bool(row and row.get("state")=="READY" and
+            count = stats.get("candidate_count")
+            state_ready = type(count) is int and (
+                (state == "READY" and count > 0) or
+                (allow_no_candidates and state == "NO_CANDIDATES" and count == 0
+                 and has_financial_counts))
+        ready=bool(row and state_ready and
                    row.get("day")==str(day) and valid_reviews and
                    valid_prices and valid_hash and valid_ledger and
                    valid_financial and valid_candidates)
@@ -614,21 +619,31 @@ def main(argv=None):
     parser=argparse.ArgumentParser(description="Full-universe overnight equity research")
     parser.add_argument("action",choices=("run","finalize","status","check-readiness"))
     parser.add_argument("--profile",choices=("all",)+PROFILES,default="all")
-    parser.add_argument("--session",help="Expected completed NSE session YYYY-MM-DD")
+    session_args = parser.add_mutually_exclusive_group()
+    session_args.add_argument("--session",help="Expected completed NSE session YYYY-MM-DD")
+    session_args.add_argument("--scheduled-time",help="Original job slot HH:MM in IST")
+    parser.add_argument("--allow-no-candidates", action="store_true",
+                        help="Check report availability, not entry qualification")
     parser.add_argument("--pause",type=float,default=.8)
     parser.add_argument("--budget-hours",type=float,default=4.5)
     opts=parser.parse_args(argv)
+    if opts.allow_no_candidates and opts.action != "check-readiness":
+        parser.error("--allow-no-candidates requires check-readiness")
+    if not math.isfinite(opts.budget_hours) or opts.budget_hours <= 0:
+        parser.error("--budget-hours must be finite and positive")
     profiles=PROFILES if opts.profile=="all" else (opts.profile,)
+    day = _session(opts.session, scheduled_time=opts.scheduled_time) if opts.action != "status" else None
     with EvidenceStore() as store:
         if opts.action=="check-readiness":
-            summary=readiness_check(store,opts.session,profiles)
+            summary=readiness_check(store,day,profiles,
+                                    allow_no_candidates=opts.allow_no_candidates)
             print(_json(summary),flush=True)
             return 0 if summary["ready"] else 2
         for profile in profiles:
             if opts.action=="run":
-                result=collect_profile(profile,store,opts.session,
+                result=collect_profile(profile,store,day,
                     delay_s=max(0,opts.pause),
-                    max_seconds=max(1,opts.budget_hours)*3600)
+                    max_seconds=max(0.05,opts.budget_hours)*3600)
                 # Keep the durable summary in sync with every completed
                 # collection/retry; never wait for tomorrow's finalize slot.
                 # Use the exact same session even if the clock crosses midnight.
@@ -636,7 +651,7 @@ def main(argv=None):
                 result["report_state"]=refreshed["state"]
                 result["report_stats"]=refreshed["stats"]
             elif opts.action=="finalize":
-                result=finalize_profile(profile,store,opts.session)
+                result=finalize_profile(profile,store,day)
             else:
                 result=store.get_report(profile) or {"state":"NOT_READY"}
             print(_json(result),flush=True)

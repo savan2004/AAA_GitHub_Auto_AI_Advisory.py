@@ -52,6 +52,29 @@ def archive_close(raw, session, index_name="NIFTY 50"):
     return matches[0]
 
 
+def _response_metadata(response):
+    """Return bounded, non-body metadata for provider diagnostics."""
+    headers = getattr(response, "headers", {}) or {}
+    content_type = str(headers.get("Content-Type", headers.get("content-type", "unknown")))
+    # Do not log header parameters or arbitrary server-controlled text.
+    media = content_type.split(";", 1)[0].strip().lower()
+    content_type = media if media in (
+        "application/json", "application/problem+json", "text/html",
+        "text/plain", "application/octet-stream", "application/xml",
+        "text/xml", "text/csv") else "unknown"
+    content = getattr(response, "content", None)
+    if content is None:
+        text = getattr(response, "text", "")
+        size = len(text.encode("utf-8", errors="replace")) if isinstance(text, str) else -1
+    else:
+        try:
+            size = len(content)
+        except Exception:
+            size = -1
+    status = getattr(response, "status_code", None)
+    return status if type(status) is int and 100 <= status <= 599 else None, content_type, size
+
+
 def recover_index(index_name, session, *, http=None, archive_text=None):
     """Bounded exact-name index fallback; require independently archived close."""
     if http is None:
@@ -64,7 +87,14 @@ def recover_index(index_name, session, *, http=None, archive_text=None):
             "endDate": session.strftime("%d-%b-%Y"),
         })}, headers=HEADERS, timeout=(5, 15))
         response.raise_for_status()
-        rows = parse_history(response.json(), session, index_name)
+        try:
+            payload = response.json()
+        except Exception as exc:
+            status, content_type, body_bytes = _response_metadata(response)
+            LOG.warning("MSK_BUZZ_BENCHMARK_RESPONSE_INVALID status=%s content_type=%s body_bytes=%s json_error=%s",
+                        status, content_type, body_bytes, type(exc).__name__)
+            raise
+        rows = parse_history(payload, session, index_name)
         if archive_text is not None:
             close = archive_close(archive_text, session, index_name)
             return rows if abs(rows[-1][-1] - close) <= .01 else None

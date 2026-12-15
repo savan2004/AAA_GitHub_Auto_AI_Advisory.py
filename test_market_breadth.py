@@ -2,15 +2,23 @@
 import io
 import threading
 import time
+import sys
+import zipfile
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
+from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 from market_breadth import calculate_breadth, completed_prices, format_breadth, IST
 
 def frame(n=300, up=True):
-    idx = pd.bdate_range(end='2026-10-23',periods=n)
+    # Use the reviewed NSE calendar for the 2026 portion of this synthetic
+    # history. In particular, 20 October is not an ordinary trading day.
+    from portfolio_doctor_live import doctor_trading_session
+    candidates = pd.bdate_range(end='2026-10-23',periods=n+25)
+    idx = pd.DatetimeIndex([d for d in candidates
+                            if d.year != 2026 or doctor_trading_session(d.date())][-n:])
     close = np.linspace(100,200,n) if up else np.linspace(200,100,n)
     return pd.DataFrame(dict(Open=close,High=close+1,Low=close-1,Close=close,Volume=1000),index=idx)
 
@@ -131,6 +139,53 @@ class InvestorFriendlyBreadthTests(unittest.TestCase):
 
 
 class BreadthTests(unittest.TestCase):
+    def test_v4_archive_uses_exact_series_and_withholds_bad_identity(self):
+        from msk_breadth_daily_evidence import official_breadth_changes
+        from tests.test_msk_central_500_v4 import DAY, ROSTER, archive
+        raw = archive(wrong="S3")
+        with zipfile.ZipFile(io.BytesIO(raw)) as zipped:
+            header, *rows = zipped.read("final.csv").decode().splitlines()
+        roster = ("Company Name,Symbol,ISIN Code,Series\n"
+                  + "\n".join(f"Company {s},{s},{i},EQ" for s, i in ROSTER.items())
+                  + "\nExtra,OTHER,INE123456789,BE").encode()
+        blob = io.BytesIO()
+        with zipfile.ZipFile(blob, "w") as zipped:
+            zipped.writestr("final.csv", "\n".join([header + ",PrvsClsgPric",
+                *(row + ",100" for row in rows), f"{DAY},OTHER,BE,INE123456789,100,110,90,100,100,100"]))
+        def roster_only(url, limit):
+            from scripts.msk_central_500_evidence import ROSTERS
+            self.assertIn(url, ROSTERS)
+            return roster
+        gateway = SimpleNamespace(scheduled_archive=lambda _: SimpleNamespace(session=DAY, raw=blob.getvalue()))
+        with patch.dict("os.environ", {"MSK_V4_ARCHIVE_MODE": "reader"}), \
+             patch.dict(sys.modules, {"msk_central_archive_transport_v4": gateway}):
+            changes = official_breadth_changes([*ROSTER, "OTHER"], DAY, get=roster_only)
+        self.assertEqual(len(changes), 500)
+        self.assertNotIn("S3", changes)
+        self.assertEqual(changes["OTHER"], 0)
+        self.assertEqual(changes["S1"], 5)
+
+    def test_official_benchmark_fallback_reuses_existing_calendar(self):
+        import market_breadth as b
+        old = frame().iloc[:-1]
+        latest = date(2026, 10, 23)
+        prior = date(2026, 10, 22)
+        def archive(day):
+            return ("Index Name,Index Date,Closing Index Value\n"
+                    f"NIFTY 50,{day:%d-%m-%Y},{200 if day == latest else 198}\n")
+        with patch("stocks_buzz_benchmark.load_index_archive", side_effect=archive) as read:
+            got = b._recover_breadth_benchmark(old, latest, NOW)
+        self.assertEqual(got.index[-1].date(), latest)
+        self.assertEqual(got["Close"].iloc[-2:].tolist(), [198, 200])
+        self.assertEqual([c.args[0] for c in read.call_args_list], [latest, prior])
+        self.assertEqual(len(got), len(old) + 1)
+
+    def test_conflicting_duplicate_completed_close_is_withheld(self):
+        base = frame()
+        other = base.iloc[-1:].copy()
+        other["Close"] *= 2
+        self.assertNotIn(base.index[-1], completed_prices(pd.concat([base, other]), NOW).index)
+
     def test_participation_denominators_and_short_history(self):
         f=frame();down=frame(up=False);short=frame(30)
         r=calculate_breadth({'UP':f,'DOWN':down,'SHORT':short,'STALE':f.iloc[:-1]},
@@ -229,6 +284,13 @@ class BreadthTests(unittest.TestCase):
                     breadth._collect_breadth()
         breadth._cache = None
 
+    def test_five_session_trend_withheld_if_benchmark_skips_session(self):
+        f=frame()
+        benchmark=f.drop(f.index[-3])
+        r=calculate_breadth({"A":f},["A"],benchmark,now=NOW)
+        self.assertEqual(r["trend_count"],0)
+        self.assertIsNone(r["trend_delta"])
+
     def test_five_session_fixed_cohort_and_html(self):
         f=frame();hole=f.copy();hole.iloc[-4,hole.columns.get_loc('Close')]=np.nan
         r=calculate_breadth({'A':f,'B':hole},['A','B'],f,{'A':'A&B'},now=NOW)
@@ -279,6 +341,7 @@ class BreadthTests(unittest.TestCase):
                  'stale': False, 'coverage': 90, 'valid': 450,
                  'interpretation': 'Verified'}
         with patch.object(b,'load_universe',return_value=(syms, {}, 'Official CSV', False)), \
+             patch.object(b, 'expected_completed_session', return_value=date(2026, 10, 23)), \
              patch.object(md,'bulk_history',side_effect=[partial, additional]) as bulk, \
              patch.object(md,'index_history',return_value=frame()) as index, \
              patch.object(b,'calculate_breadth',return_value=valid):
@@ -288,6 +351,31 @@ class BreadthTests(unittest.TestCase):
         self.assertEqual(bulk.call_args_list[0].kwargs['max_fallbacks'],0)
         self.assertEqual(bulk.call_args_list[1].kwargs['retries'],0)
         self.assertEqual(len(bulk.call_args_list[1].args[0]),200)
+        self.assertEqual(index.call_count,1)
+        b._cache = None
+
+    def test_breadth_retries_small_missing_set_once(self):
+        import market_breadth as b
+        import market_data as md
+        b._cache = None
+        syms = ['SYM'+str(i) for i in range(501)]
+        missing = ['SYM17', 'SYM34']
+        partial = {sym: frame() for sym in syms if sym not in missing}
+        partial['SYM17'] = frame().iloc[:-1]
+        additional = {'SYM17': frame()}
+        valid = {'session': '2026-12-02', 'expected_session': '2026-12-02',
+                 'stale': False, 'coverage': 99.8, 'valid': 500,
+                 'interpretation': 'Verified'}
+        with patch.object(b,'load_universe',return_value=(syms, {}, 'Official CSV', False)), \
+             patch.object(b, 'expected_completed_session', return_value=date(2026, 10, 23)), \
+             patch.object(md,'bulk_history',side_effect=[partial, additional]) as bulk, \
+             patch.object(md,'index_history',return_value=frame()) as index, \
+             patch.object(b,'calculate_breadth',return_value=valid):
+            report=b._collect_breadth()
+        self.assertEqual(report['coverage'],99.8)
+        self.assertEqual(bulk.call_count,2)
+        self.assertEqual(bulk.call_args_list[1].args[0],missing)
+        self.assertEqual(bulk.call_args_list[1].kwargs['max_fallbacks'],0)
         self.assertEqual(index.call_count,1)
         b._cache = None
 

@@ -98,6 +98,22 @@ def final_archive_rows(day, wanted, *, get=None):
     # Use the same bounded official public transport already verified by
     # the central collector. Injected test transports stay isolated.
     default_transport=get is None
+    if default_transport:
+        from msk_central_archive_transport_v4 import mode, scheduled_archive
+        if mode()!="off":
+            try:
+                source=scheduled_archive(day)
+                if source is None:
+                    return {}
+                with zipfile.ZipFile(io.BytesIO(source.raw)) as archive:
+                    files=[x for x in archive.infolist() if not x.is_dir() and x.filename.lower().endswith(".csv")]
+                    if len(files)!=1 or not 50_000<=files[0].file_size<=MAX_CSV:
+                        return {}
+                    with archive.open(files[0]) as raw, io.TextIOWrapper(raw,encoding="utf-8-sig") as stream:
+                        return _read_official_rows(stream,day,wanted,_UDIFF_FIELDS,"%Y-%m-%d")
+            except Exception as exc:
+                print(f"MSK_V4_ARCHIVE_READ_FAILED session={day} type={type(exc).__name__}",flush=True)
+                return {}
     get = get or requests.get
     sources = (
         (ARCHIVE.format(day=day.strftime("%Y%m%d")), "udiff", MAX_ZIP),

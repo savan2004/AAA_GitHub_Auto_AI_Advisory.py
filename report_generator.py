@@ -405,9 +405,8 @@ def collect_inputs(sym: str, *, official_reference=None, central_evidence=None) 
 
     # Apply the existing completed-session recovery to every NSE report.
     # It removes current incomplete bars and never splices separate sources.
-    from research_pdf_fresh_history import verified_pdf_history
-    from market_breadth import expected_completed_session
-    expected_session = expected_completed_session()
+    from research_pdf_fresh_history import verified_pdf_history, expected_research_pdf_session
+    expected_session = expected_research_pdf_session(central_evidence=central_evidence)
     if central_evidence is not None:
         from msk_central_pdf_evidence_v4 import CentralPDFEvidence
         if not isinstance(central_evidence,CentralPDFEvidence) or official_reference is not None:

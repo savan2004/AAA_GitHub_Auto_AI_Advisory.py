@@ -73,6 +73,27 @@ def _write(path, symbol, session, frame, refreshes):
                 pass
 
 
+def _refresh_delta(fetch, old, previous, expected, latest, matches):
+    try:
+        incoming = fetch("5d")
+        if incoming is None or incoming.empty:
+            return None
+        incoming = incoming.loc[incoming.index <= pd.Timestamp(expected)]
+        if len(incoming.index.intersection(old.index)) < 2:
+            return None
+        # The caller corroborates the prior bar against NSE. The merge then
+        # requires every returned overlap to equal the retained history.
+        if pd.Timestamp(expected) not in incoming.index:
+            official_day = pd.DataFrame([{field: latest[field] for field in REQUIRED}],
+                                        index=[pd.Timestamp(expected)])
+            incoming = pd.concat([incoming, official_day])
+        candidate = merge_verified_history(old, incoming, previous.isoformat(),
+                                           expected.isoformat(), [expected.isoformat()])
+        return candidate if candidate is not None and matches(candidate.iloc[-1], latest) else None
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, AttributeError, OverflowError):
+        return None
+
+
 def refresh_public_history(symbol, expected_session, path, *, now=None,
                            fetch=None, reference=None):
     """Return a current verified raw series; never return the old cache alone."""
@@ -111,17 +132,11 @@ def refresh_public_history(symbol, expected_session, path, *, now=None,
             if (prior is not None and official_daily_bar_matches(old.iloc[-1], prior)
                     and abs(float(latest["PreviousClose"]) - float(prior["Close"])) <= .05 + 1e-9
                     and abs(float(latest["Open"]) / float(latest["PreviousClose"]) - 1) <= .40):
-                incoming = fetch("5d")
-                if incoming is not None and not incoming.empty:
-                    incoming = incoming.loc[incoming.index <= pd.Timestamp(expected)]
-                    # Require multiple actual common observations, not just one.
-                    if len(incoming.index.intersection(old.index)) >= 2:
-                        candidate = merge_verified_history(old, incoming,
-                            previous.isoformat(), expected.isoformat(), [expected.isoformat()])
-                        if candidate is not None and official_daily_bar_matches(candidate.iloc[-1], latest):
-                            result = candidate
-                            refreshes = count + 1
-                            mode = "incremental"
+                result = _refresh_delta(fetch, old, previous, expected, latest,
+                                        official_daily_bar_matches)
+                if result is not None:
+                    refreshes = count + 1
+                    mode = "incremental"
         if result is None:
             result = validated_daily_history(fetch("1y"), expected.isoformat())
             if result is None or not official_daily_bar_matches(result.iloc[-1], latest):
