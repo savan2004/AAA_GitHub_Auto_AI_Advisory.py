@@ -64,14 +64,14 @@ class BuzzSnapshotTests(unittest.TestCase):
         saved = unittest.mock.Mock(return_value="synthetic-sha256")
         with patch.object(snap, "save_verified_scan", saved):
             snap.main()
-        run.assert_called_once_with(save_snapshot=False)
-        saved.assert_called_once_with(result)
+        run.assert_called_once_with(save_snapshot=False, session=self.day)
+        saved.assert_called_once_with(result, session=self.day)
         run.reset_mock()
         with patch.object(snap, "save_verified_scan",
                           side_effect=RuntimeError("Neon unavailable")):
             with self.assertRaisesRegex(RuntimeError, "Neon unavailable"):
                 snap.main()
-        run.assert_called_once_with(save_snapshot=False)
+        run.assert_called_once_with(save_snapshot=False, session=self.day)
 
     def test_valid_completed_session_and_coverage_encode(self):
         value = scan()

@@ -22,6 +22,9 @@ on:
         required: true
         default: status
         options: [status, collect, finalize, check]
+      session:
+        description: Exact completed NSE session for recovery (YYYY-MM-DD)
+        type: string
       profile:
         type: choice
         required: true
@@ -36,6 +39,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   unit-test:
@@ -232,9 +236,17 @@ jobs:
       - name: Verify the previous session at the scheduled morning checkpoint
         env:
           EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_SESSION: ${{ inputs.session }}
         run: |
           slot=()
-          if [ "$EVENT_NAME" = schedule ]; then slot=(--scheduled-time 08:05 --allow-no-candidates); fi
+          if [ "$EVENT_NAME" = schedule ]; then
+            export MSK_SCHEDULED_RUN_CREATED_AT="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)"
+            test -n "$MSK_SCHEDULED_RUN_CREATED_AT"
+            slot=(--scheduled-time 08:05 --allow-no-candidates)
+          elif [ -n "$REQUESTED_SESSION" ]; then
+            slot=(--session "$REQUESTED_SESSION")
+          fi
           python -m overnight_index_reports check-readiness --profile all "${slot[@]}"
 
   collect:
@@ -285,8 +297,16 @@ jobs:
       - name: Review ALL constituent fundamentals and fresh daily candles
         env:
           CRON_SLOT: ${{ github.event.schedule }}
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_SESSION: ${{ inputs.session }}
         run: |
           slot=()
+          if [ -n "$CRON_SLOT" ]; then
+            export MSK_SCHEDULED_RUN_CREATED_AT="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)"
+            test -n "$MSK_SCHEDULED_RUN_CREATED_AT"
+          elif [ -n "$REQUESTED_SESSION" ]; then
+            slot=(--session "$REQUESTED_SESSION")
+          fi
           BUDGET_HOURS=4.3
           case "$CRON_SLOT" in
             '43 11 * * 1-5') slot=(--scheduled-time 17:13) ;;
@@ -335,11 +355,17 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           PROFILE: ${{ matrix.profile }}
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_SESSION: ${{ inputs.session }}
         run: |
           if [ "$EVENT_NAME" != schedule ]; then
-            python -m overnight_index_reports finalize --profile "$PROFILE"
+            slot=()
+            if [ -n "$REQUESTED_SESSION" ]; then slot=(--session "$REQUESTED_SESSION"); fi
+            python -m overnight_index_reports finalize --profile "$PROFILE" "${slot[@]}"
             exit 0
           fi
+          export MSK_SCHEDULED_RUN_CREATED_AT="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)"
+          test -n "$MSK_SCHEDULED_RUN_CREATED_AT"
           SESSION=$(python -c 'from overnight_index_reports import _session; print(_session(scheduled_time="07:13"))')
           echo "session=$SESSION" >> "$GITHUB_OUTPUT"
           python -m overnight_index_reports finalize --profile "$PROFILE" --session "$SESSION"

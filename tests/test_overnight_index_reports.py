@@ -543,6 +543,23 @@ class OvernightLedgerTests(unittest.TestCase):
             now=datetime(2026,10,30,8,10,tzinfo=n.IST))
         self.assertIn("withheld",message.lower())
 
+    def test_large_cap_membership_survives_restart_during_provider_outage(self):
+        from index_constituents import _NIFTY100_OFFICIAL_MIRROR
+
+        universe = dict(make_universe("conservative"),
+                        source_urls=[_NIFTY100_OFFICIAL_MIRROR])
+        now = datetime(2026, 10, 29, 18, tzinfo=n.IST)
+        with patch.object(n, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            with patch.object(n, "get_index_universe", return_value=universe):
+                n._session_universe("conservative", self.store, self.day)
+        with n.EvidenceStore(self.store.url) as reopened, patch.object(
+                n, "get_index_universe", side_effect=RuntimeError("NSE unavailable")):
+            saved = n._session_universe("conservative", reopened, self.day)
+            self.assertEqual(saved["symbols"], universe["symbols"])
+            with self.assertRaisesRegex(RuntimeError, "NSE unavailable"):
+                n._session_universe("conservative", reopened, date(2026, 10, 30))
+
     def test_recovery_cli_keeps_explicit_session_and_quarter_hour_budget(self):
         with patch.object(n,"EvidenceStore",return_value=nullcontext(self.store)), \
              patch.object(n,"collect_profile",return_value={"session":str(self.day)}) as collect, \
@@ -804,6 +821,17 @@ class OvernightLedgerTests(unittest.TestCase):
         late_evening = datetime(2026,12,9,1,30,tzinfo=n.IST)
         self.assertEqual(n._session(now=late_evening, scheduled_time="22:13"), date(2026,12,8))
         self.assertEqual(n._session(now=delayed, scheduled_time="17:13"), date(2026,12,8))
+
+    def test_rerun_uses_original_workflow_day_not_current_runner_day(self):
+        now = datetime(2026, 12, 17, 23, 20, tzinfo=n.IST)
+        with patch.dict(os.environ, {
+            "MSK_SCHEDULED_RUN_CREATED_AT": "2026-12-15T16:49:00+00:00",
+        }):
+            self.assertEqual(n._session(now=now, scheduled_time="22:13"), date(2026, 12, 15))
+        with patch.dict(os.environ, {
+            "MSK_SCHEDULED_RUN_CREATED_AT": "2026-12-15T23:51:00+00:00",
+        }):
+            self.assertEqual(n._session(now=now, scheduled_time="05:13"), date(2026, 12, 15))
 
     def test_button_session_uses_reviewed_exchange_holiday_and_final_file_buffer(self):
         self.assertEqual(n._session(now=datetime(2026,12,9,16,59,tzinfo=n.IST)), date(2026,12,8))

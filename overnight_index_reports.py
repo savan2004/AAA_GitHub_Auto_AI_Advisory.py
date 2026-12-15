@@ -33,6 +33,7 @@ MAX_REPORT_CHARS = 3900
 LIMITS = {"conservative": 8.0, "moderate": 11.0, "aggressive": 12.0}
 TBL_ROWS = "msk_index_evidence_v1"
 TBL_REPORTS = "msk_index_reports_v1"
+TBL_MEMBERSHIP = "msk_index_membership_v1"
 # NSE's 2026 HEG demerger includes a zero-priced, non-tradable dummy.
 # Keep its official membership record, but never request a market candle or
 # rate it as a tradeable company. No fabricated substitute symbol or price.
@@ -68,6 +69,12 @@ def _session(value=None, *, now=None, scheduled_time=None):
     now = now or datetime.now(IST)
     now = now.astimezone(IST) if now.tzinfo else now.replace(tzinfo=IST)
     if scheduled_time:
+        created_at = os.environ.get("MSK_SCHEDULED_RUN_CREATED_AT")
+        if created_at:
+            created = datetime.fromisoformat(created_at)
+            if created.tzinfo is None or created > now:
+                raise ValueError("invalid scheduled run creation timestamp")
+            now = created.astimezone(IST)
         # A delayed morning job still belongs to the previous market close.
         slot = datetime.combine(now.date(), clock_time.fromisoformat(scheduled_time), tzinfo=IST)
         now = slot - timedelta(days=1) if slot > now else slot
@@ -145,6 +152,21 @@ class EvidenceStore:
             state TEXT NOT NULL, data TEXT NOT NULL, rendered TEXT NOT NULL,
             updated_utc TEXT NOT NULL,
             PRIMARY KEY(trade_date,profile))""")
+        self._execute(f"""CREATE TABLE IF NOT EXISTS {TBL_MEMBERSHIP} (
+            trade_date TEXT NOT NULL, profile TEXT NOT NULL, data TEXT NOT NULL,
+            PRIMARY KEY(trade_date,profile))""")
+        self.db.commit()
+
+    def session_membership(self, day, profile):
+        row = self._execute(
+            f"SELECT data FROM {TBL_MEMBERSHIP} WHERE trade_date=? AND profile=?",
+            (str(day), profile)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def save_session_membership(self, day, profile, value):
+        self._execute(f"""INSERT INTO {TBL_MEMBERSHIP} (trade_date,profile,data)
+            VALUES(?,?,?) ON CONFLICT (trade_date,profile) DO NOTHING""",
+            (str(day), profile, _json(value)))
         self.db.commit()
 
     def row(self, day, profile, sym):
@@ -196,6 +218,27 @@ def _member_hash(universe):
     return hashlib.sha256(",".join(sorted(universe["symbols"])).encode()).hexdigest()[:16]
 
 
+def _session_universe(profile, store, session):
+    # Persist only a same-session, freshly acquired official Large Cap list.
+    # Later attempts reuse the frozen roster when the exchange HTTP route fails.
+    from index_constituents import validate_large_cap_snapshot
+
+    if profile == "conservative":
+        saved = store.session_membership(session, profile)
+        if saved is not None:
+            return validate_large_cap_snapshot(saved, session)
+    universe = get_index_universe(profile)
+    if universe.get("stale"):
+        raise RuntimeError("stale NSE membership cannot produce an exact-session report")
+    if (profile == "conservative" and not universe.get("cached")
+            and datetime.now(IST).date() == session and universe.get("source_urls")):
+        value = dict(universe, captured_at=datetime.now(IST).isoformat())
+        validate_large_cap_snapshot(value, session)
+        store.save_session_membership(session, profile, value)
+        return validate_large_cap_snapshot(store.session_membership(session, profile), session)
+    return universe
+
+
 def collect_profile(profile, store, session=None, *, batch_size=20,
                     delay_s=0.8, max_seconds=4.5 * 3600):
     """Attempt the FULL official index, always checkpointing each symbol.
@@ -211,7 +254,7 @@ def collect_profile(profile, store, session=None, *, batch_size=20,
 
     session = _session(session)
     started=time.monotonic()
-    universe=get_index_universe(profile)
+    universe=_session_universe(profile, store, session)
     symbols=tuple(universe["symbols"])
     identity=_member_hash(universe)
     saved=store.rows(session,profile)
@@ -480,7 +523,7 @@ def render_snapshot(profile, universe, records, session):
 
 def finalize_profile(profile, store, session=None):
     session=_session(session)
-    universe=get_index_universe(profile)
+    universe=_session_universe(profile, store, session)
     records=store.rows(session,profile)
     state,stats,_internal=render_snapshot(profile,universe,records,session)
     # Scheduled report and on-demand report use the SAME investor presentation.
@@ -641,6 +684,12 @@ def main(argv=None):
             return 0 if summary["ready"] else 2
         for profile in profiles:
             if opts.action=="run":
+                if store.get_report(profile, day=day):
+                    ready = readiness_check(store, day, (profile,))
+                    if ready["ready"]:
+                        print(_json({"session": str(day), "profile": profile,
+                                     "report_state": "READY", "reused": True}), flush=True)
+                        continue
                 result=collect_profile(profile,store,day,
                     delay_s=max(0,opts.pause),
                     max_seconds=max(0.05,opts.budget_hours)*3600)

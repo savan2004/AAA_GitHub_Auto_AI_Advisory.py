@@ -51,7 +51,7 @@ class SessionSafety(unittest.TestCase):
                          date(2026, 11, 13))
         self.assertEqual(ns["_last_completed_session"](datetime(2026, 11, 16, 11, tzinfo=IST)),
                          date(2026, 11, 13))
-        self.assertEqual(ns["_last_completed_session"](datetime(2026, 11, 16, 16, tzinfo=IST)),
+        self.assertEqual(ns["_last_completed_session"](datetime(2026, 11, 16, 17, tzinfo=IST)),
                          date(2026, 11, 16))
 
     def test_last_completed_frame_drops_partial_and_rejects_stale(self):
