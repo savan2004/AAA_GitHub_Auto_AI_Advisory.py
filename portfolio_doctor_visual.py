@@ -211,6 +211,38 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         text_fit('Start', left_axis, bottom_axis - 13, 34, 6.8, color=MUTED)
         text_fit('Latest', right_axis - 34, bottom_axis - 13, 34, 6.8, color=MUTED)
 
+    def mini_price_chart(x, top, width, height, details):
+        """Draw one compact normalized price path; no repetitive EMA overlays."""
+        values = [float(value) for value in (details.get('chart') or [])
+                  if isinstance(value, (int, float)) and math.isfinite(float(value))]
+        if len(values) < 2 or values[0] <= 0:
+            text_fit('Verified price path unavailable', x, top, width, 8, color=MUTED)
+            return
+        normalized = [100 * value / values[0] for value in values]
+        low, high = min(normalized), max(normalized)
+        if high <= low:
+            high = low + 1
+        left_axis, right_axis = x + 28, x + width - 10
+        top_axis, bottom_axis = top - 18, top - height + 20
+        pdf.setStrokeColor(BORDER)
+        pdf.setLineWidth(0.45)
+        for fraction in (0, .5, 1):
+            yy = bottom_axis + (top_axis - bottom_axis) * fraction
+            pdf.line(left_axis, yy, right_axis, yy)
+        pdf.setStrokeColor(BLUE)
+        pdf.setLineWidth(1.35)
+        previous = None
+        for index, point in enumerate(normalized):
+            px = left_axis + (right_axis - left_axis) * index / (len(normalized) - 1)
+            py = bottom_axis + (top_axis - bottom_axis) * (point - low) / (high - low)
+            if previous is not None:
+                pdf.line(previous[0], previous[1], px, py)
+            previous = (px, py)
+        text_fit('Start = 100', x + 8, top - 15, 66, 7.1, True, BLUE)
+        text_fit('Latest {:.1f}'.format(normalized[-1]), x + width - 72, top - 15, 64, 7.1, True, NAVY)
+        text_fit('Low {:.1f}'.format(low), left_axis, bottom_axis - 12, 48, 6.8, color=MUTED)
+        text_fit('High {:.1f}'.format(high), right_axis - 48, bottom_axis - 12, 48, 6.8, color=MUTED)
+
     def peer_table_header(x, top, width):
         pdf.setFillColor(NAVY)
         pdf.roundRect(x, top - 18, width, 18, 3, stroke=0, fill=1)
@@ -238,15 +270,16 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
                 evidence = 'Verified; not qualified'
         text_fit(evidence, x + 325, top - 15, 160, 7.2, False, MUTED)
 
-    def evidence_matrix(x, top, width, rows):
-        """Show the evidence chain and the next validation step in one aligned table."""
-        header_height, row_height = 18, 24
+    def evidence_matrix(x, top, width, rows, headers=('CHECK', 'STATUS', 'NEXT VALIDATION'),
+                        row_height=24):
+        """Show a compact, aligned status table with an explicit next action."""
+        header_height = 18
         columns = (145, 115, width - 260)
         pdf.setFillColor(NAVY)
         pdf.roundRect(x, top - header_height, width, header_height, 3, stroke=0, fill=1)
         for label, offset, column_width in (
-                ('CHECK', 8, columns[0]), ('STATUS', 153, columns[1]),
-                ('NEXT VALIDATION', 275, columns[2])):
+                (headers[0], 8, columns[0]), (headers[1], 153, columns[1]),
+                (headers[2], 275, columns[2])):
             text_fit(label, x + offset, top - 12, column_width, 6.9, True, WHITE)
         yy = top - header_height
         for index, (check, status, next_step) in enumerate(rows):
@@ -254,10 +287,11 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
             pdf.setStrokeColor(BORDER)
             pdf.setLineWidth(0.45)
             pdf.rect(x, yy - row_height, width, row_height, stroke=1, fill=1)
-            text_fit(check, x + 8, yy - 15, columns[0] - 12, 7.4, True, INK)
-            text_fit(status, x + 153, yy - 15, columns[1] - 10, 7.2, True,
+            baseline = yy - 12 if row_height < 20 else yy - 15
+            text_fit(check, x + 8, baseline, columns[0] - 12, 7.4, True, INK)
+            text_fit(status, x + 153, baseline, columns[1] - 10, 7.2, True,
                      GREEN if status == 'Verified' else RED if status in ('Blocked', 'Missing') else MUTED)
-            text_fit(next_step, x + 275, yy - 15, columns[2] - 12, 7.2, False, INK)
+            text_fit(next_step, x + 275, baseline, columns[2] - 12, 7.2, False, INK)
             yy -= row_height
         return yy - 8
 
@@ -523,6 +557,13 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         new_page('{:02d} / YOUR STOCKS, ONE BY ONE{}'.format(
             2 + part, ' (CONTINUED)' if part else ''),
             'Your stocks, one by one. Technicals use verified completed daily closing prices.')
+        pdf.setFillColor(NAVY)
+        pdf.roundRect(left - 2, y - 18, right - left + 4, 18, 3, stroke=0, fill=1)
+        for label, offset, width in (
+                ('HOLDING / COST', 8, 220), ('VALUE / P&L', 235, 150),
+                ('TREND / MOMENTUM', 390, 75), ('REVIEW FLAG', 465, 75)):
+            text_fit(label, left + offset, y - 12, width, 6.9, True, WHITE)
+        y -= 27
         for row in holdings[part * 5:(part + 1) * 5]:
             card_top = y
             pdf.setFillColor(PANEL)
@@ -807,6 +848,25 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
     line('Company governance: NOT independently verified.', 8)
     line('Tax impact and an overall portfolio health score are not calculated.', 8)
     line('Privacy: PDF created in memory for one request; MSK does not store holdings.', 8)
+    # Keep the risk-priority matrix in the lower whitespace instead of pushing
+    # the source/disclaimer content onto an unintended continuation page.
+    subhead('RISK REVIEW PRIORITIES')
+    largest_sector = sectors[0] if sectors else None
+    verified_research = sum(1 for item in companies if item.get('status') == 'VERIFIED')
+    risk_rows = [
+        ('Concentration', 'Top 2 = {:.1f}%'.format(insights['top_two_pct']),
+         'Review {} first'.format(insights['largest_symbol'])),
+        ('Sector / trend', '{} {:.1f}% | {} below EMA50'.format(
+            largest_sector[0], 100 * largest_sector[1] / review['total'], len(below50))
+         if largest_sector else 'Unavailable', 'Compare limits; monitor breaks'),
+        ('Benchmark gap', '{:+.1f} pp'.format(benchmark_gap)
+         if benchmark_gap is not None else 'Unavailable',
+         'Obtain matched dates' if benchmark_gap is None else 'Explain the gap'),
+        ('Research coverage', '{}/{} verified'.format(verified_research, len(companies)),
+         'Prioritise issuer filings' if verified_research < len(companies) else 'Review disclosures'),
+    ]
+    y = evidence_matrix(left, y, right - left, risk_rows,
+                        headers=('AREA', 'OBSERVATION', 'PRIORITY / NEXT CHECK'), row_height=18)
 
     if has_risk:
         new_page('{:02d} / HISTORICAL RISK & NIFTY 50'.format(4 + holding_pages),
@@ -873,6 +933,12 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         line('Industry: {} | Cost basis {} | Current value {}'.format(
             company.get('industry') or 'Not verified', money(held_row['invested']),
             money(held_row['value'])), 8, leading=12)
+        if company.get('status') == 'VERIFIED' and company.get('chart'):
+            chart_top = y - 4
+            panel(left, chart_top, right - left, 82,
+                  'NORMALIZED PRICE PATH | VERIFIED COMPLETED CLOSES', BLUE)
+            mini_price_chart(left + 10, chart_top - 29, right - left - 20, 54, company)
+            y = chart_top - 94
         if company.get('status') != 'VERIFIED':
             subhead('TECHNICAL EVIDENCE UNAVAILABLE')
             line('Not enough independently verified completed candles for analysis.', 9)
@@ -980,14 +1046,45 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         else:
             line('No verified same-industry peer shares all 21 closing dates.', 8)
             line('Peer valuation and financial quality are unverified.', 8, color=MUTED)
+        if company.get('status') != 'VERIFIED':
+            subhead('EVIDENCE STATUS | HOLD / REVIEW')
+            finance_status = 'Secondary only' if finance.get('status') == 'SECONDARY' else 'Missing'
+            evidence_rows = [
+                ('Completed OHLCV', 'Missing', 'Re-collect 60+ verified sessions'),
+                ('Fundamentals', finance_status, 'Reconcile issuer filings'),
+                ('Industry peer set', 'Missing', 'Confirm same-industry roster'),
+                ('Corporate actions', 'Not checked', 'Review splits, bonuses and pledges'),
+            ]
+            y = evidence_matrix(left, y, right - left, evidence_rows,
+                                headers=('EVIDENCE', 'STATUS', 'NEXT REVIEW'))
+            subhead('RESEARCH ACTION')
+            line('No quality or replacement conclusion is inferred from missing evidence.', 8)
+            line('This holding remains in the portfolio until the evidence is independently verified.',
+                 8, color=MUTED)
     if appendix:
         new_page('CURRENT AND PROPOSED ALLOCATION', 'Allocation uses the verified current value of the submitted holdings.')
+        allocation_top = y
+        allocation_gap = 8
+        allocation_width = (right - left - 2 * allocation_gap) / 3
+        allocation_status = 'Approved' if review['cash'] is not None else 'Unavailable'
+        allocation_note = 'profile and session matched' if review['cash'] is not None else 'approved release required'
+        metric_card(left, allocation_top, allocation_width, 54, 'Model status', allocation_status,
+                    allocation_note, GREEN if review['cash'] is not None else RED)
+        metric_card(left + allocation_width + allocation_gap, allocation_top, allocation_width, 54,
+                    'Risk profile', '{}'.format(preferences[0]) if preferences else 'Not selected',
+                    '{} month horizon'.format(preferences[1]) if preferences else 'submit a profile', BLUE)
+        metric_card(left + 2 * (allocation_width + allocation_gap), allocation_top, allocation_width, 54,
+                    'Holdings covered', str(len(holdings)), 'verified submitted positions', NAVY)
+        y = allocation_top - 67
         if preferences:
             line(f'Selected profile: {preferences[0]} risk | {preferences[1]} months', 8)
         line(review["status"], 10, True)
         if not preferences:
             line('Submit Model medium 36 for a 36-month example. Risk choices: low, medium or high.', 8)
             line('Horizon choices: 6, 18, 36 or 60 months. A reviewed release is required.', 8)
+        if review['cash'] is None:
+            line('Decision gate: no proposed weights are shown until the approved research release is available.',
+                 8, color=RED)
         subhead('CURRENT HOLDINGS AND ROSTER INDUSTRY')
         labels = (peers.get("held_industries") or {}) if peers.get("roster_verified") is True else {}
         for row in holdings:
@@ -997,6 +1094,14 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
                  f'{row["weight"]:.2f}% | {label or "Unclassified"}', 8, leading=13)
         subhead('BROAD SECTOR / NSE MACRO-ECONOMIC SECTOR')
         total = review["total"]
+        allocation_sectors = sorted(((name, amount) for name, amount in review['sectors'].items() if amount),
+                                    key=lambda item: (-item[1], item[0]))
+        sector_panel_top = y
+        sector_panel_width = (right - left - 10) / 2
+        sector_origin = panel(left, sector_panel_top, sector_panel_width, 92,
+                              'CURRENT EXPOSURE | WEIGHTED BY VALUE', NAVY)
+        sector_bars(left + 10, sector_origin, sector_panel_width - 20, 54, allocation_sectors[:4])
+        y = sector_panel_top - 105
         for sector in sorted(review["sectors"].keys() | review["targets"].keys()):
             current_amount = review["sectors"].get(sector, 0)
             current = 100 * current_amount / total
@@ -1014,8 +1119,29 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
             line('Nifty 500 roster retrieved ' + peers["roster_observed"] + ' | ' + peers["roster_url"], 7)
         line('Broad grouping: NSE Indices Industry Classification Structure, July 2023. '
              'An unmatched holding remains in the unknown bucket.', 8)
+        if review['cash'] is None:
+            subhead('MODEL RELEASE GATE')
+            gate_rows = [
+                ('Approved research', 'Missing', 'Wait for profile/session release'),
+                ('Risk preference', 'Captured' if preferences else 'Missing',
+                 'Keep the stated horizon' if preferences else 'Submit a risk profile'),
+                ('Proposed weights', 'Withheld', 'No rebalance until evidence passes'),
+            ]
+            y = evidence_matrix(left, y, right - left, gate_rows,
+                                headers=('RELEASE CHECK', 'STATUS', 'NEXT ACTION'), row_height=18)
         for start in range(0, len(model_keys), 15):
             new_page('ILLUSTRATIVE REBALANCING', review["status"])
+            rebalance_top = y
+            rebalance_gap = 8
+            rebalance_width = (right - left - 2 * rebalance_gap) / 3
+            metric_card(left, rebalance_top, rebalance_width, 54, 'Current positions',
+                        str(len(review['stocks'])), 'submitted holdings', NAVY)
+            metric_card(left + rebalance_width + rebalance_gap, rebalance_top, rebalance_width, 54,
+                        'Model positions', str(len(review['proposed'])), 'approved targets', BLUE)
+            metric_card(left + 2 * (rebalance_width + rebalance_gap), rebalance_top, rebalance_width, 54,
+                        'Modeled cash', money(review['cash']), 'held outside equities', GREEN)
+            y = rebalance_top - 68
+            subhead('TARGET CHANGES | IMPLEMENTATION VIEW')
             line('Model prices use the approved completed session. Costs, brokerage, slippage and taxes are excluded.', 8)
             for key in model_keys[start:start+15]:
                 qty, value, close = review["stocks"].get(key, (0, 0, 0))
@@ -1025,6 +1151,19 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
                 line(f'Illustrative change {target-qty:+f} shares at {money(price)}'
                      f'  |  amount {money(amount-value)}', 8, leading=17)
             line('Illustration only. No automatic orders.', 8)
+            if len(model_keys) <= 6:
+                subhead('IMPLEMENTATION CHECKS')
+                implementation_rows = [
+                    ('Price session', 'Verified', 'Use only the approved completed close'),
+                    ('Target shares', 'Illustrative', 'Recheck lots, taxes and brokerage'),
+                    ('Cash treatment', 'Modeled', 'Keep cash outside equity targets'),
+                    ('Suitability', 'Not assessed', 'Confirm risk tolerance independently'),
+                ]
+                y = evidence_matrix(left, y, right - left, implementation_rows,
+                                    headers=('CHECK', 'STATUS', 'IMPLEMENTATION NOTE'), row_height=20)
+                subhead('MODEL LIMITS')
+                line('This page is a research illustration, not a trade instruction or suitability assessment.',
+                     8, color=MUTED)
     footer()
     pdf.save()
     data = out.getvalue()
