@@ -423,6 +423,66 @@ class WeeklyResearchBank:
                         (key,doc.digest,ref.url,raw,doc.body,doc.retrieved_at,doc.retrieved_at,strong_etag(doc.etag)))
         return doc
 
+    def save_daily_price_review(self, report):
+        """Immutable staging receipt per prior artifact and session; no approval."""
+        from msk_ai_builder_weekly_sources import CLOSE_CSV, FINAL_ZIP
+        if (not isinstance(report,dict) or report.get("schema_version")!=1
+                or report.get("publication_status")!="WITHHELD"
+                or report.get("status")!="PRICE_RECONCILED_ONLY"):
+            raise BankError("DAILY_RECEIPT_INVALID")
+        try:
+            prior=report["prior_artifact_sha256"]
+            day=date.fromisoformat(report["close_date"])
+            if not _RECOVERY_DIGEST.fullmatch(prior):
+                raise ValueError()
+            sources=report["source_receipts"]
+            urls=[CLOSE_CSV.format(d=day.strftime("%d%m%Y")),FINAL_ZIP.format(d=day.strftime("%Y%m%d"))]
+            if not isinstance(sources,list) or len(sources)!=2 or any(
+                set(row)!={"url","sha256"} or row["url"]!=url or not _RECOVERY_DIGEST.fullmatch(row["sha256"])
+                for row,url in zip(sources,urls)):
+                raise ValueError()
+            companies=report["companies"]
+            if not isinstance(companies,list) or not 1<=len(companies)<=20:
+                raise ValueError()
+            clean=[]
+            for row in companies:
+                if (set(row)!={"symbol","isin","close_date","close_rupees","price_source_url"}
+                        or not SYMBOL.fullmatch(row["symbol"]) or not ISIN.fullmatch(row["isin"])
+                        or row["close_date"]!=day.isoformat() or row["price_source_url"]!=urls[1]):
+                    raise ValueError()
+                clean.append({**row,"close_rupees":_decimal(row["close_rupees"],positive=True)})
+            if len({r["symbol"] for r in clean})!=len(clean) or len({r["isin"] for r in clean})!=len(clean):
+                raise ValueError()
+            payload={"schema_version":1,"publication_status":"WITHHELD","status":"PRICE_RECONCILED_ONLY",
+                "close_date":day.isoformat(),"prior_artifact_sha256":prior,
+                "source_receipts":sources,"companies":sorted(clean,key=lambda r:r["symbol"]),
+                "remaining_release_gates":["corporate actions","valuation and risk","independent daily artifact approval"]}
+            raw=json.dumps(payload,sort_keys=True,separators=(",",":"),allow_nan=False)
+            if len(raw.encode())>32768:
+                raise ValueError()
+        except (KeyError,TypeError,ValueError,AttributeError,ArithmeticError) as exc:
+            raise BankError("DAILY_RECEIPT_INVALID") from exc
+        digest=sha256(raw.encode()).hexdigest()
+        with self._connect(self._dsn) as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(%s)",(LOCK,))
+            conn.execute("""CREATE TABLE IF NOT EXISTS msk_builder_research.daily_price_reviews (
+                prior_artifact_sha256 CHAR(64) NOT NULL, close_date DATE NOT NULL,
+                digest CHAR(64) NOT NULL, payload TEXT NOT NULL CHECK(octet_length(payload)<=32768),
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY(prior_artifact_sha256,close_date))""")
+            existing=conn.execute("""SELECT digest,payload FROM msk_builder_research.daily_price_reviews
+                WHERE prior_artifact_sha256=%s AND close_date=%s""",(prior,day)).fetchone()
+            if existing is not None:
+                if sha256(existing[1].encode()).hexdigest()!=existing[0]:
+                    raise BankError("DAILY_RECEIPT_CORRUPT")
+                if existing!=(digest,raw):
+                    raise BankError("DAILY_RECEIPT_CONFLICT")
+                return digest
+            conn.execute("""INSERT INTO msk_builder_research.daily_price_reviews
+                (prior_artifact_sha256,close_date,digest,payload) VALUES(%s,%s,%s,%s)""",
+                (prior,day,digest,raw))
+        return digest
+
     def read_for_customer(self):
         raise BankError("PRODUCTION_PUBLICATION_DISABLED")
 

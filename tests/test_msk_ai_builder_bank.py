@@ -219,6 +219,32 @@ class PostgresBankTests(unittest.TestCase):
         with self.connect(None) as conn:
             self.assertEqual(conn.execute("SELECT count(*) FROM msk_builder_research.filing_documents").fetchone()[0],0)
 
+    def test_daily_receipts_idempotent_conflict_and_publication_block(self):
+        from msk_ai_builder_weekly_sources import CLOSE_CSV, FINAL_ZIP
+        prior="a"*64
+        day=CLOSE.isoformat()
+        legacy=CLOSE_CSV.format(d=CLOSE.strftime("%d%m%Y"))
+        final=FINAL_ZIP.format(d=CLOSE.strftime("%Y%m%d"))
+        report={"schema_version":1,"publication_status":"WITHHELD","status":"PRICE_RECONCILED_ONLY",
+            "prior_artifact_sha256":prior,"close_date":day,
+            "source_receipts":[{"url":legacy,"sha256":"b"*64},{"url":final,"sha256":"c"*64}],
+            "companies":[{"symbol":"FIXTURE","isin":"INE000000001","close_date":day,
+                          "close_rupees":"123.45","price_source_url":final}]}
+        digest=self.bank.save_daily_price_review(report)
+        self.assertEqual(self.bank.save_daily_price_review(report),digest)
+        changed={**report,"companies":[{**report["companies"][0],"close_rupees":"124"}]}
+        with self.assertRaisesRegex(BankError,"DAILY_RECEIPT_CONFLICT"):
+            self.bank.save_daily_price_review(changed)
+        with self.assertRaisesRegex(BankError,"DAILY_RECEIPT_INVALID"):
+            self.bank.save_daily_price_review(dict(report,publication_status="APPROVED"))
+        with self.connect(None) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM msk_builder_research.daily_price_reviews").fetchone()[0],1)
+            conn.execute("UPDATE msk_builder_research.daily_price_reviews SET payload='{}'")
+        with self.assertRaisesRegex(BankError,"DAILY_RECEIPT_CORRUPT"):
+            self.bank.save_daily_price_review(report)
+        with self.assertRaisesRegex(BankError,"PRODUCTION_PUBLICATION_DISABLED"):
+            self.bank.read_for_customer()
+
     def test_corrupt_snapshot_rejected(self):
         v=self.bank.replace([company()],reviewed_at=NOW,close_date=CLOSE,
                             reviews={},expected_version=None,now=NOW)
