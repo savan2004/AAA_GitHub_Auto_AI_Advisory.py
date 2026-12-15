@@ -561,7 +561,7 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
         pdf.roundRect(left - 2, y - 18, right - left + 4, 18, 3, stroke=0, fill=1)
         for label, offset, width in (
                 ('HOLDING / COST', 8, 220), ('VALUE / P&L', 235, 150),
-                ('TREND / MOMENTUM', 390, 75), ('REVIEW FLAG', 465, 75)):
+                ('TREND / MOMENTUM', 390, 60), ('REVIEW FLAG', 455, 55)):
             text_fit(label, left + offset, y - 12, width, 6.9, True, WHITE)
         y -= 27
         for row in holdings[part * 5:(part + 1) * 5]:
