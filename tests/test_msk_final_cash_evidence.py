@@ -75,6 +75,23 @@ class FinalCashTest(unittest.TestCase):
             self.assertTrue(universe.get_universe()["degraded"])
             builtin.assert_not_called()
 
+    def test_scheduled_bhavcopy_attempts_calendar_selected_sunday(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        import universe
+        sunday = date(2026, 11, 8)
+        http = Mock()
+        http.get.return_value.ok = False
+        with patch.dict("os.environ", {"MSK_BUZZ_ALLOW_SECONDARY_EOD": "true"}), \
+             patch.dict(sys.modules, {
+                 "requests": SimpleNamespace(Session=lambda: http),
+                 "stocks_buzz": SimpleNamespace(_last_completed_session=lambda: sunday),
+             }):
+            self.assertEqual(universe._from_bhavcopy(), {})
+        http.get.assert_called_once_with(
+            universe._BHAV_URL.format(d="08112026"), timeout=25)
+
     def test_daily_cohort_requires_official_roster_identity(self):
         text=io.StringIO()
         w=csv.writer(text)

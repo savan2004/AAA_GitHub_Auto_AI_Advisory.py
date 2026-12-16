@@ -94,7 +94,9 @@ def _from_bhavcopy() -> Dict:
         d = date.today()
     for back in range(1 if scheduled else 9):                    # skip weekends/holidays
         day = d - timedelta(days=back)
-        if day.weekday() >= 5:
+        # In scheduled mode the reviewed calendar has already chosen the exact
+        # completed session, including official weekend special sessions.
+        if not scheduled and day.weekday() >= 5:
             continue
         url = _BHAV_URL.format(d=day.strftime("%d%m%Y"))
         try:
