@@ -225,6 +225,65 @@ class Top5ScoringTests(unittest.TestCase):
 
 
 class ResultDeliveryTests(unittest.TestCase):
+    def test_top5_stops_after_unconfirmed_delivery(self):
+        render = unittest.mock.Mock(return_value="verified report")
+        send = unittest.mock.Mock(return_value=None)
+        logger = unittest.mock.Mock()
+        deliver = self.load_handler(
+            "deliver_daily_reports", render_latest_profile=render,
+            safe_send=send, logger=logger)
+        deliver(101, ("conservative", "moderate", "aggressive"))
+        render.assert_called_once_with("conservative")
+        send.assert_called_once_with(101, "verified report")
+
+    def test_top5_logs_known_evidence_failure_and_sends_one_pending_reply(self):
+        render = unittest.mock.Mock(
+            side_effect=ValueError("no_current_completed_market_session"))
+        send = unittest.mock.Mock()
+        logger = unittest.mock.Mock()
+        deliver = self.load_handler(
+            "deliver_daily_reports", render_latest_profile=render,
+            safe_send=send, logger=logger)
+        deliver(101, ("conservative", "moderate"))
+        logger.warning.assert_called_once_with(
+            "MSK_DAILY_REPORT_WITHHELD segment=%s reason=%s",
+            "conservative", "no_current_completed_market_session")
+        self.assertEqual(send.call_count, 1)
+        self.assertIn("VERIFIED REPORT PENDING", send.call_args.args[1])
+
+    def test_buzz_keyboard_arrives_without_extra_message(self):
+        send = unittest.mock.Mock(return_value=object())
+        buzz = unittest.mock.Mock()
+        buzz.format_buzz.return_value = ["verified report"]
+        keyboard = object()
+        deliver = self.load_handler(
+            "_deliver_buzz", stocks_buzz=buzz, _buzz_keyboard=lambda _: keyboard,
+            safe_send=send, logger=unittest.mock.Mock())
+        deliver(101, {})
+        send.assert_called_once_with(101, "verified report", reply_markup=keyboard)
+
+    def test_buzz_stops_without_followup_after_unconfirmed_delivery(self):
+        send = unittest.mock.Mock(return_value=None)
+        buzz = unittest.mock.Mock()
+        buzz.format_buzz.return_value = ["first report part", "second report part"]
+        deliver = self.load_handler(
+            "_deliver_buzz", stocks_buzz=buzz, _buzz_keyboard=lambda _: object(),
+            safe_send=send, logger=unittest.mock.Mock())
+        deliver(101, {})
+        send.assert_called_once_with(101, "first report part", reply_markup=None)
+
+    @staticmethod
+    def load_handler(name, **namespace):
+        from pathlib import Path
+
+        path = Path(__file__).resolve().parents[1] / "main.py"
+        module = ast.parse(path.read_text(encoding="utf-8"))
+        handler = next(node for node in module.body
+                       if isinstance(node, ast.FunctionDef) and node.name == name)
+        subset = ast.Module(body=[handler], type_ignores=[])
+        exec(compile(subset, str(path), "exec"), namespace)
+        return namespace[name]
+
     def test_one_background_job_sends_once_to_each_waiting_chat(self):
         started = threading.Event()
         release = threading.Event()

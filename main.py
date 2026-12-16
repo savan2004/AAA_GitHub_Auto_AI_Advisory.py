@@ -1124,12 +1124,17 @@ def deliver_daily_reports(chat_id, profiles):
     for profile in profiles:
         try:
             message = render_latest_profile(profile)
-            receipt = safe_send(chat_id, message)
-            if receipt is None:
-                logger.warning("MSK_DAILY_REPORT_SEND_UNCONFIRMED segment=%s", profile)
         except Exception as exc:
+            reason = str(exc) if type(exc) is ValueError and str(exc) in {
+                "no_current_completed_market_session",
+                "midcap100_index_evidence_not_ready",
+                "smallcap100_index_evidence_not_ready",
+                "large_cap_report_exceeds_telegram_limit",
+                "report_exceeds_telegram_limit",
+                "future_candle_is_not_valid",
+            } else type(exc).__name__
             logger.warning("MSK_DAILY_REPORT_WITHHELD segment=%s reason=%s",
-                           profile, type(exc).__name__)
+                           profile, reason)
             # Never invent actionable prices in a missing-data scenario.
             safe_send(chat_id,
                       "⏳ STATUS: VERIFIED REPORT PENDING\n"
@@ -1137,7 +1142,10 @@ def deliver_daily_reports(chat_id, profiles):
                       "No prices or BUY calls can be confirmed.")
             # One request gets one withheld status; do not emit misleading
             # per-profile duplicates when a shared ledger is unavailable.
-            break
+            return
+        if safe_send(chat_id, message) is None:
+            logger.warning("MSK_DAILY_REPORT_SEND_UNCONFIRMED segment=%s", profile)
+            return
 
 
 @bot.message_handler(commands=["top5", "top_5", "fullreport", "all", "lc", "mc", "sc"])
@@ -2402,13 +2410,19 @@ def _buzz_keyboard(result):
 
 
 def _deliver_buzz(chat_id, result):
-    msgs = stocks_buzz.format_buzz(result)
-    kb = _buzz_keyboard(result)
-    for i, m in enumerate(msgs):
-        last = i == len(msgs) - 1
-        safe_send(chat_id, m, reply_markup=kb if (last and kb) else None)
-    if kb:
-        safe_send(chat_id, "👆 Tap a stock for Technical / Fundamental / Chart / full PDF report.")
+    try:
+        messages = stocks_buzz.format_buzz(result)
+        keyboard = _buzz_keyboard(result)
+    except Exception as exc:
+        logger.warning("MSK_BUZZ_RENDER_WITHHELD reason=%s", type(exc).__name__)
+        safe_send(chat_id, "⚠️ Stocks Buzz could not prepare the verified report. Please retry later.")
+        return
+
+    for index, message in enumerate(messages, start=1):
+        markup = keyboard if index == len(messages) else None
+        if safe_send(chat_id, message, reply_markup=markup) is None:
+            logger.warning("MSK_BUZZ_SEND_UNCONFIRMED part=%s", index)
+            return
 
 
 def run_buzz(chat_id, *, force_refresh=False):
