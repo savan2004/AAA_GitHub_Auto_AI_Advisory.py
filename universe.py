@@ -27,7 +27,7 @@ import threading
 from datetime import date, timedelta
 from typing import Dict, List
 
-import requests
+import math
 
 logger = logging.getLogger(__name__)
 
@@ -83,17 +83,27 @@ def _from_override() -> Dict:
 
 def _from_bhavcopy() -> Dict:
     """Most-traded EQ stocks from the latest available NSE bhavcopy."""
+    import requests
     sess = requests.Session()
     sess.headers.update(_UA)
-    d = date.today()
-    for back in range(0, 9):                    # skip weekends/holidays
+    scheduled = os.getenv("MSK_BUZZ_ALLOW_SECONDARY_EOD", "").lower() == "true"
+    if scheduled:
+        from stocks_buzz import _last_completed_session
+        d = _last_completed_session()
+    else:
+        d = date.today()
+    for back in range(1 if scheduled else 9):                    # skip weekends/holidays
         day = d - timedelta(days=back)
-        if day.weekday() >= 5:
+        # In scheduled mode the reviewed calendar has already chosen the exact
+        # completed session, including official weekend special sessions.
+        if not scheduled and day.weekday() >= 5:
             continue
         url = _BHAV_URL.format(d=day.strftime("%d%m%Y"))
         try:
             r = sess.get(url, timeout=25)
             if not r.ok or len(r.content) < 50_000:
+                continue
+            if scheduled and r.url != url:
                 continue
             reader = csv.DictReader(io.StringIO(r.text))
             reader.fieldnames = [(h or "").strip().upper() for h in (reader.fieldnames or [])]
@@ -102,6 +112,8 @@ def _from_bhavcopy() -> Dict:
                 row = {(k or "").strip().upper(): (v or "").strip() for k, v in row.items()}
                 if row.get("SERIES") != "EQ":
                     continue
+                if scheduled and row.get("DATE1", "").upper() != day.strftime("%d-%b-%Y").upper():
+                    raise ValueError("wrong bhavcopy session")
                 sym = row.get("SYMBOL", "").upper()
                 if not _valid_symbol(sym):
                     continue
@@ -113,6 +125,8 @@ def _from_bhavcopy() -> Dict:
                     deliv = float(row.get("DELIV_PER", "")) if row.get("DELIV_PER", "") not in ("", "-") else None
                 except ValueError:
                     deliv = None
+                if scheduled and (not math.isfinite(turnover) or turnover <= 0):
+                    continue
                 rows.append((sym, turnover, deliv))
             if len(rows) < 500:
                 continue
@@ -124,7 +138,7 @@ def _from_bhavcopy() -> Dict:
                 "source": f"NSE bhavcopy {day.strftime('%d-%b-%Y')} (top {len(top)} by turnover)",
             }
         except Exception as e:
-            logger.info(f"[universe] bhavcopy {day} failed: {str(e)[:100]}")
+            logger.warning("[universe] bhavcopy %s failed type=%s", day, type(e).__name__)
     return {}
 
 
@@ -143,6 +157,7 @@ def _from_final_archive() -> Dict:
 
 def _from_index_csvs() -> Dict:
     syms: List[str] = []
+    import requests
     sess = requests.Session()
     sess.headers.update(_UA)
     for url in _INDEX_URLS:
@@ -181,17 +196,29 @@ def _from_builtin() -> Dict:
 
 def get_universe(force: bool = False) -> Dict:
     """Returns {"symbols": [...], "delivery": {SYM: pct}, "source": str, "degraded": bool}."""
+    scheduled = os.getenv("MSK_BUZZ_ALLOW_SECONDARY_EOD", "").lower() == "true"
+    if scheduled:
+        # Never satisfy a scheduled scan with a cached, static or previous-session list.
+        for loader in (_from_final_archive, _from_bhavcopy):
+            candidate = loader()
+            symbols = candidate.get("symbols") or []
+            logger.warning("[universe] provider=%s distinct=%d target=1000",
+                           getattr(loader, "__name__", "provider"), len(set(symbols)))
+            if len(symbols) == len(set(symbols)) == 1000:
+                return dict(candidate, degraded=False, note=None)
+        return dict(symbols=[], source="official session unavailable", delivery={}, degraded=True, note=None)
+
     with _lock:
         if not force and _cache["data"] and time.time() - _cache["ts"] < CACHE_TTL:
             return _cache["data"]
 
     data: Dict = {}
     note = None
-    for loader in (_from_override, _from_final_archive, _from_bhavcopy, _from_index_csvs):
+    for loader in (_from_override, _from_bhavcopy, _from_index_csvs):
         data = loader()
         if data.get("_ignored"):
             note = data["_ignored"]
-        if data and data.get("symbols"):
+        if data.get("symbols"):
             break
     if not data or not data.get("symbols"):
         data = _from_builtin()

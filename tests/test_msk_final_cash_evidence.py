@@ -4,7 +4,8 @@ import unittest
 import zipfile
 from datetime import date
 from msk_final_cash_evidence import rows_from_archive, liquidity_universe, official_daily_changes
-from scripts.msk_central_500_evidence import ROSTERS
+from scripts.msk_central_500_evidence import ARCHIVES, ROSTERS
+from unittest.mock import patch
 from stocks_buzz_benchmark import parse_history, archive_close
 
 DAY=date(2026,12,1)
@@ -30,6 +31,66 @@ class FinalCashTest(unittest.TestCase):
         self.assertEqual(liquidity_universe(DAY,get=lambda *_:archive(750)),{})
         with self.assertRaises(ValueError):rows_from_archive(archive(wrong=True),DAY)
         self.assertNotIn("S0999",rows_from_archive(archive(duplicate=True),DAY))
+
+    def test_liquidity_tries_next_official_mirror_after_partial_archive(self):
+        calls = []
+        def get(url, limit):
+            calls.append(url)
+            return archive(750) if len(calls) == 1 else archive()
+        result = liquidity_universe(DAY, get=get)
+        self.assertEqual(len(result["symbols"]), 1000)
+        self.assertEqual(result["archive_url"], ARCHIVES[1].format(day="20261201"))
+        self.assertEqual(len(calls), 2)
+
+    def test_all_partial_mirrors_fail_closed(self):
+        calls = []
+        def get(url, limit):
+            calls.append(url)
+            return archive(750)
+        self.assertEqual(liquidity_universe(DAY, get=get), {})
+        self.assertEqual(len(calls), len(ARCHIVES))
+
+    def test_scheduled_universe_continues_past_partial_provider(self):
+        import universe
+        partial = {"symbols": [f"S{i:04d}" for i in range(500)], "source": "partial"}
+        full = {"symbols": [f"S{i:04d}" for i in range(1000)], "source": "full"}
+        with patch.dict("os.environ", {"MSK_BUZZ_ALLOW_SECONDARY_EOD": "true"}), \
+             patch.object(universe, "TARGET_SIZE", 1000), \
+             patch.object(universe, "_cache", {"ts": 0, "data": None}), \
+             patch.object(universe, "_from_final_archive", return_value=partial), \
+             patch.object(universe, "_from_bhavcopy", return_value=full), \
+             patch.object(universe, "_from_override") as legacy:
+            result = universe.get_universe(force=True)
+            self.assertEqual(len(result["symbols"]), 1000)
+            self.assertEqual(result["source"], "full")
+            legacy.assert_not_called()
+
+    def test_scheduled_rejects_duplicate_static_and_cached_lists(self):
+        import universe
+        with patch.dict("os.environ", {"MSK_BUZZ_ALLOW_SECONDARY_EOD":"true"}), \
+             patch.object(universe, "_cache", {"data":{"symbols":["OLD"]}, "ts":1e12}), \
+             patch.object(universe, "_from_final_archive", return_value={"symbols":["DUP"]*1000}), \
+             patch.object(universe, "_from_bhavcopy", return_value={"symbols":["EQ"]*900}), \
+             patch.object(universe, "_from_builtin") as builtin:
+            self.assertTrue(universe.get_universe()["degraded"])
+            builtin.assert_not_called()
+
+    def test_scheduled_bhavcopy_attempts_calendar_selected_sunday(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        import universe
+        sunday = date(2026, 11, 8)
+        http = Mock()
+        http.get.return_value.ok = False
+        with patch.dict("os.environ", {"MSK_BUZZ_ALLOW_SECONDARY_EOD": "true"}), \
+             patch.dict(sys.modules, {
+                 "requests": SimpleNamespace(Session=lambda: http),
+                 "stocks_buzz": SimpleNamespace(_last_completed_session=lambda: sunday),
+             }):
+            self.assertEqual(universe._from_bhavcopy(), {})
+        http.get.assert_called_once_with(
+            universe._BHAV_URL.format(d="08112026"), timeout=25)
 
     def test_daily_cohort_requires_official_roster_identity(self):
         text=io.StringIO()
