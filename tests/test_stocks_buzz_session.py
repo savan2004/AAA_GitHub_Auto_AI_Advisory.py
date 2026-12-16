@@ -45,13 +45,32 @@ def series(day="2026-11-13"):
 
 
 class SessionSafety(unittest.TestCase):
+    def test_exact_one_day_nifty_repair(self):
+        import stocks_buzz_benchmark as benchmark
+        history = pd.DataFrame({k: 100.0 for k in ("Open","High","Low","Close")},
+                               index=pd.bdate_range(end="2026-12-15", periods=130))
+        header = ("Index Name,Index Date,Open Index Value,High Index Value,"
+                  "Low Index Value,Closing Index Value,Points Change\n")
+        prior = header + "Nifty 50,15-12-2026,100,101,99,100,0"
+        current = header + "Nifty 50,16-12-2026,100,102,99,101,1"
+        session = date(2026,12,16)
+        with patch.object(benchmark, "load_index_archive", side_effect=[prior,current]):
+            result = benchmark.complete_nifty_history(history, session)
+            self.assertEqual(result.iloc[-1]["Close"], 101)
+            self.assertEqual(len(history), 130)
+        for invalid in (current[:-1]+"2", current.replace("16-12","15-12"),
+                        current.replace(",102,",",90,"), current+"\n"+current.splitlines()[1]):
+            with patch.object(benchmark, "load_index_archive", side_effect=[prior,invalid]):
+                self.assertIsNone(benchmark.complete_nifty_history(history, session))
+        self.assertIsNone(benchmark.complete_nifty_history(history, date(2026,12,17)))
+
     def test_weekend_and_market_open_do_not_use_unfinished_candle(self):
         ns = load_functions("_last_completed_session")
         self.assertEqual(ns["_last_completed_session"](datetime(2026, 11, 14, 11, tzinfo=IST)),
                          date(2026, 11, 13))
         self.assertEqual(ns["_last_completed_session"](datetime(2026, 11, 16, 11, tzinfo=IST)),
                          date(2026, 11, 13))
-        self.assertEqual(ns["_last_completed_session"](datetime(2026, 11, 16, 16, tzinfo=IST)),
+        self.assertEqual(ns["_last_completed_session"](datetime(2026, 11, 16, 17, tzinfo=IST)),
                          date(2026, 11, 16))
 
     def test_last_completed_frame_drops_partial_and_rejects_stale(self):

@@ -312,12 +312,10 @@ def market_regime(nifty_df: Optional[pd.DataFrame]) -> dict:
 # Scan orchestration
 # ══════════════════════════════════════════════════════════════════════════
 def _last_completed_session(now=None):
-    """Completed NSE weekday session, conservatively ignoring unknown holidays."""
-    now = (now or datetime.now(IST)).astimezone(IST)
-    today = pd.Timestamp(now.date())
-    if now.weekday() < 5 and (now.hour, now.minute) >= (16, 0):
-        return today.date()
-    return (today - pd.offsets.BDay(1)).date()
+    """Use the same exchange calendar and publication buffer as Top 5."""
+    from portfolio_doctor_live import expected_doctor_session
+
+    return expected_doctor_session(now)
 
 
 def _completed_session_frame(frame, session):
@@ -366,7 +364,7 @@ def get_cached() -> Optional[dict]:
         return None
 
 def run_scan(progress_cb: Optional[Callable[[int, int], None]] = None, *,
-             save_snapshot: bool = True) -> dict:
+             save_snapshot: bool = True, session=None) -> dict:
     """Full-universe scan with bounded OHLCV RAM and the original coverage gate.
 
     Keep at most one 100-symbol batch of DataFrames in memory. Stage verified
@@ -385,9 +383,15 @@ def run_scan(progress_cb: Optional[Callable[[int, int], None]] = None, *,
     if len(symbols) < MIN_UNIVERSE_FOR_TOP1000 or uni.get("degraded"):
         raise ValueError("Stock universe degraded: not enough NSE companies for a Top-1000 scan")
 
-    completed = _last_completed_session()
-    nifty = _completed_session_frame(index_history("^NSEI", "1y"), completed)
+    completed = session if session is not None else _last_completed_session()
+    primary_nifty = index_history("^NSEI", "1y")
+    nifty = _completed_session_frame(primary_nifty, completed)
     benchmark_source = "Yahoo EOD"
+    if nifty is None and os.getenv("MSK_BUZZ_ALLOW_SECONDARY_EOD", "").lower() == "true":
+        from stocks_buzz_benchmark import complete_nifty_history
+        nifty = _completed_session_frame(complete_nifty_history(primary_nifty, completed), completed)
+        if nifty is not None:
+            benchmark_source = "Yahoo EOD + verified NSE daily index archive"
     if nifty is None and os.getenv("MSK_BUZZ_ALLOW_SECONDARY_EOD", "").lower() == "true":
         from stocks_buzz_benchmark import recover_nifty
         rows = recover_nifty(completed)

@@ -543,6 +543,30 @@ class OvernightLedgerTests(unittest.TestCase):
             now=datetime(2026,10,30,8,10,tzinfo=n.IST))
         self.assertIn("withheld",message.lower())
 
+    def test_membership_survives_restart_during_provider_outage(self):
+        from index_constituents import _OFFICIAL_MIRROR
+
+        now = datetime(2026, 10, 29, 18, tzinfo=n.IST)
+
+        class FixedClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now if tz is None else now.astimezone(tz)
+
+        for profile, count in (("conservative", 100), ("aggressive", 99)):
+            with self.subTest(profile=profile):
+                universe = dict(make_universe(profile, count),
+                                source_urls=[_OFFICIAL_MIRROR + n.INDEXES[profile]["filename"]])
+                with patch.object(n, "datetime", FixedClock), patch.object(
+                        n, "get_index_universe", return_value=universe):
+                    n._session_universe(profile, self.store, self.day)
+                with n.EvidenceStore(self.store.url) as reopened, patch.object(
+                        n, "get_index_universe", side_effect=RuntimeError("NSE unavailable")):
+                    saved = n._session_universe(profile, reopened, self.day)
+                    self.assertEqual(saved["symbols"], universe["symbols"])
+                    with self.assertRaisesRegex(RuntimeError, "NSE unavailable"):
+                        n._session_universe(profile, reopened, date(2026, 10, 30))
+
     def test_recovery_cli_keeps_explicit_session_and_quarter_hour_budget(self):
         with patch.object(n,"EvidenceStore",return_value=nullcontext(self.store)), \
              patch.object(n,"collect_profile",return_value={"session":str(self.day)}) as collect, \
@@ -591,6 +615,21 @@ class OvernightLedgerTests(unittest.TestCase):
         self.assertIn("100/100",shown)
         self.assertEqual(self.store.get_report("aggressive")["state"],"READY")
 
+    def test_conservative_collection_requires_intact_session_roster(self):
+        roster = make_universe("conservative")
+        rows = {sym: dict(symbol=sym, trade_date=str(self.day),
+                          membership_hash=n._member_hash(roster), index_source=roster["source"])
+                for sym in roster["symbols"]}
+        recover = n._collected_conservative_membership
+        self.assertEqual(recover(rows, self.day)["symbols"], roster["symbols"])
+        sym = roster["symbols"][0]
+        for field in ("symbol", "membership_hash", "trade_date", "index_source"):
+            changed = dict(rows)
+            changed[sym] = dict(rows[sym], **{field: "invalid"})
+            self.assertIsNone(recover(changed, self.day))
+        del rows[sym]
+        self.assertIsNone(recover(rows, self.day))
+
     def test_stale_market_candles_cannot_generate_overnight_ready(self):
         universe=make_universe("conservative",100)
         with patch.object(n,"get_index_universe",return_value=universe), \
@@ -601,7 +640,7 @@ class OvernightLedgerTests(unittest.TestCase):
              patch("top5_company_ratings.fetch_company_evidence",
                    return_value=evidence()):
             n.collect_profile("conservative",self.store,self.day,delay_s=0)
-        with patch.object(n,"get_index_universe",return_value=universe):
+        with patch.object(n,"get_index_universe",side_effect=AssertionError("redundant HTTP")):
             ready=n.finalize_profile("conservative",self.store,self.day)
         self.assertEqual(ready["state"],"PARTIAL")
         self.assertEqual(ready["stats"]["price_fresh"],0)
@@ -804,6 +843,17 @@ class OvernightLedgerTests(unittest.TestCase):
         late_evening = datetime(2026,12,9,1,30,tzinfo=n.IST)
         self.assertEqual(n._session(now=late_evening, scheduled_time="22:13"), date(2026,12,8))
         self.assertEqual(n._session(now=delayed, scheduled_time="17:13"), date(2026,12,8))
+
+    def test_rerun_uses_original_workflow_day_not_current_runner_day(self):
+        now = datetime(2026, 12, 17, 23, 20, tzinfo=n.IST)
+        with patch.dict(os.environ, {
+            "MSK_SCHEDULED_RUN_CREATED_AT": "2026-12-15T13:00:00+00:00",
+        }):
+            self.assertEqual(n._session(now=now, scheduled_time="22:13"), date(2026, 12, 15))
+        with patch.dict(os.environ, {
+            "MSK_SCHEDULED_RUN_CREATED_AT": "2026-12-15T17:03:00+00:00",
+        }):
+            self.assertEqual(n._session(now=now, scheduled_time="05:13"), date(2026, 12, 15))
 
     def test_button_session_uses_reviewed_exchange_holiday_and_final_file_buffer(self):
         self.assertEqual(n._session(now=datetime(2026,12,9,16,59,tzinfo=n.IST)), date(2026,12,8))

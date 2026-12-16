@@ -4,6 +4,7 @@ Never use portfolio storage, manufacture stocks, or send Telegram messages.
 A miss or corrupt cache returns None; an independently computed real scan is
 required to create/refresh the public-market snapshot.
 """
+import argparse
 import hashlib
 import json
 import logging
@@ -99,7 +100,7 @@ def _verified(payload, expected=None):
     return payload
 
 
-def _encode(result):
+def _encode(result, *, session=None):
     if not isinstance(result, dict):
         raise ValueError("No completed Stocks Buzz scan")
     candidate = dict(result)
@@ -111,13 +112,13 @@ def _encode(result):
                          ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(payload) > MAX_BYTES:
         raise ValueError("Buzz cache exceeds bounded size")
-    validated = _verified(json.loads(payload))
+    validated = _verified(json.loads(payload), expected=session)
     return validated, payload
 
 
-def save_verified_scan(result):
+def save_verified_scan(result, *, session=None):
     """Only actual >=80% complete-session scans are written atomically."""
-    validated, raw = _encode(result)
+    validated, raw = _encode(result, session=session)
     dsn = _dsn()
     if not dsn:
         raise RuntimeError("Dedicated MSK index-research Neon database unavailable")
@@ -148,12 +149,12 @@ def save_verified_scan(result):
     return digest
 
 
-def load_verified_scan():
+def load_verified_scan(*, session=None):
     """Bounded read-only lookup; no stale or tampered scan can reach Telegram."""
     dsn = _dsn()
     if not dsn:
         return None
-    session = _session()
+    session = session if session is not None else _session()
     try:
         import psycopg
         with psycopg.connect(dsn, connect_timeout=3) as conn:
@@ -183,13 +184,26 @@ def load_verified_scan():
         return None
 
 
-def main():
+def main(argv=()):
     """Run after NSE close from scheduled GitHub Actions; never send Telegram."""
     from msk_central_archive_transport_v4 import require_completed_archive
-    from stocks_buzz import _last_completed_session
-    # The sole writer must commit evidence before any report/cache reuse.
-    require_completed_archive("stocks_buzz", _last_completed_session())
-    existing = load_verified_scan()
+    parser = argparse.ArgumentParser(description=__doc__)
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument("--scheduled-time")
+    choice.add_argument("--session", type=date.fromisoformat)
+    opts = parser.parse_args(argv)
+    completed = _session()
+    session = completed
+    if opts.scheduled_time:
+        from overnight_index_reports import _session as scheduled_session
+        session = scheduled_session(scheduled_time=opts.scheduled_time)
+    elif opts.session is not None:
+        session = opts.session
+    if session != completed:
+        raise ValueError("Buzz recovery requires the latest completed NSE session")
+    # Keep V4 admission checks on missing evidence and retain exactly one writer.
+    require_completed_archive("stocks_buzz", session)
+    existing = load_verified_scan(session=session)
     if existing is not None:
         print("BUZZ_PRECOMPUTE_REUSED session=%s count=%s/%s" % (
               existing["data_session"], existing["downloaded"], existing["universe_size"]))
@@ -197,11 +211,13 @@ def main():
     from stocks_buzz import run_scan
     # The scan calculates and validates data but must not perform a second
     # implicit save: the scheduled worker owns exactly one required Neon write.
-    result = run_scan(save_snapshot=False)
-    save_verified_scan(result)
+    result = run_scan(save_snapshot=False, session=session)
+    save_verified_scan(result, session=session)
     print("BUZZ_PRECOMPUTE_OK session=%s count=%s/%s" % (
           result["data_session"], result["downloaded"], result["universe_size"]))
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+
+    main(sys.argv[1:])

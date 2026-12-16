@@ -127,3 +127,38 @@ def load_index_archive(session):
         except Exception:
             continue
     return None
+
+def complete_nifty_history(frame, session):
+    """Fill exactly one missing Nifty candle using consecutive NSE reports."""
+    if frame is None or len(frame) < 130:
+        return None
+    try:
+        import pandas as pd
+        from portfolio_doctor_live import previous_doctor_session, doctor_trading_session
+        previous = previous_doctor_session(session)
+        days = [pd.Timestamp(t).date() for t in frame.index]
+        if (not doctor_trading_session(session) or days[-1] != previous
+                or days != sorted(set(days))):
+            return None
+        prior = archive_close(load_index_archive(previous), previous)
+        if abs(float(frame["Close"].iloc[-1]) - prior) > .01:
+            return None
+        text = load_index_archive(session)
+        close = archive_close(text, session)
+        row, = [r for r in csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
+                if r["Index Name"].strip().upper() == "NIFTY 50"]
+        o, h, low, change = (float(row[key].replace(",", "")) for key in
+            ("Open Index Value", "High Index Value", "Low Index Value", "Points Change"))
+        if (not all(math.isfinite(x) for x in (o,h,low,change))
+                or not 0 < low <= min(o,close) <= max(o,close) <= h
+                or abs(close - prior - change) > .01):
+            return None
+        result = frame[["Open","High","Low","Close"]].copy()
+        if not all(math.isfinite(x) and x > 0 for x in result["Close"]):
+            return None
+        result.index = pd.to_datetime(days)
+        result.loc[pd.Timestamp(session)] = [o,h,low,close]
+        return result
+    except Exception as exc:
+        LOG.warning("MSK_BUZZ_NIFTY_DAILY_WITHHELD type=%s", type(exc).__name__)
+        return None
