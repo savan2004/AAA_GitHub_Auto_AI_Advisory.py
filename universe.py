@@ -201,7 +201,7 @@ def get_universe(force: bool = False) -> Dict:
             data = candidate
             break
         logger.warning("[universe] scheduled candidate %s has %d/%d symbols",
-                       loader.__name__, count, TARGET_SIZE)
+                       getattr(loader, "__name__", "provider"), count, TARGET_SIZE)
         if count > len(data.get("symbols") or []):
             data = candidate
     if not data or not data.get("symbols"):
