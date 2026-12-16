@@ -98,6 +98,23 @@ class Nifty500ResearchTests(unittest.TestCase):
             self.assertEqual(candidate["return_window"][-1], candidate["date"])
             self.assertIsNotNone(candidate["return20"])
 
+    def test_prior_day_peer_requires_exact_official_overlap(self):
+        from unittest.mock import patch
+        stale = candles().iloc[:-1]
+        def reference(day, symbols):
+            row = dict(stale.iloc[-1], PreviousClose=100.)
+            rows = {sym: row.copy() for sym in symbols}
+            if day.day == 16:
+                rows["NTPC"]["Volume"] += 1
+            return rows
+        with patch("market_data.bulk_history", side_effect=lambda syms, *a, **kw:
+                   {sym:stale for sym in syms}):
+            result = research_industry_peers([{"symbol":"SJVN"}], members=members(),
+                now=NOW, reference_fetcher=reference, evaluator=lambda *a, **kw: None)
+        self.assertEqual(result["official_matched"], 2)
+        self.assertEqual(result["failure_counts"]["MISSING_OR_STALE_COMPLETED_OHLCV"], 1)
+        self.assertEqual(len(stale), 129)
+
     def test_production_batches_preserve_results_after_timeout(self):
         from contextlib import nullcontext
         from unittest.mock import patch

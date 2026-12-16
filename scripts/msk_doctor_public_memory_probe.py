@@ -32,7 +32,7 @@ def _xlsx(positions):
 
 def _case(positions, *, xlsx=False, forbidden=()):
     payload = (_xlsx(positions) if xlsx else
-               "\n".join(" ".join(row) for row in positions).encode())
+               ("Symbol,Qty,Buy Price\n" + "\n".join(",".join(row) for row in positions)).encode())
     return ("synthetic.xlsx" if xlsx else "synthetic.csv",
             payload, positions, forbidden)
 
@@ -165,6 +165,11 @@ def main():
                 pending = [pool.submit(_run, case, folder) for case in concurrent]
                 assert all(future.result() >= 1 for future in pending)
         assert not list(Path(folder).rglob("*")), "request data persisted"
+    if sys.platform.startswith("linux"):
+        import resource
+        print("MSK_DOCTOR_RSS_KIB parent={} largest_child={}".format(
+            resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+            resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss))
     print("MSK_DOCTOR_CONCURRENT_WORKERS PASS isolated=2")
     print("MSK_DOCTOR_REAL_WORKER telegram_delivery=NOT_TESTED")
 

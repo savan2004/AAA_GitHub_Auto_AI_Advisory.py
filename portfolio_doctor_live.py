@@ -8,6 +8,7 @@ import io
 import math
 import os
 import subprocess
+import threading
 import sys
 import time
 from contextlib import contextmanager, nullcontext
@@ -424,7 +425,11 @@ def worker_environment(source=None):
         "MSK_PORTFOLIO_DOCTOR_ADVANCED_FUNDAMENTALS",
     ))
     result = {key: value for key, value in source.items() if key in permitted}
-    result.update(PYTHONDONTWRITEBYTECODE="1", MSK_RESEARCH_ONLY="1")
+    # Two customer processes can coexist. Avoid a native thread pool per CPU
+    # in each fresh interpreter, without changing the parent or Builder.
+    result.update(PYTHONDONTWRITEBYTECODE="1", MSK_RESEARCH_ONLY="1",
+                  OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",
+                  OMP_NUM_THREADS="1", NUMEXPR_NUM_THREADS="1")
     return result
 
 
@@ -639,6 +644,9 @@ def disable_worker_provider_disk_caches():
         raise PortfolioDoctorError("WORKER_FAILED") from None
 
 
+_optional_slot = threading.BoundedSemaphore(1)
+
+
 class OptionalReviewTimeout(BaseException):
     """Escape optional provider code that catches ordinary exceptions."""
 
@@ -658,6 +666,62 @@ def optional_review_deadline(seconds):
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
+
+
+def bounded_research(seconds, function, *args, **kwargs):
+    """Bound optional reads on both POSIX and Windows disposable workers."""
+    import signal
+    import threading
+    if seconds <= 0:
+        raise OptionalReviewTimeout()
+    if hasattr(signal, "setitimer") and threading.current_thread() is threading.main_thread():
+        with optional_review_deadline(seconds):
+            return function(*args, **kwargs)
+    # No process-wide signal timer on Windows. Never queue additional work
+    # behind an abandoned read. The parent still enforces its hard deadline.
+    from queue import Queue, Empty
+    if not _optional_slot.acquire(blocking=False):
+        raise OptionalReviewTimeout()
+    answer = Queue(maxsize=1)
+    def run():
+        try:
+            item = (True, function(*args, **kwargs))
+        except (Exception, OptionalReviewTimeout) as exc:
+            item = (False, exc)
+        finally:
+            _optional_slot.release()
+        answer.put(item)
+    try:
+        threading.Thread(target=run, daemon=True).start()
+    except Exception:
+        _optional_slot.release()
+        raise
+    try:
+        ok, value = answer.get(timeout=seconds)
+    except Empty:
+        raise OptionalReviewTimeout() from None
+    if not ok:
+        raise value
+    return value
+
+
+def _doctor_benchmark(now=None):
+    """Only close prices are needed for matched-date Nifty 50 risk."""
+    from market_data import index_history
+    from stocks_buzz_benchmark import archive_close, load_index_archive
+    import pandas as pd
+    frame = index_history("^NSEI", "1y", retries=0, timeout=6)
+    day = expected_doctor_session(now)
+    previous = previous_doctor_session(day)
+    if frame is None or frame.empty or frame.index[-1].date() != previous:
+        return frame
+    prior = archive_close(load_index_archive(previous), previous)
+    if abs(float(frame["Close"].iloc[-1]) - prior) > .01:
+        return None
+    close = archive_close(load_index_archive(day), day)
+    series = frame[["Close"]].copy()
+    series.loc[pd.Timestamp(day, tz=frame.index.tz), "Close"] = close
+    return verified_completed_daily_frame(series, now=now)
 
 
 def build_optional_pdf(recs, frames, *, seconds=20, peers=None):
@@ -693,8 +757,7 @@ def _safe_peer_watchlist(recs, *, budget_seconds=33):
         # validated roster labels even if the optional OHLCV screen times out.
         provenance = {}
         started = time.monotonic()
-        with optional_review_deadline(min(9, budget_seconds)):
-            members = official_nifty500_industries(provenance=provenance)
+        members = bounded_research(min(9, budget_seconds), official_nifty500_industries, provenance=provenance)
         if not isinstance(members, dict) or not MIN_MEMBERS <= len(members) <= MAX_MEMBERS:
             return None
         matched = {
@@ -725,14 +788,11 @@ def _safe_historical_risk(recs, frames):
     """Optional fully-covered history research; never block holdings PDF."""
     try:
         from portfolio_doctor_risk_history import calculate_historical_risk
-        with optional_review_deadline(14):
+        try:
+            benchmark = bounded_research(14, _doctor_benchmark)
+        except (Exception, OptionalReviewTimeout):
             benchmark = None
-            try:
-                from market_data import index_history
-                benchmark = index_history("^NSEI", "1y", retries=0, timeout=10)
-            except Exception:
-                pass
-            return calculate_historical_risk(recs, frames, benchmark_frame=benchmark)
+        return calculate_historical_risk(recs, frames, benchmark_frame=benchmark)
     except (Exception, OptionalReviewTimeout):
         return None
 
@@ -752,11 +812,10 @@ def _safe_company_dossiers(recs, frames, peers, *, seconds=15):
                 break
             try:
                 from portfolio_doctor_advanced import collect_fundamentals_no_holdings_cache
-                with optional_review_deadline(min(3.0, remaining)):
-                    fund = collect_fundamentals_no_holdings_cache(
-                        row["symbol"], industries.get(row["symbol"], ""))
-                    if fund.get("status") == "PARTIAL":
-                        collected[row["symbol"]] = fund
+                fund = bounded_research(min(3.0, remaining), collect_fundamentals_no_holdings_cache,
+                                        row["symbol"], industries.get(row["symbol"], ""))
+                if fund.get("status") == "PARTIAL":
+                    collected[row["symbol"]] = fund
             except (Exception, OptionalReviewTimeout):
                 # Missing provider evidence means "not verified", not a guess.
                 continue

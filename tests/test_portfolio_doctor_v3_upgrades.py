@@ -186,6 +186,22 @@ class DoctorReportUpgradeTests(unittest.TestCase):
         self.assertEqual(result["qualified"], 0)
 
 
+    def test_ten_holdings_keep_benchmark_and_ratios_on_dashboard(self):
+        frames = {f"TEST{i}":history(base=200+i) for i in range(10)}
+        rows = [holding(sym, frame=f) for sym, f in frames.items()]
+        companies = prepare_company_pages(rows, frames, now=NOW,
+            fundamentals={sym:financials() for sym in frames})
+        risk = calculate_historical_risk(rows, frames, benchmark_frame=history(base=50), now=NOW)
+        peers = dict(roster_observed=DAY, roster_url="https://www.niftyindices.com/",
+                     roster_verified=True, held_industries={sym:"Power" for sym in frames})
+        pages = text_pages(build_pdf_bytes(rows, risk=risk, companies=companies, peers=peers))
+        self.assertEqual(len(pages), 17)
+        self.assertIn("Portfolio P/E:", pages[0])
+        self.assertIn("Page 17 of 17", pages[-1])
+        self.assertIn("CURRENT AND PROPOSED ALLOCATION", pages[-1])
+        for sym in frames:
+            self.assertIn(sym, pages[0])
+
     def test_full_five_holding_report_keeps_ten_pages_with_dense_peer_results(self):
         symbols = ("SAMPLEA", "SAMPLEB", "SAMPLEC", "SAMPLED", "SAMPLEE")
         industries = ("Consumer Services", "Financial Services", "Consumer Durables",
@@ -227,6 +243,21 @@ class DoctorReportUpgradeTests(unittest.TestCase):
         self.assertIn("SCREEN COVERAGE", pages[2])
         self.assertIn("SAME-INDUSTRY MOMENTUM COMPARISON", pages[-1])
         self.assertNotIn("CONTINUED", "\n".join(pages))
+        # Partial provider evidence previously forced a continuation page and
+        # invalidated every precomputed page total in the parent validator.
+        peers.update(roster_observed="2026-12-01", roster_url="https://www.niftyindices.com/",
+                     official_required=True, official_matched=130, unattempted=4,
+                     failure_counts={"PEER_OFFICIAL_MISMATCH_OR_MISSING":17})
+        for qualified in range(7):
+            with self.subTest(qualified=qualified):
+                peers.update(candidates=candidates[:qualified], qualified=qualified)
+                pages = text_pages(build_pdf_bytes(rows, risk=risk, companies=dossier, peers=peers))
+                self.assertEqual(len(pages), 11)
+                self.assertNotIn("CONTINUED", "\n".join(pages))
+                self.assertIn("CURRENT AND PROPOSED ALLOCATION", pages[-1])
+                for i, body in enumerate(pages, 1):
+                    self.assertIn(f"Page {i} of 11", body)
+
 
 
 

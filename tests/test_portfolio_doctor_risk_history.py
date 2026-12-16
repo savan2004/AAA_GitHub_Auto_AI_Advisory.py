@@ -43,6 +43,21 @@ class HistoricalRiskAcceptance(unittest.TestCase):
             holding("SAMPLEB", 50, float(self.frames["SAMPLEB"]["Close"].iloc[-1])),
         ]
 
+    def test_nifty_one_missing_close_requires_matching_prior_archive(self):
+        from portfolio_doctor_live import _doctor_benchmark
+        series = frame().iloc[:-1].copy()
+        prior = series["Close"].iloc[-1]
+        header = "Index Name,Index Date,Closing Index Value\n"
+        last = header + "Nifty 50,17-11-2026,125"
+        with patch("market_data.index_history", return_value=series), patch(
+                "stocks_buzz_benchmark.load_index_archive",
+                side_effect=[header + f"Nifty 50,16-11-2026,{prior}", last,
+                             header + "Nifty 50,16-11-2026,3"]):
+            result = _doctor_benchmark(NOW)
+            self.assertEqual(result.iloc[-1]["Close"], 125)
+            self.assertEqual(len(series), 139)
+            self.assertIsNone(_doctor_benchmark(NOW))
+
     def test_full_history_adds_verified_fifth_page_and_rebased_comparison(self):
         risk = calculate_historical_risk(
             self.holdings, self.frames, benchmark_frame=frame(1.2), now=NOW)

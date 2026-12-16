@@ -136,7 +136,7 @@ def research_industry_peers(holdings, *, members=None, history_fetcher=None,
         import time
         from collections import deque
         from market_data import bulk_history
-        from portfolio_doctor_live import optional_review_deadline, OptionalReviewTimeout
+        from portfolio_doctor_live import bounded_research, OptionalReviewTimeout, previous_doctor_session
         deadline = time.monotonic() + max(0, min(24, budget_seconds))
         groups = {industry: deque(sym for sym, label in pool if label == industry)
                   for industry in industries}
@@ -155,12 +155,15 @@ def research_industry_peers(holdings, *, members=None, history_fetcher=None,
         remaining = deadline - time.monotonic()
         if remaining >= 1:
             try:
-                with optional_review_deadline(min(8, remaining)):
-                    raw = reference_fetcher(expected_doctor_session(now), [sym for sym, _ in ordered])
+                session = expected_doctor_session(now)
+                wanted = [sym for sym, _ in ordered]
+                raw = bounded_research(min(8, remaining), reference_fetcher, session, wanted)
                 if isinstance(raw, dict):
                     reference = raw
             except (Exception, OptionalReviewTimeout):
                 pass
+        prior = None
+        from portfolio_doctor_bhavcopy import stitch_one_verified_day
         for offset in range(0, len(ordered), 16):
             remaining = deadline - time.monotonic()
             if remaining < 1:
@@ -169,15 +172,37 @@ def research_industry_peers(holdings, *, members=None, history_fetcher=None,
             attempted.extend(batch)
             symbols = [sym for sym, _ in batch]
             try:
-                with optional_review_deadline(min(6, remaining)):
-                    received = bulk_history(symbols, "1y", chunk_size=16,
-                                            retries=0, max_fallbacks=0,
+                received = bounded_research(min(12, remaining), bulk_history, symbols, "1y",
+                                            chunk_size=16, retries=0, max_fallbacks=0,
                                             download_timeout=4)
                 if not isinstance(received, dict):
                     raise ValueError("invalid peer provider response")
-                histories.update({sym: received[sym] for sym in symbols if sym in received})
             except (Exception, OptionalReviewTimeout):
                 provider_failed.update(symbols)
+                continue
+            # Reconcile each completed batch before risking another provider
+            # timeout. Fetch the previous official file at most once per worker.
+            for sym in symbols:
+                frame = received.get(sym)
+                if frame is None:
+                    continue
+                histories[sym] = frame
+                if sym not in reference or time.monotonic() >= deadline:
+                    continue
+                try:
+                    previous = previous_doctor_session(session)
+                    if frame.empty or frame.index[-1].date() != previous:
+                        continue
+                    if prior is None:
+                        prior = {}
+                        prior = bounded_research(min(5, deadline-time.monotonic()),
+                                                 reference_fetcher, previous, wanted)
+                    fixed = stitch_one_verified_day(frame, prior=prior.get(sym),
+                        latest=reference[sym], previous_day=previous, expected_day=session, now=now)
+                    if fixed is not None:
+                        histories[sym] = fixed
+                except (Exception, OptionalReviewTimeout):
+                    continue  # The unchanged frame still faces all freshness checks.
     else:
         attempted = sampled
         if reference_fetcher is not None:
