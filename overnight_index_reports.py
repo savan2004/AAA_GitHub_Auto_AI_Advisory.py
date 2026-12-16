@@ -18,6 +18,7 @@ import json
 import logging
 import math
 import os
+import re
 import sqlite3
 import time
 from collections import Counter
@@ -33,6 +34,7 @@ MAX_REPORT_CHARS = 3900
 LIMITS = {"conservative": 8.0, "moderate": 11.0, "aggressive": 12.0}
 TBL_ROWS = "msk_index_evidence_v1"
 TBL_REPORTS = "msk_index_reports_v1"
+TBL_MEMBERSHIP = "msk_index_membership_v1"
 # NSE's 2026 HEG demerger includes a zero-priced, non-tradable dummy.
 # Keep its official membership record, but never request a market candle or
 # rate it as a tradeable company. No fabricated substitute symbol or price.
@@ -68,8 +70,25 @@ def _session(value=None, *, now=None, scheduled_time=None):
     now = now or datetime.now(IST)
     now = now.astimezone(IST) if now.tzinfo else now.replace(tzinfo=IST)
     if scheduled_time:
-        # A delayed morning job still belongs to the previous market close.
-        slot = datetime.combine(now.date(), clock_time.fromisoformat(scheduled_time), tzinfo=IST)
+        created_at = os.environ.get("MSK_SCHEDULED_RUN_CREATED_AT")
+        clock = clock_time.fromisoformat(scheduled_time)
+        if created_at:
+            created = datetime.fromisoformat(created_at)
+            if created.tzinfo is None or created > now:
+                raise ValueError("invalid scheduled run creation timestamp")
+            created = created.astimezone(IST)
+            slot = datetime.combine(created.date(), clock, tzinfo=IST)
+            # GitHub can create runs hours away from the nominal cron slot.
+            # Match across the date boundary using the original creation time,
+            # which is stable when a job is delayed or rerun.
+            slot = min((slot - timedelta(days=1), slot, slot + timedelta(days=1)),
+                       key=lambda candidate: abs(created - candidate))
+            session = expected_doctor_session(slot)
+            if session > expected_doctor_session(now):
+                raise ValueError("scheduled NSE session has not completed")
+            return session
+        # Legacy manual invocation has no immutable trigger timestamp.
+        slot = datetime.combine(now.date(), clock, tzinfo=IST)
         now = slot - timedelta(days=1) if slot > now else slot
     return expected_doctor_session(now)
 
@@ -147,6 +166,32 @@ class EvidenceStore:
             PRIMARY KEY(trade_date,profile))""")
         self.db.commit()
 
+    def session_membership(self, day, profile):
+        if self.pg:
+            exists = self._execute("SELECT to_regclass(?)", (TBL_MEMBERSHIP,)).fetchone()[0]
+        else:
+            exists = self._execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+                (TBL_MEMBERSHIP,)).fetchone()
+        if not exists:
+            return None
+        row = self._execute(
+            f"SELECT data FROM {TBL_MEMBERSHIP} WHERE trade_date=? AND profile=?",
+            (str(day), profile)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def save_session_membership(self, day, profile, value):
+        if self.pg:
+            # Different categories can reach first use concurrently.
+            self._execute("SELECT pg_advisory_xact_lock(hashtext(?))", (TBL_MEMBERSHIP,))
+        self._execute(f"""CREATE TABLE IF NOT EXISTS {TBL_MEMBERSHIP} (
+            trade_date TEXT NOT NULL, profile TEXT NOT NULL, data TEXT NOT NULL,
+            PRIMARY KEY(trade_date,profile))""")
+        self._execute(f"""INSERT INTO {TBL_MEMBERSHIP} (trade_date,profile,data)
+            VALUES(?,?,?) ON CONFLICT (trade_date,profile) DO NOTHING""",
+            (str(day), profile, _json(value)))
+        self.db.commit()
+
     def row(self, day, profile, sym):
         got = self._execute(f"SELECT data FROM {TBL_ROWS} WHERE trade_date=? AND profile=? AND symbol=?",
                             (str(day), profile, sym)).fetchone()
@@ -196,6 +241,26 @@ def _member_hash(universe):
     return hashlib.sha256(",".join(sorted(universe["symbols"])).encode()).hexdigest()[:16]
 
 
+def _session_universe(profile, store, session):
+    # Freeze a verified roster for the exact session across worker restarts.
+    from index_constituents import validate_membership_snapshot
+
+    saved = store.session_membership(session, profile)
+    if saved is not None:
+        return validate_membership_snapshot(saved, profile, session)
+    universe = get_index_universe(profile)
+    if universe.get("stale"):
+        raise RuntimeError("stale NSE membership cannot produce an exact-session report")
+    captured = datetime.now(IST)
+    if not universe.get("cached") and captured.date() == session and universe.get("source_urls"):
+        value = dict(universe, symbols=list(universe["symbols"]),
+                     captured_at=captured.isoformat())
+        validate_membership_snapshot(value, profile, session)
+        store.save_session_membership(session, profile, value)
+        return validate_membership_snapshot(store.session_membership(session, profile), profile, session)
+    return universe
+
+
 def collect_profile(profile, store, session=None, *, batch_size=20,
                     delay_s=0.8, max_seconds=4.5 * 3600):
     """Attempt the FULL official index, always checkpointing each symbol.
@@ -211,7 +276,7 @@ def collect_profile(profile, store, session=None, *, batch_size=20,
 
     session = _session(session)
     started=time.monotonic()
-    universe=get_index_universe(profile)
+    universe=_session_universe(profile, store, session)
     symbols=tuple(universe["symbols"])
     identity=_member_hash(universe)
     saved=store.rows(session,profile)
@@ -478,10 +543,36 @@ def render_snapshot(profile, universe, records, session):
                       eligible_count=len(evaluated)),output
 
 
+def _collected_conservative_membership(records, session):
+    """Recover only an intact exact-session Nifty 100 collection from the ledger."""
+    meta = INDEXES["conservative"]
+    if len(records) != meta["count"] or any(
+            not isinstance(sym, str) or not re.fullmatch(r"[A-Z0-9&_.-]{1,30}", sym)
+            for sym in records):
+        return None
+    symbols = tuple(sorted(records))
+    identity = _member_hash({"symbols": symbols})
+    sources = {"Official NSE constituent CSV", "Official NSE Nifty 50 + Next 50",
+               "Official NSE same-day constituent snapshot"}
+    for sym, row in records.items():
+        if (not isinstance(row, dict) or row.get("symbol") != sym
+                or row.get("trade_date") != str(session)
+                or row.get("membership_hash") != identity
+                or row.get("index_source") not in sources):
+            return None
+    return dict(name=meta["name"], cap=meta["cap"], symbols=symbols,
+                industries={s: records[s].get("industry") or "Unclassified" for s in symbols},
+                source="Official NSE membership from session collection")
+
+
 def finalize_profile(profile, store, session=None):
     session=_session(session)
-    universe=get_index_universe(profile)
     records=store.rows(session,profile)
+    universe = None
+    if profile == "conservative" and store.session_membership(session, profile) is None:
+        universe = _collected_conservative_membership(records, session)
+    if universe is None:
+        universe = _session_universe(profile, store, session)
     state,stats,_internal=render_snapshot(profile,universe,records,session)
     # Scheduled report and on-demand report use the SAME investor presentation.
     # Internal pipeline status stays in Neon state/stats, never in client text.
@@ -641,6 +732,12 @@ def main(argv=None):
             return 0 if summary["ready"] else 2
         for profile in profiles:
             if opts.action=="run":
+                if store.get_report(profile, day=day):
+                    ready = readiness_check(store, day, (profile,))
+                    if ready["ready"]:
+                        print(_json({"session": str(day), "profile": profile,
+                                     "report_state": "READY", "reused": True}), flush=True)
+                        continue
                 result=collect_profile(profile,store,day,
                     delay_s=max(0,opts.pause),
                     max_seconds=max(0.05,opts.budget_hours)*3600)

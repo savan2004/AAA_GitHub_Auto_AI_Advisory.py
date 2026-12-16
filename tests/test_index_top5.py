@@ -68,7 +68,7 @@ class OfficialIndexMembershipTests(unittest.TestCase):
             self.assertTrue(again["cached"])
             self.assertEqual(get.call_count, 1)
 
-    def test_nifty100_official_mirror_after_archive_http_errors(self):
+    def test_nifty100_archive_recovers_after_mirror_http_errors(self):
         response = Mock()
         response.content = nse_csv(100)
         response.raise_for_status.return_value = None
@@ -79,7 +79,8 @@ class OfficialIndexMembershipTests(unittest.TestCase):
             self.assertEqual(len(universe["symbols"]), 100)
             self.assertEqual(universe["industries"]["TEST001"], "Sector1")
             self.assertEqual(get.call_count, 3)
-            self.assertEqual(get.call_args.args[0], ic._NIFTY100_OFFICIAL_MIRROR)
+            self.assertEqual(get.call_args_list[0].args[0], ic._NIFTY100_OFFICIAL_MIRROR)
+            self.assertEqual(get.call_args.args[0], ic._HOSTS[1] + "ind_nifty100list.csv")
             self.assertTrue(ic.get_index_universe("conservative")["cached"])
             self.assertEqual(get.call_count, 3)
 
