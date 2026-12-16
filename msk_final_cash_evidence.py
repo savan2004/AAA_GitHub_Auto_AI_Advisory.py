@@ -4,11 +4,15 @@ No private data, synthetic prices, intraday guesses, or new persistence.
 import csv
 import io
 import math
+import logging
 import zipfile
 from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from scripts.msk_central_500_evidence import ARCHIVES, ROSTERS, fetch, _roster_details, archive_rows, SYMBOL, ISIN
+
+
+LOG = logging.getLogger(__name__)
 
 
 def rows_from_archive(raw, session):
@@ -57,33 +61,46 @@ def rows_from_archive(raw, session):
     return rows
 
 
-def load_final_rows(session, *, get=fetch):
+def load_final_rows(session, *, get=fetch, accept=None):
     # Injected fixture transports remain independent of environment flags.
     if get is fetch:
         from msk_central_archive_transport_v4 import mode, scheduled_archive
         if mode()!="off":
             source=scheduled_archive(session)
-            return (rows_from_archive(source.raw,session),source.url) if source else ({},None)
+            if not source:
+                return {}, None
+            rows = rows_from_archive(source.raw, session)
+            # Shared archive mode must not bypass the retained original.
+            if accept is not None and not accept(rows):
+                LOG.warning("MSK_FINAL_ARCHIVE_INSUFFICIENT session=%s rows=%d mode=shared", session, len(rows))
+                return {}, None
+            return rows, source.url
     for endpoint in ARCHIVES:
         url = endpoint.format(day=session.strftime("%Y%m%d"))
         try:
             rows = rows_from_archive(get(url,4_000_000),session)
-            if rows:
+            if rows and (accept is None or accept(rows)):
                 return rows,url
-        except Exception:
+            LOG.warning("MSK_FINAL_ARCHIVE_INSUFFICIENT session=%s rows=%d", session, len(rows))
+        except Exception as exc:
+            LOG.info("MSK_FINAL_ARCHIVE_UNAVAILABLE session=%s type=%s", session, type(exc).__name__)
             continue
     return {},None
 
 
 def liquidity_universe(session, *, target=1000, get=fetch):
-    rows,url = load_final_rows(session,get=get)
-    ranked = sorted(((s,r) for s,r in rows.items() if r[3]>0 and r[4]>0),
-                    key=lambda item:(-item[1][3],item[0]))
-    # Do not silently substitute a smaller index basket for the legacy Top-1000.
-    if len(ranked)<target:
-        return {}
-    selected=ranked[:target]
-    if len({row[1][0] for row in selected})!=target:
+    def selection(rows):
+        ranked = sorted(((s,r) for s,r in rows.items() if r[3]>0 and r[4]>0),
+                        key=lambda item:(-item[1][3],item[0]))
+        selected = ranked[:target]
+        if len(selected) != target or len({row[1][0] for row in selected}) != target:
+            return []
+        return selected
+
+    # A parseable but incomplete mirror is not a successful liquidity source.
+    rows,url = load_final_rows(session,get=get,accept=lambda rows: bool(selection(rows)))
+    selected = selection(rows)
+    if not selected:
         return {}
     return {"symbols":[s for s,_ in selected],"delivery":{},
             "source":f"NSE final UDiFF archive {session.isoformat()} (top {target} by official turnover)",

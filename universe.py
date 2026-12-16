@@ -187,12 +187,23 @@ def get_universe(force: bool = False) -> Dict:
 
     data: Dict = {}
     note = None
+    # Scheduled recovery should not let an undersized provider stop a later
+    # complete provider. Preserve the legacy interactive/override behavior.
+    scheduled = os.getenv("MSK_BUZZ_ALLOW_SECONDARY_EOD", "").lower() == "true"
     for loader in (_from_override, _from_final_archive, _from_bhavcopy, _from_index_csvs):
-        data = loader()
-        if data.get("_ignored"):
-            note = data["_ignored"]
-        if data and data.get("symbols"):
+        candidate = loader()
+        if candidate.get("_ignored"):
+            note = candidate["_ignored"]
+        count = len(candidate.get("symbols") or [])
+        if not count:
+            continue
+        if not scheduled or count >= TARGET_SIZE:
+            data = candidate
             break
+        logger.warning("[universe] scheduled candidate %s has %d/%d symbols",
+                       loader.__name__, count, TARGET_SIZE)
+        if count > len(data.get("symbols") or []):
+            data = candidate
     if not data or not data.get("symbols"):
         data = _from_builtin()
 
