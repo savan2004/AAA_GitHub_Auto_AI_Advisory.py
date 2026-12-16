@@ -819,7 +819,8 @@ def render_pdf(holdings, peers=None, risk=None, companies=None, max_bytes=5 * 10
     line('This is an arithmetic scenario, NOT a probability, price target or forecast.', 8, color=MUTED)
     subhead('RISK CHECKS')
     checks = [
-        ("Above 40% weight", [r["symbol"] for r in holdings if r["weight"] > 40]),
+        ("Above 40% weight", [f"{r['symbol']} concentration {r['weight']:.1f}%"
+                              for r in holdings if r["weight"] > 40]),
         ("RSI above 70", [r["symbol"] for r in holdings if r["rsi14"] is not None and r["rsi14"] > 70]),
         ("Close below EMA50", below50),
     ]
