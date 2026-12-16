@@ -384,8 +384,14 @@ def run_scan(progress_cb: Optional[Callable[[int, int], None]] = None, *,
         raise ValueError("Stock universe degraded: not enough NSE companies for a Top-1000 scan")
 
     completed = session if session is not None else _last_completed_session()
-    nifty = _completed_session_frame(index_history("^NSEI", "1y"), completed)
+    primary_nifty = index_history("^NSEI", "1y")
+    nifty = _completed_session_frame(primary_nifty, completed)
     benchmark_source = "Yahoo EOD"
+    if nifty is None and os.getenv("MSK_BUZZ_ALLOW_SECONDARY_EOD", "").lower() == "true":
+        from stocks_buzz_benchmark import complete_nifty_history
+        nifty = _completed_session_frame(complete_nifty_history(primary_nifty, completed), completed)
+        if nifty is not None:
+            benchmark_source = "Yahoo EOD + verified NSE daily index archive"
     if nifty is None and os.getenv("MSK_BUZZ_ALLOW_SECONDARY_EOD", "").lower() == "true":
         from stocks_buzz_benchmark import recover_nifty
         rows = recover_nifty(completed)
