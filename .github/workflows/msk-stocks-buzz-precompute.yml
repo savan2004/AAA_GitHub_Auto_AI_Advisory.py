@@ -39,7 +39,7 @@ on:
     # Monday-Friday 17:00 IST; safe after 15:30 NSE close.
     - cron: '30 11 * * 1-5'
     # One inexpensive morning catch-up; worker returns on an exact verified hit.
-    - cron: '35 2 * * 1-6'
+    - cron: '35 2 * * 1-5'
 permissions:
   contents: read
   actions: read
@@ -149,7 +149,7 @@ jobs:
             test -n "$MSK_SCHEDULED_RUN_CREATED_AT"
             case "$CRON_SLOT" in
               '30 11 * * 1-5') slot=(--scheduled-time 17:00) ;;
-              '35 2 * * 1-6') slot=(--scheduled-time 08:05) ;;
+              '35 2 * * 1-5') slot=(--scheduled-time 08:05) ;;
               *) exit 1 ;;
             esac
           elif [ -n "$REQUESTED_SESSION" ]; then
