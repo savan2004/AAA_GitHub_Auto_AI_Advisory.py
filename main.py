@@ -2423,8 +2423,6 @@ def _deliver_buzz(chat_id, result):
         if safe_send(chat_id, message, reply_markup=markup) is None:
             logger.warning("MSK_BUZZ_SEND_UNCONFIRMED part=%s", index)
             return
-    if keyboard:
-        safe_send(chat_id, "👆 Tap a stock for Technical / Fundamental / Chart / full PDF report.")
 
 
 def run_buzz(chat_id, *, force_refresh=False):

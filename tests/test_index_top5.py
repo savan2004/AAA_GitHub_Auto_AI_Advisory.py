@@ -250,6 +250,17 @@ class ResultDeliveryTests(unittest.TestCase):
         self.assertEqual(send.call_count, 1)
         self.assertIn("VERIFIED REPORT PENDING", send.call_args.args[1])
 
+    def test_buzz_keyboard_arrives_without_extra_message(self):
+        send = unittest.mock.Mock(return_value=object())
+        buzz = unittest.mock.Mock()
+        buzz.format_buzz.return_value = ["verified report"]
+        keyboard = object()
+        deliver = self.load_handler(
+            "_deliver_buzz", stocks_buzz=buzz, _buzz_keyboard=lambda _: keyboard,
+            safe_send=send, logger=unittest.mock.Mock())
+        deliver(101, {})
+        send.assert_called_once_with(101, "verified report", reply_markup=keyboard)
+
     def test_buzz_stops_without_followup_after_unconfirmed_delivery(self):
         send = unittest.mock.Mock(return_value=None)
         buzz = unittest.mock.Mock()
