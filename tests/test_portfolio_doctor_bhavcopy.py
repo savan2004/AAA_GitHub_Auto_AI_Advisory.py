@@ -61,6 +61,48 @@ def records(day):
 
 
 class BhavcopySafeguards(unittest.TestCase):
+    def test_peer_archive_uses_staged_bytes_without_refetch(self):
+        from hashlib import sha256
+        from msk_central_shared_daily_v4 import SourceArchive
+        from msk_doctor_daily_v4 import PUBLIC_ARCHIVE_DIR
+        stream = io.StringIO()
+        writer = csv.writer(stream)
+        writer.writerow(["TckrSymb", "SctySrs", "TradDt", "OpnPric", "HghPric",
+                         "LwPric", "ClsPric", "PrvsClsgPric", "TtlTradgVol"])
+        writer.writerow(["SAMPLEA", "EQ", TUESDAY.isoformat(), "102", "104",
+                         "101", "103", "100", "10000"])
+        for i in range(1500):
+            writer.writerow([f"DUMMY{i:05d}", "EQ", TUESDAY.isoformat(),
+                             "101", "103", "99", "100", "100", "5000"])
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("official.csv", stream.getvalue())
+        raw = buf.getvalue()
+        url = nse.FINAL_ARCHIVE_HOSTS[0] + "/content/cm/BhavCopy_NSE_CM_0_0_0_20261117_F_0000.csv.zip"
+        source = SourceArchive(TUESDAY, TUESDAY, url, sha256(raw).hexdigest(), raw)
+        with patch.dict("os.environ", {PUBLIC_ARCHIVE_DIR: "staged-public"}), \
+             patch("msk_doctor_daily_v4.read_retained_archive", return_value=source), \
+             patch.object(nse, "recover_official_archive_transport") as remote:
+            wanted = ["SAMPLEA"] + [f"DUMMY{i:05d}" for i in range(15)]
+            rows = nse.peer_reference_rows(TUESDAY, wanted)
+            self.assertEqual(set(rows), set(wanted))
+            self.assertEqual(rows["SAMPLEA"], records(TUESDAY))
+            remote.assert_not_called()
+        with patch.dict("os.environ", {PUBLIC_ARCHIVE_DIR: "staged-public"}), \
+             patch("msk_doctor_daily_v4.read_retained_archive", side_effect=ValueError), \
+             patch.object(nse, "recover_official_archive_transport") as remote:
+            self.assertEqual(nse.peer_reference_rows(TUESDAY, ["SAMPLEA"]), {})
+            remote.assert_not_called()
+
+    def test_peer_archive_without_handoff_uses_exact_final_transport(self):
+        from msk_doctor_daily_v4 import PUBLIC_ARCHIVE_DIR
+        with patch.dict("os.environ", {PUBLIC_ARCHIVE_DIR: ""}), \
+             patch.object(nse, "recover_official_archive_transport",
+                          return_value={"SAMPLEA": records(TUESDAY)}) as remote:
+            self.assertEqual(nse.peer_reference_rows(TUESDAY, ["SAMPLEA"]),
+                             {"SAMPLEA": records(TUESDAY)})
+            remote.assert_called_once_with(TUESDAY, ["SAMPLEA"], max_symbols=180)
+
     def test_public_csv_must_contain_exchange_headers_eq_rows_and_date(self):
         urls = []
         def get(url, **kw):

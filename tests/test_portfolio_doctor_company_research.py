@@ -66,7 +66,8 @@ class CompanyResearchAcceptance(unittest.TestCase):
         whole = "\n".join(p.extract_text() for p in pages)
         for sym in self.frames:
             self.assertIn("COMPANY RESEARCH: " + sym, whole)
-        self.assertIn("DAILY PRICE, MOVING AVERAGES AND VOLUME", whole)
+        self.assertNotIn("DAILY PRICE, MOVING AVERAGES AND VOLUME", whole)
+        self.assertIn("Individual EMA levels listed above", whole)
         self.assertIn("Peer valuation and financial quality are unverified.", whole)
         self.assertNotIn("High-conviction constructive", whole)
         self.assertIn("Page 10 of 10", pages[-1].extract_text())
@@ -129,9 +130,27 @@ class CompanyResearchAcceptance(unittest.TestCase):
         self.assertEqual(len(pages), 5)
         txt = pages[-1].extract_text()
         self.assertIn("Revenue:", txt)
-        self.assertIn("Issuer filing reconciliation: NO", txt)
+        self.assertIn("Annual figures and ratios are secondary", txt)
         self.assertIn("Synthetic industry", txt)
         self.assertNotIn("P/E: 0.00", txt)
+
+    def test_registered_quarter_reconciles_same_scope_and_period_only(self):
+        fund = {"status": "PARTIAL", "source": "Screener.in (secondary)",
+                "scope": "consolidated", "retrieved_utc": "2026-11-24T11:30:00Z",
+                "freshness": "FRESH", "metrics": {"roe": {"value": 19}},
+                "quarterly": [{"period": "2026-09-30", "scope": "consolidated",
+                               "source": "Screener.in (secondary)",
+                               "retrieved_utc": "2026-11-24T11:30:00Z",
+                               "revenue": 19644, "profit": 743}]}
+        evidence = _financial_evidence(fund, nse_symbol="DMART")
+        self.assertEqual(evidence["quarter_filing"]["status"], "partial_match")
+        self.assertFalse(evidence["issuer_verified"])
+        self.assertIsNone(_financial_evidence(fund)["quarter_filing"])
+        fund["quarterly"][0]["profit"] = 755
+        self.assertEqual(_financial_evidence(fund, nse_symbol="DMART")["quarter_filing"]["status"],
+                         "mismatch")
+        fund["quarterly"][0]["period"] = "2026-06-30"
+        self.assertIsNone(_financial_evidence(fund, nse_symbol="DMART")["quarter_filing"])
 
     def test_wrong_financial_source_or_scope_fails_closed(self):
         bad = {"status": "PARTIAL", "source": "Unverified secondary financial data",

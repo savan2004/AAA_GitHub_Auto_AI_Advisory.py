@@ -98,6 +98,83 @@ class Nifty500ResearchTests(unittest.TestCase):
             self.assertEqual(candidate["return_window"][-1], candidate["date"])
             self.assertIsNotNone(candidate["return20"])
 
+    def test_prior_day_peer_requires_exact_official_overlap(self):
+        from unittest.mock import patch
+        stale = candles().iloc[:-1]
+        def reference(day, symbols):
+            row = dict(stale.iloc[-1], PreviousClose=100.)
+            rows = {sym: row.copy() for sym in symbols}
+            if day.day == 16:
+                rows["NTPC"]["Volume"] += 1
+            return rows
+        with patch("market_data.bulk_history", side_effect=lambda syms, *a, **kw:
+                   {sym:stale for sym in syms}):
+            result = research_industry_peers([{"symbol":"SJVN"}], members=members(),
+                now=NOW, reference_fetcher=reference, evaluator=lambda *a, **kw: None)
+        self.assertEqual(result["official_matched"], 2)
+        self.assertEqual(result["failure_counts"]["MISSING_OR_STALE_COMPLETED_OHLCV"], 1)
+        self.assertEqual(len(stale), 129)
+
+    def test_production_batches_preserve_results_after_timeout(self):
+        from contextlib import nullcontext
+        from unittest.mock import patch
+        from portfolio_doctor_live import OptionalReviewTimeout
+        roster = members()
+        roster.update({key: "Power" for key in list(roster)[:20]})
+        calls = []
+        def fetch(symbols, *args, **kwargs):
+            calls.append(symbols)
+            if len(calls) > 1:
+                raise OptionalReviewTimeout()
+            return {sym: candles() for sym in symbols}
+        def evaluator(sym, frame, profile, asof):
+            return {"sym": sym, "score": 85, "ltp": 100.0,
+                    "asof": "2026-11-17"}
+        with patch("market_data.bulk_history", side_effect=fetch), \
+             patch("portfolio_doctor_live.optional_review_deadline", side_effect=lambda _: nullcontext()):
+            result = research_industry_peers(
+                [{"symbol": "SJVN"}], members=roster, evaluator=evaluator, now=NOW,
+                reference_fetcher=lambda day, symbols: {
+                    sym: candles().iloc[-1].to_dict() for sym in symbols})
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result["screened"], 23)
+        self.assertEqual(result["fresh"], 16)
+        self.assertEqual(result["qualified"], 16)
+        self.assertEqual(result["failure_counts"]["PRICE_PROVIDER_UNAVAILABLE"], 7)
+        self.assertTrue(result["candidates"])
+
+    def test_zero_budget_reports_pool_without_marking_screen_as_run(self):
+        result = research_industry_peers(
+            [{"symbol": "SJVN"}], members=members(), evaluator=self.fail,
+            now=NOW, budget_seconds=0, reference_fetcher=self.fail)
+        self.assertEqual(result["status"], "NOT_RUN")
+        self.assertEqual((result["screened"], result["unattempted"]), (0, 3))
+
+    def test_dossiers_can_use_observations_beyond_watchlist_cap(self):
+        roster = members()
+        roster.update({key: "Power" for key in list(roster)[:4]})
+        result = research_industry_peers(
+            [{"symbol": "SJVN"}], members=roster, now=NOW,
+            history_fetcher=lambda symbols: {key: candles() for key in symbols},
+            evaluator=lambda *args, **kwargs: None)
+        self.assertEqual(len(result["comparisons"]), 3)
+        self.assertEqual(len(result["company_comparisons"]), 7)
+
+    def test_latest_official_peer_bar_is_required_when_reference_is_supplied(self):
+        official = candles().iloc[-1].to_dict()
+        wrong = dict(official, Volume=official["Volume"] + 1)
+        def evaluator(sym, frame, profile, asof):
+            return {"sym": sym, "score": 80, "ltp": 100, "asof": "2026-11-17"}
+        result = research_industry_peers(
+            [{"symbol": "SJVN"}], members=members(), now=NOW,
+            history_fetcher=lambda symbols: {s: candles() for s in symbols},
+            reference_fetcher=lambda day, symbols: {"NTPC": official, "POWERGRID": wrong},
+            evaluator=evaluator)
+        self.assertEqual(result["fresh"], 3)
+        self.assertEqual(result["official_matched"], 1)
+        self.assertEqual(result["failure_counts"]["PEER_OFFICIAL_MISMATCH_OR_MISSING"], 2)
+        self.assertEqual([row["symbol"] for row in result["candidates"]], ["NTPC"])
+
     def test_no_index_membership_means_no_fabricated_candidates_or_fetch(self):
         def prohibited(*a, **kw):
             self.fail("unverified membership triggered market downloads")
@@ -121,7 +198,7 @@ class Nifty500ResearchTests(unittest.TestCase):
         self.assertIn("NIFTY 500 INDUSTRY-PEER WATCHLIST", text)
         self.assertIn("NTPC", text)
         self.assertIn("Screened: 8", text)
-        self.assertIn("NOT a ranking of all 500 companies", text)
+        self.assertIn("8 of 25 same-industry peers attempted.", text)
         self.assertIn("no automatic replacement or order", text)
 
     def test_report_still_returns_pdf_when_peer_data_unavailable(self):

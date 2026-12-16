@@ -57,8 +57,8 @@ class MonetaryReconciliation(unittest.TestCase):
     def test_roster_classification_survives_unavailable_peer_screen(self):
         rows = [holding("SAMPLEA", 1, 100, 100),
                 holding("SAMPLEB", 3, 100, 100)]
-        evidence = {"status": "UNAVAILABLE", "roster_verified": True,
-                    "universe": 500,
+        evidence = {"status": "NOT_RUN", "roster_verified": True,
+                    "universe": 500, "pool": 23,
                     "held_industries": {"SAMPLEA": "Capital Goods"}}
         groups = industry_exposure(_report_records(rows), evidence)
         self.assertAlmostEqual(sum(g["weight"] for g in groups), 100)
@@ -68,6 +68,9 @@ class MonetaryReconciliation(unittest.TestCase):
         self.assertEqual(len(pages), 4)
         self.assertIn("CURRENT INDUSTRY ALLOCATION", pages[2].extract_text())
         self.assertIn("Capital Goods", pages[2].extract_text())
+        self.assertIn("Industrials 25.0%", pages[0].extract_text())
+        self.assertIn("Official roster verified. Screening did not run. 0 of 23 peers attempted.",
+                      pages[2].extract_text())
 
     def test_ten_stock_unavailable_roster_retains_full_unknown_allocation(self):
         rows = [holding("SAMPLE" + chr(65 + i), i + 1, 100, 100)

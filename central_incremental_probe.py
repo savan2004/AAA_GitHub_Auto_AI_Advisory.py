@@ -131,7 +131,7 @@ def reconcile_public_final_bar(frame, *, prior, latest, prior_day, session, now)
     Raw provider agreement is a separate result. An official replacement never
     constitutes independent agreement for the replaced candle.
     """
-    from portfolio_doctor_bhavcopy import official_daily_bar_matches, reconcile_rejected_current_day
+    from portfolio_doctor_bhavcopy import official_daily_bar_matches
     if not prior or not latest or frame is None:
         return None
     try:
@@ -146,14 +146,37 @@ def reconcile_public_final_bar(frame, *, prior, latest, prior_day, session, now)
         prefix = validated_daily_history(frame, prior_day.isoformat())
         if prefix is None or not official_daily_bar_matches(prefix.iloc[-1], prior):
             return None
-        repaired = reconcile_rejected_current_day(frame, prior=prior, latest=latest,
-            previous_day=prior_day, expected_day=session, now=now)
+        # The current provider candle is the rejected observation. Rebuild the
+        # final bar from the independently verified official archive instead
+        # of routing through the generic stitcher, which is intentionally
+        # stricter about missing-day recovery and may reject a present-but-
+        # divergent current candle. The prior history remains untouched.
+        from portfolio_doctor_live import verified_completed_daily_frame
+        # Validate only the retained prefix. A malformed or incomplete
+        # provider candle on the rejected current session must not poison a
+        # recovery that is independently anchored to the prior NSE session.
+        original = validated_daily_history(frame, prior_day.isoformat())
+        if original is None or original.index[-1].date() != prior_day:
+            return None
+        if not official_daily_bar_matches(original.iloc[-1], prior):
+            return None
+        prior_close = float(prior["Close"])
+        previous_close = float(latest.get("PreviousClose"))
+        latest_open = float(latest["Open"])
+        if (abs(previous_close - prior_close) > .05 + 1e-9
+                or abs(latest_open / previous_close - 1) > .40):
+            return None
+        row = pd.DataFrame(
+            [{field: latest[field] for field in ("Open", "High", "Low", "Close", "Volume")}],
+            index=pd.DatetimeIndex([pd.Timestamp(session)]))
+        repaired = pd.concat([original, row])
         repaired = validated_daily_history(repaired, session.isoformat())
         if (repaired is None or len(repaired) != len(prefix) + 1
                 or not official_daily_bar_matches(repaired.iloc[-1], latest)):
             return None
         pd.testing.assert_frame_equal(repaired.iloc[:-1], prefix, check_exact=True,
-                                      check_dtype=False, check_freq=False)
+                                      check_dtype=False, check_freq=False,
+                                      check_names=False)
         return repaired
     except (AssertionError, ValueError, TypeError, KeyError, IndexError, AttributeError):
         return None

@@ -43,6 +43,21 @@ class HistoricalRiskAcceptance(unittest.TestCase):
             holding("SAMPLEB", 50, float(self.frames["SAMPLEB"]["Close"].iloc[-1])),
         ]
 
+    def test_nifty_one_missing_close_requires_matching_prior_archive(self):
+        from portfolio_doctor_live import _doctor_benchmark
+        series = frame().iloc[:-1].copy()
+        prior = series["Close"].iloc[-1]
+        header = "Index Name,Index Date,Closing Index Value\n"
+        last = header + "Nifty 50,17-11-2026,125"
+        with patch("market_data.index_history", return_value=series), patch(
+                "stocks_buzz_benchmark.load_index_archive",
+                side_effect=[header + f"Nifty 50,16-11-2026,{prior}", last,
+                             header + "Nifty 50,16-11-2026,3"]):
+            result = _doctor_benchmark(NOW)
+            self.assertEqual(result.iloc[-1]["Close"], 125)
+            self.assertEqual(len(series), 139)
+            self.assertIsNone(_doctor_benchmark(NOW))
+
     def test_full_history_adds_verified_fifth_page_and_rebased_comparison(self):
         risk = calculate_historical_risk(
             self.holdings, self.frames, benchmark_frame=frame(1.2), now=NOW)
@@ -154,7 +169,11 @@ class HistoricalRiskAcceptance(unittest.TestCase):
             100 * (benchmark["Close"].iloc[-1] /
                    benchmark["Close"].iloc[0] - 1)), 2))
         self.assertNotEqual(risk["chart_portfolio_change_pct"], risk["static_change_pct"])
-        text = PdfReader(io.BytesIO(build_pdf_bytes(self.holdings, risk=risk))).pages[4].extract_text()
+        pages = PdfReader(io.BytesIO(build_pdf_bytes(self.holdings, risk=risk))).pages
+        self.assertIn("Matched 119 sessions: fixed holdings {:+.2f}% | Nifty 50 {:+.2f}%".format(
+            risk["chart_portfolio_change_pct"], risk["chart_nifty_change_pct"]),
+            pages[0].extract_text())
+        text = pages[4].extract_text()
         self.assertIn("Nifty 50 (same dates)", text)
         self.assertIn("Chart window: 119 observed sessions", text)
         self.assertIn(expected_dates[0], text)

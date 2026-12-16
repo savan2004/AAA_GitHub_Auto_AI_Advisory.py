@@ -34,6 +34,14 @@ def load_official_eod(symbols, now, *, transport=fetch, pause=sleep):
             flush=True,
         )
         if set(official) == set(prior) == wanted:
+            # The current archive's PREV_CLOSE field is not a sufficient
+            # session-continuity authority: some NSE archive variants expose
+            # a stale/misaligned value. The independently loaded prior
+            # session close is the exact reference for the current session.
+            official = {
+                symbol: dict(row, PreviousClose=prior[symbol]["Close"])
+                for symbol, row in official.items()
+            }
             return official, prior
         if attempt < 3:
             pause(attempt)

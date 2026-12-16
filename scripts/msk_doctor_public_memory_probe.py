@@ -13,7 +13,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from pypdf import PdfReader
-from portfolio_doctor_live import run_isolated_memory, expected_doctor_session
+from portfolio_doctor_live import (PortfolioDoctorError, expected_doctor_session,
+                                   run_isolated_memory)
 from portfolio_doctor_bhavcopy import fetch_nse_bhavcopy_rows
 
 
@@ -31,7 +32,7 @@ def _xlsx(positions):
 
 def _case(positions, *, xlsx=False, forbidden=()):
     payload = (_xlsx(positions) if xlsx else
-               "\n".join(" ".join(row) for row in positions).encode())
+               ("Symbol,Qty,Buy Price\n" + "\n".join(",".join(row) for row in positions)).encode())
     return ("synthetic.xlsx" if xlsx else "synthetic.csv",
             payload, positions, forbidden)
 
@@ -42,7 +43,20 @@ def _run(case, folder):
     invested = "{:,.2f}".format(sum(Decimal(qty) * Decimal(buy)
                                     for _, qty, buy in positions))
     start = time.monotonic()
-    data = run_isolated_memory(filename, payload, timeout=150)
+    data = None
+    last_error = None
+    for attempt in range(2):
+        try:
+            data = run_isolated_memory(filename, payload, timeout=150)
+            break
+        except PortfolioDoctorError as error:
+            last_error = error
+            if attempt == 0 and error.code in {"NO_PRICES", "STALE_PRICES", "PDF_FAILED"}:
+                time.sleep(2)
+                continue
+            raise
+    if data is None:
+        raise last_error or PortfolioDoctorError("WORKER_FAILED")
     pages = PdfReader(io.BytesIO(data), strict=True).pages
     text = "\n".join(page.extract_text() or "" for page in pages)
     assert all(symbol in text for symbol in symbols), "incomplete PDF holdings"
@@ -151,6 +165,11 @@ def main():
                 pending = [pool.submit(_run, case, folder) for case in concurrent]
                 assert all(future.result() >= 1 for future in pending)
         assert not list(Path(folder).rglob("*")), "request data persisted"
+    if sys.platform.startswith("linux"):
+        import resource
+        print("MSK_DOCTOR_RSS_KIB parent={} largest_child={}".format(
+            resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+            resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss))
     print("MSK_DOCTOR_CONCURRENT_WORKERS PASS isolated=2")
     print("MSK_DOCTOR_REAL_WORKER telegram_delivery=NOT_TESTED")
 
