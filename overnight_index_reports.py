@@ -18,6 +18,7 @@ import json
 import logging
 import math
 import os
+import re
 import sqlite3
 import time
 from collections import Counter
@@ -542,10 +543,36 @@ def render_snapshot(profile, universe, records, session):
                       eligible_count=len(evaluated)),output
 
 
+def _collected_conservative_membership(records, session):
+    """Recover only an intact exact-session Nifty 100 collection from the ledger."""
+    meta = INDEXES["conservative"]
+    if len(records) != meta["count"] or any(
+            not isinstance(sym, str) or not re.fullmatch(r"[A-Z0-9&_.-]{1,30}", sym)
+            for sym in records):
+        return None
+    symbols = tuple(sorted(records))
+    identity = _member_hash({"symbols": symbols})
+    sources = {"Official NSE constituent CSV", "Official NSE Nifty 50 + Next 50",
+               "Official NSE same-day constituent snapshot"}
+    for sym, row in records.items():
+        if (not isinstance(row, dict) or row.get("symbol") != sym
+                or row.get("trade_date") != str(session)
+                or row.get("membership_hash") != identity
+                or row.get("index_source") not in sources):
+            return None
+    return dict(name=meta["name"], cap=meta["cap"], symbols=symbols,
+                industries={s: records[s].get("industry") or "Unclassified" for s in symbols},
+                source="Official NSE membership from session collection")
+
+
 def finalize_profile(profile, store, session=None):
     session=_session(session)
-    universe=_session_universe(profile, store, session)
     records=store.rows(session,profile)
+    universe = None
+    if profile == "conservative" and store.session_membership(session, profile) is None:
+        universe = _collected_conservative_membership(records, session)
+    if universe is None:
+        universe = _session_universe(profile, store, session)
     state,stats,_internal=render_snapshot(profile,universe,records,session)
     # Scheduled report and on-demand report use the SAME investor presentation.
     # Internal pipeline status stays in Neon state/stats, never in client text.

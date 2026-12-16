@@ -615,6 +615,21 @@ class OvernightLedgerTests(unittest.TestCase):
         self.assertIn("100/100",shown)
         self.assertEqual(self.store.get_report("aggressive")["state"],"READY")
 
+    def test_conservative_collection_requires_intact_session_roster(self):
+        roster = make_universe("conservative")
+        rows = {sym: dict(symbol=sym, trade_date=str(self.day),
+                          membership_hash=n._member_hash(roster), index_source=roster["source"])
+                for sym in roster["symbols"]}
+        recover = n._collected_conservative_membership
+        self.assertEqual(recover(rows, self.day)["symbols"], roster["symbols"])
+        sym = roster["symbols"][0]
+        for field in ("symbol", "membership_hash", "trade_date", "index_source"):
+            changed = dict(rows)
+            changed[sym] = dict(rows[sym], **{field: "invalid"})
+            self.assertIsNone(recover(changed, self.day))
+        del rows[sym]
+        self.assertIsNone(recover(rows, self.day))
+
     def test_stale_market_candles_cannot_generate_overnight_ready(self):
         universe=make_universe("conservative",100)
         with patch.object(n,"get_index_universe",return_value=universe), \
@@ -625,7 +640,7 @@ class OvernightLedgerTests(unittest.TestCase):
              patch("top5_company_ratings.fetch_company_evidence",
                    return_value=evidence()):
             n.collect_profile("conservative",self.store,self.day,delay_s=0)
-        with patch.object(n,"get_index_universe",return_value=universe):
+        with patch.object(n,"get_index_universe",side_effect=AssertionError("redundant HTTP")):
             ready=n.finalize_profile("conservative",self.store,self.day)
         self.assertEqual(ready["state"],"PARTIAL")
         self.assertEqual(ready["stats"]["price_fresh"],0)
