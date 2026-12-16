@@ -81,9 +81,9 @@ def load_final_rows(session, *, get=fetch, accept=None):
             rows = rows_from_archive(get(url,4_000_000),session)
             if rows and (accept is None or accept(rows)):
                 return rows,url
-            LOG.warning("MSK_FINAL_ARCHIVE_INSUFFICIENT session=%s rows=%d", session, len(rows))
+            LOG.warning("MSK_FINAL_ARCHIVE_INSUFFICIENT session=%s url=%s rows=%d", session, url, len(rows))
         except Exception as exc:
-            LOG.info("MSK_FINAL_ARCHIVE_UNAVAILABLE session=%s type=%s", session, type(exc).__name__)
+            LOG.warning("MSK_FINAL_ARCHIVE_UNAVAILABLE session=%s url=%s type=%s status=%s", session, url, type(exc).__name__, getattr(exc, "code", None))
             continue
     return {},None
 

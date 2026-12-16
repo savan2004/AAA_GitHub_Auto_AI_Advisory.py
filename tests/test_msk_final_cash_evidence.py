@@ -57,13 +57,23 @@ class FinalCashTest(unittest.TestCase):
         with patch.dict("os.environ", {"MSK_BUZZ_ALLOW_SECONDARY_EOD": "true"}), \
              patch.object(universe, "TARGET_SIZE", 1000), \
              patch.object(universe, "_cache", {"ts": 0, "data": None}), \
-             patch.object(universe, "_from_override", return_value=partial), \
-             patch.object(universe, "_from_final_archive", return_value=full), \
-             patch.object(universe, "_from_bhavcopy") as legacy:
+             patch.object(universe, "_from_final_archive", return_value=partial), \
+             patch.object(universe, "_from_bhavcopy", return_value=full), \
+             patch.object(universe, "_from_override") as legacy:
             result = universe.get_universe(force=True)
             self.assertEqual(len(result["symbols"]), 1000)
             self.assertEqual(result["source"], "full")
             legacy.assert_not_called()
+
+    def test_scheduled_rejects_duplicate_static_and_cached_lists(self):
+        import universe
+        with patch.dict("os.environ", {"MSK_BUZZ_ALLOW_SECONDARY_EOD":"true"}), \
+             patch.object(universe, "_cache", {"data":{"symbols":["OLD"]}, "ts":1e12}), \
+             patch.object(universe, "_from_final_archive", return_value={"symbols":["DUP"]*1000}), \
+             patch.object(universe, "_from_bhavcopy", return_value={"symbols":["EQ"]*900}), \
+             patch.object(universe, "_from_builtin") as builtin:
+            self.assertTrue(universe.get_universe()["degraded"])
+            builtin.assert_not_called()
 
     def test_daily_cohort_requires_official_roster_identity(self):
         text=io.StringIO()
