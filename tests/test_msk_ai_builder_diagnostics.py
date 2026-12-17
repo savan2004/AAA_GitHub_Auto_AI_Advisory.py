@@ -32,6 +32,59 @@ class ResearchFailureDiagnostics(unittest.TestCase):
         self.assertIn("MISSING", rendered)
         self.assertFalse(summary["rehearsal_passed"])
 
+    def test_restart_prioritizes_unattempted_and_rechecks_each_receipt(self):
+        from types import SimpleNamespace
+        from msk_ai_builder_diagnostics import audit_quarter_history
+        from msk_ai_builder_bank import encode_recovery_memory
+        snap,listing,download=self.inputs()
+        latest=diagnose_quarter(MEMBER,snap,listing=listing,download=download,clock=lambda:NOW)
+        company=SimpleNamespace(member=MEMBER,evidence=snap)
+        days=[p.end for p in snap.quarterly]
+        snapshot={"publication_status":"WITHHELD","companies":[{
+            "symbol":MEMBER.symbol,"isin":MEMBER.isin,"scope":snap.scope,
+            "quarterly":[{"end":day.isoformat()} for day in days]}]}
+        saved=[]
+        def checkpoint(report):
+            saved.append(json.loads(encode_recovery_memory(report,snapshot)[1]))
+        calls=[]
+        def verify(member,evidence,*,period_end):
+            calls.append(period_end)
+            if period_end==days[-3]:
+                raise EvidenceError("QUARTER_CHECK_VALUE_MISMATCH")
+            return dict(latest,period=period_end.isoformat(),revision_sha256="b"*64,
+                        status="HISTORICAL_QUARTER_MATCHED_ONLY")
+        def run(prior=None,clock=lambda:0,checker=verify):
+            return audit_quarter_history([company],[latest],verify=checker,prior_records=prior,
+                clock=clock,deadline_seconds=1,checkpoint=checkpoint,discovery_limit=0,retry_limit=0)
+        first=run(clock=Mock(side_effect=[0,0,0,2]))
+        self.assertEqual((first["attempted"],first["matched"],len(saved)),(3,2,3))
+        prior=saved[-1]["records"]
+        calls.clear()
+        partial=run(prior,Mock(side_effect=[0,0,2]))
+        self.assertEqual(calls,[days[-4]])
+        self.assertEqual(partial["matched"],2)
+        self.assertEqual(saved[-1]["records"][-2]["pending_sha256"],latest["document_sha256"])
+        calls.clear()
+        final=run(saved[-1]["records"])
+        self.assertEqual(calls[:5],[*reversed(days[:4]),days[-3]])
+        self.assertEqual((final["matched"],final["attempted"],final["requested"]),(7,8,8))
+        complete=saved[-1]
+        run(complete["records"])
+        self.assertEqual(complete,saved[-1])
+        for field in ("document_sha256","revision_sha256"):
+            def changed(*args,**kwargs):
+                return dict(verify(*args,**kwargs),**{field:"c"*64})
+            self.assertEqual(run(complete["records"],checker=changed)["matched"],1)
+        with self.assertRaisesRegex(EvidenceError,"HISTORY_MEMORY_IDENTITY"):
+            run([dict(row,isin="WRONG") for row in prior])
+        with self.assertRaisesRegex(EvidenceError,"HISTORY_MEMORY_DIGEST"):
+            run([dict(row,document_sha256="broken") for row in prior])
+        deny=Mock(side_effect=EvidenceError("FILING_HTTP_403"))
+        stopped=run(prior,checker=deny)
+        self.assertEqual(stopped["source_stop_reason"],"FILING_HTTP_403")
+        deny.assert_called_once()
+        self.assertEqual(saved[-1]["source_stop_reason"],"FILING_HTTP_403")
+
     def test_history_audit_reuses_latest_and_never_approves(self):
         from types import SimpleNamespace
         from msk_ai_builder_diagnostics import audit_quarter_history

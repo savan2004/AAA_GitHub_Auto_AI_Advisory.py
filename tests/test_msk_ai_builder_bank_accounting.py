@@ -176,6 +176,14 @@ class BankFilingAccountingTests(unittest.TestCase):
             check_latest_quarter(MEMBER,changed,listing=listing,
                                  download=download,clock=lambda:NOW)
 
+    def test_recovered_duty_label_still_requires_reconciliation(self):
+        def parse(body):
+            doc=DownloadedFiling(URL,body.replace(b"Excise Duty",b"Excise duty recovered"),NOW)
+            return extract_quarter(doc,MEMBER,expected_end=END,now=NOW)
+        self.assertEqual(parse(excise_fixture()).excise_cr,Decimal("2260"))
+        with self.assertRaisesRegex(EvidenceError,"EXCISE_EXPENSE_RECONCILIATION"):
+            parse(excise_fixture(duty="1.00"))
+
     def test_excise_requires_both_columns_and_exact_source_subtotals(self):
         for kw in ({"duty":"2,36,000.00"},
                    {"ordinary":"3,10,000.00"},
