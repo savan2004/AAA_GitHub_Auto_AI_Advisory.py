@@ -11,6 +11,51 @@ from test_msk_ai_builder_weekly import CLOSE, inputs, provider
 
 
 class WeeklyJobTests(unittest.TestCase):
+    def test_history_budget_uses_safe_audit_cap_and_persistence_margin(self):
+        from msk_ai_builder_weekly_job import _remaining_history_budget
+        with patch("msk_ai_builder_weekly_job.time.monotonic",return_value=100):
+            self.assertEqual(_remaining_history_budget(0,840),600)
+            self.assertEqual(_remaining_history_budget(0,500),370)
+            self.assertEqual(_remaining_history_budget(0,130),0)
+
+    def test_checkpoint_is_saved_during_audit_not_only_after_return(self):
+        from msk_ai_builder_weekly_job import _audit_staged_history
+        bank=Mock()
+        bank.read_for_review.return_value=("version",{})
+        bank.save_recovery_memory.return_value="checkpoint-digest"
+        result=SimpleNamespace(companies=("company",),primary_checks=("latest",))
+        report={"matched":7,"requested":8,"publication_status":"WITHHELD",
+                "source_stop_reason":None,"companies":[]}
+        def audit(*args,checkpoint=None,**kwargs):
+            checkpoint(report)
+            return report
+        with patch("msk_ai_builder_diagnostics.audit_quarter_history",side_effect=audit) as run:
+            summary=_audit_staged_history(bank,result,"version",budget=120)
+        self.assertEqual(run.call_args.kwargs["initial_report"],None)
+        self.assertTrue(callable(run.call_args.kwargs["checkpoint"]))
+        bank.save_recovery_memory.assert_called_once_with("version",report)
+        self.assertEqual(summary["recovery_digest"],"checkpoint-digest")
+        self.assertEqual(summary["publication_status"],"WITHHELD")
+
+    def test_stored_recovery_checkpoint_rejects_missing_or_extra_records(self):
+        from msk_ai_builder_weekly_job import _stored_recovery_report
+        snapshot={"companies":[{"symbol":"ABC","isin":"INE000000001","scope":"consolidated",
+            "quarterly":[{"end":f"2025-0{i}-30"} for i in range(1,9)]}]}
+        records=[]
+        for i in range(1,9):
+            day=f"2025-0{i}-30"
+            records.append({"symbol":"ABC","isin":"INE000000001","scope":"consolidated",
+                "period":day,"publication_status":"WITHHELD",
+                "status":"LATEST_QUARTER_MATCHED_ONLY" if i==8 else "NOT_ATTEMPTED",
+                **({"document_sha256":"a"*64} if i==8 else {})})
+        stored={"publication_status":"WITHHELD","production_ready":False,
+            "requested":8,"matched":1,"records":records,"source_stop_reason":None}
+        report=_stored_recovery_report(snapshot,stored)
+        self.assertEqual(report["matched"],1)
+        self.assertEqual(report["companies"][0]["periods"]["2025-01-30"]["status"],"NOT_ATTEMPTED")
+        with self.assertRaises(BankError):
+            _stored_recovery_report(snapshot,{**stored,"records":records[:-1]})
+
     def test_default_disabled_without_database_or_provider(self):
         bank, refresh = Mock(), Mock()
         result = run_weekly_job(environ={}, bank_factory=bank, refresh=refresh)

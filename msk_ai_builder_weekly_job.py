@@ -13,6 +13,64 @@ STAGING_HISTORY_MIN_MATCHED = 140
 STAGING_HISTORY_REQUESTED = 160
 _MATCHED = frozenset(("LATEST_QUARTER_MATCHED_ONLY","HISTORICAL_QUARTER_MATCHED_ONLY"))
 
+WEEKLY_WORK_BUDGET_SECONDS = 840
+HISTORY_AUDIT_MAX_SECONDS = 600
+HISTORY_PERSISTENCE_MARGIN_SECONDS = 30
+
+
+def _remaining_history_budget(started, limit):
+    return max(0, min(HISTORY_AUDIT_MAX_SECONDS,
+        int(limit - (time.monotonic() - started) - HISTORY_PERSISTENCE_MARGIN_SECONDS)))
+
+
+def _stored_recovery_report(snapshot, stored):
+    """Rehydrate only identity-checked withheld diagnostics for a matching snapshot."""
+    companies=snapshot.get("companies")
+    records=stored.get("records")
+    if (not isinstance(companies,list) or not isinstance(records,list)
+            or stored.get("publication_status")!="WITHHELD"
+            or stored.get("production_ready") is not False
+            or stored.get("requested")!=len(companies)*8 or len(records)!=len(companies)*8):
+        raise BankError("RECOVERY_CHECKPOINT_INVALID")
+    by_key={}
+    for item in records:
+        if not isinstance(item,dict) or item.get("publication_status")!="WITHHELD":
+            raise BankError("RECOVERY_CHECKPOINT_INVALID")
+        key=tuple(item.get(k) for k in ("symbol","isin","scope","period"))
+        if any(not isinstance(v,str) or not v for v in key) or key in by_key:
+            raise BankError("RECOVERY_CHECKPOINT_IDENTITY")
+        by_key[key]=item
+    result=[]
+    for company in companies:
+        symbol,isin,scope=company["symbol"],company["isin"],company["scope"]
+        periods={}
+        for p in company["quarterly"]:
+            day=p["end"]
+            item=by_key.pop((symbol,isin,scope,day),None)
+            if item is None:
+                raise BankError("RECOVERY_CHECKPOINT_COVERAGE")
+            status=item.get("status")
+            if status in _MATCHED:
+                digest=item.get("document_sha256")
+                if not isinstance(digest,str) or len(digest)!=64 or any(c not in "0123456789abcdef" for c in digest):
+                    raise BankError("RECOVERY_CHECKPOINT_RECEIPT")
+                periods[day]={"symbol":symbol,"isin":isin,"scope":scope,"period":day,
+                    "status":status,"document_sha256":digest,"publication_status":"WITHHELD"}
+            elif status=="NOT_ATTEMPTED" or (isinstance(status,str) and status.isupper()
+                    and all(c.isalnum() or c=="_" for c in status) and 2<=len(status)<=120):
+                periods[day]={"status":status,"publication_status":"WITHHELD"}
+            else:
+                raise BankError("RECOVERY_CHECKPOINT_STATUS")
+        result.append({"symbol":symbol,"isin":isin,"scope":scope,
+            "periods":periods,"publication_status":"WITHHELD"})
+    if by_key:
+        raise BankError("RECOVERY_CHECKPOINT_EXTRA")
+    matched=sum(p["status"] in _MATCHED for c in result for p in c["periods"].values())
+    if stored.get("matched")!=matched:
+        raise BankError("RECOVERY_CHECKPOINT_COUNTS")
+    return {"requested":len(companies)*8,"matched":matched,"companies":result,
+        "publication_status":"WITHHELD","source_stop_reason":stored.get("source_stop_reason")}
+
 
 def accepted_internal_history(records, *, matched, requested, source_stop_reason=None):
     """Accept partial research coverage, not a partial request or source outage."""
@@ -38,7 +96,7 @@ def accepted_internal_history(records, *, matched, requested, source_stop_reason
     return sum(r["status"] in _MATCHED for r in records)==matched
 
 
-def _audit_staged_history(bank, result, version, *, budget):
+def _audit_staged_history(bank, result, version, *, budget, initial_report=None):
     """Persist staging diagnostics only, using the same reviewed adapters as CI."""
     from functools import partial
     from msk_ai_builder_diagnostics import audit_quarter_history
@@ -47,14 +105,23 @@ def _audit_staged_history(bank, result, version, *, budget):
     from msk_ai_builder_legacy_xml import verify_legacy_quarter, _download_diagnostic_xml
     from msk_ai_builder_historical_identity import (
         check_history_with_transition, historical_legacy_discovery, historical_legacy_verify)
+    checkpoint_digests=[]
+    def persist_checkpoint(report):
+        # Refuse to attach a checkpoint to a replacement head.
+        if bank.read_for_review()[0] != version:
+            raise BankError("RECOVERY_HEAD_CHANGED")
+        checkpoint_digests.append(bank.save_recovery_memory(version,report))
     report = audit_quarter_history(result.companies, result.primary_checks,
         verify=partial(check_history_with_transition,
             verify=partial(check_historical_quarter,archive=bank.archived_filing)),
         legacy_discover=partial(historical_legacy_discovery, discover=discover_legacy_quarter),
         legacy_verify=partial(historical_legacy_verify, verify=partial(verify_legacy_quarter,
             exchange_listing=fetch_legacy_listing, diagnostic_download=_download_diagnostic_xml)),
-        deadline_seconds=budget, environ={}, discovery_limit=0)
-    digest=bank.save_recovery_memory(version,report)
+        deadline_seconds=min(HISTORY_AUDIT_MAX_SECONDS,max(1,budget-HISTORY_PERSISTENCE_MARGIN_SECONDS)),
+        environ={}, discovery_limit=0, checkpoint=persist_checkpoint, initial_report=initial_report)
+    if not checkpoint_digests:
+        raise BankError("RECOVERY_CHECKPOINT_NOT_PERSISTED")
+    digest=checkpoint_digests[-1]
     records=[dict(obs,symbol=row["symbol"],isin=row["isin"],scope=row["scope"],period=period)
              for row in report.get("companies",[]) for period,obs in row["periods"].items()]
     accepted=accepted_internal_history(records,matched=report["matched"],requested=report["requested"],
@@ -85,6 +152,7 @@ def _resume_staged_history(bank, *, budget):
     if snapshot.get("publication_status") != "WITHHELD":
         raise BankError("RECOVERY_SNAPSHOT_INVALID")
     memory = bank.read_recovery_memory(version)
+    initial_report=None
     if memory is not None:
         digest, stored = memory
         if (stored.get("publication_status") == "WITHHELD"
@@ -98,6 +166,7 @@ def _resume_staged_history(bank, *, budget):
                     requested=stored.get("requested"),source_stop_reason=stored.get("source_stop_reason"))):
             return {"status":"ALREADY_ACCEPTED_PARTIAL_INTERNAL","matched":stored["matched"],
                     "requested":stored["requested"],"recovery_digest":digest,"publication_status":"WITHHELD"}
+        initial_report=_stored_recovery_report(snapshot,stored)
     started = time.monotonic()
     companies, checks = [], []
     expected = snapshot.get("companies")
@@ -133,7 +202,7 @@ def _resume_staged_history(bank, *, budget):
     if bank.read_for_review()[0] != version:
         return {"status":"RECOVERY_HEAD_CHANGED","publication_status":"WITHHELD"}
     return _audit_staged_history(bank,SimpleNamespace(companies=tuple(companies),
-        primary_checks=tuple(checks)),version,budget=min(240,remaining))
+        primary_checks=tuple(checks)),version,budget=remaining,initial_report=initial_report)
 
 
 def run_weekly_job(*, environ=None, bank_factory=build_weekly_bank, refresh=None,
@@ -155,8 +224,7 @@ def run_weekly_job(*, environ=None, bank_factory=build_weekly_bank, refresh=None
         result, version = stage_week(bank, once_per_week=True,
             quarter_verifier=partial(diagnose_quarter,archive=bank.archived_filing))
         if result.status=="INTERNAL_SECONDARY_STAGING" and version:
-            # Leave room for setup/cleanup in the existing 12-minute workflow.
-            budget=min(240,int(540-(time.monotonic()-started)))
+            budget=_remaining_history_budget(started,WEEKLY_WORK_BUDGET_SECONDS)
             if budget<1:
                 history={"status":"DEFERRED_BUDGET","publication_status":"WITHHELD"}
             else:
@@ -168,7 +236,7 @@ def run_weekly_job(*, environ=None, bank_factory=build_weekly_bank, refresh=None
         result, version = refresh(bank, once_per_week=True)
     if resume_history and refresh is None and result.status=="SKIPPED_ALREADY_REVIEWED":
         try:
-            history=_resume_staged_history(bank,budget=max(1,min(480,int(540-(time.monotonic()-started)))))
+            history=_resume_staged_history(bank,budget=_remaining_history_budget(started,WEEKLY_WORK_BUDGET_SECONDS))
         except Exception:
             history={"status":"AUDIT_OR_STORAGE_FAILED","publication_status":"WITHHELD"}
     return {
