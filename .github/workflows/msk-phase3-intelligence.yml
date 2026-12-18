@@ -1,0 +1,79 @@
+name: MSK Phase 3 Engineering Intelligence QA
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'engineering/**'
+      - '.github/workflows/msk-phase3-intelligence.yml'
+permissions:
+  contents: read
+jobs:
+  offline-engineering:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify offline engineering contracts without model keys
+        run: python -m unittest discover -s engineering -p 'test_*.py' -v
+  real-rootless-fixture:
+    # Hosted disposable runner only. Never run generated patches or private data here.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      MSK_PHASE3_HOST_SENTINEL: fixture-not-a-real-secret
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Prepare public disposable fixture image and verify rootless host
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v podman
+          test "$(id -u)" != 0
+          # Dedicated disposable GitHub VM. Delegate via a runtime unit drop-in,
+          # not SetUnitProperties (Delegate is rejected on this systemd version).
+          test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs
+          uid=$(id -u)
+          unit="user@${uid}.service"
+          # Do not restart a user manager that contains the current CI process.
+          if grep -Fq "/${unit}/" /proc/self/cgroup || grep -Eq "/user@${uid}\.service$" /proc/self/cgroup; then
+            echo "Refusing to restart the user manager containing this job" >&2
+            exit 1
+          fi
+          sudo install -d -m 0755 "/run/systemd/system/${unit}.d"
+          printf '[Service]\nDelegate=cpu cpuset io memory pids\n' | sudo tee "/run/systemd/system/${unit}.d/99-msk-delegate.conf" >/dev/null
+          sudo systemctl daemon-reload
+          sudo loginctl enable-linger "$(id -un)"
+          sudo systemctl restart "$unit"
+          export XDG_RUNTIME_DIR="/run/user/${uid}"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          test -S "$XDG_RUNTIME_DIR/bus"
+          printf 'XDG_RUNTIME_DIR=%s\nDBUS_SESSION_BUS_ADDRESS=%s\n' "$XDG_RUNTIME_DIR" "$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
+          test "$(podman --remote=false info --format '{{.Host.Security.Rootless}}')" = true
+          controllers="$(podman --remote=false info --format '{{range .Host.CgroupControllers}}{{.}} {{end}}')"
+          echo "Rootless controllers: $controllers"
+          for controller in cpu memory pids; do
+            grep -qw "$controller" <<< "$controllers"
+          done
+          podman --remote=false pull docker.io/library/python:3.11-slim
+          image="$(podman --remote=false image inspect --format '{{.Id}}' docker.io/library/python:3.11-slim)"
+          image="sha256:${image#sha256:}"
+          [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "Fixture image ID: $image"
+          printf 'MSK_PHASE3_PODMAN_IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
+      - name: Run actual isolated baseline, repair and independent fixture suite
+        run: systemd-run --user --scope -p Delegate=yes -- python -m unittest discover -s engineering -p 'test_rootless_acceptance.py' -v
