@@ -204,6 +204,11 @@ def encode_recovery_memory(report, snapshot):
             else:
                 reason=_history_reason(obs)
                 item.update(reason_code=reason,route=history_recovery_route(reason))
+            for field in ("pending_sha256", "revision_sha256", "mismatch_sha256"):
+                if field in obs:
+                    if not _RECOVERY_DIGEST.fullmatch(obs[field]):
+                        raise BankError("RECOVERY_RECEIPT")
+                    item[field]=obs[field]
             trace=obs.get("recovery_retry")
             item["retry_attempted"]=isinstance(trace,dict)
             if isinstance(trace,dict):
@@ -333,7 +338,7 @@ class WeeklyResearchBank:
         # Internal recovery only; stale evidence can identify incumbents, never serve customers.
         return self._read_head(now=now,allow_stale=True)
 
-    def save_recovery_memory(self,version,report):
+    def save_recovery_memory(self,version,report,*,expected_digest=None):
         """Explicit staging-only persistence. Never changes the research head."""
         if not isinstance(version,str) or not _RECOVERY_DIGEST.fullmatch(version):
             raise BankError("RECOVERY_VERSION")
@@ -343,9 +348,20 @@ class WeeklyResearchBank:
             if row is None or sha256(row[0].encode()).hexdigest()!=version:
                 raise BankError("RECOVERY_SNAPSHOT_MISSING_OR_CORRUPT")
             digest,raw=encode_recovery_memory(report,json.loads(row[0]))
+            head=conn.execute("SELECT version FROM msk_builder_research.head WHERE id=1 FOR UPDATE").fetchone()
+            if not head or head[0]!=version:
+                raise BankError("RECOVERY_HEAD_CHANGED")
             conn.execute(_RECOVERY_SCHEMA)
-            conn.execute("""INSERT INTO msk_builder_research.recovery_memory(snapshot_version,digest,payload)
-                VALUES(%s,%s,%s) ON CONFLICT(snapshot_version,digest) DO NOTHING""",(version,digest,raw))
+            current=conn.execute("""SELECT digest FROM msk_builder_research.recovery_memory
+                WHERE snapshot_version=%s ORDER BY created_at DESC,digest DESC LIMIT 1""",(version,)).fetchone()
+            previous=current[0] if current else None
+            if previous==digest:
+                return digest
+            if previous!=expected_digest:
+                raise BankError("RECOVERY_CONCURRENT_UPDATE")
+            conn.execute("""INSERT INTO msk_builder_research.recovery_memory(snapshot_version,digest,payload,created_at)
+                VALUES(%s,%s,%s,clock_timestamp()) ON CONFLICT(snapshot_version,digest)
+                DO UPDATE SET created_at=clock_timestamp()""",(version,digest,raw))
         return digest
 
     def read_recovery_memory(self,version):

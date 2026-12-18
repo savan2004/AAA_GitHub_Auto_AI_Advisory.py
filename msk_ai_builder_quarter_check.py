@@ -83,13 +83,19 @@ def _check_quarter(member, evidence, *, period_end, listing, download, clock, au
         "secondary_profit_cr": str(period.profit_cr),
         "publication_status": "WITHHELD",
     }
+    from msk_ai_builder_bank import filing_reference_key
+    revision=filing_reference_key(ref)[0]
     if audit is not None:
         audit(observation)
     if (comparable_revenue <= 0
             or abs(comparable_revenue - reported_revenue) > Decimal("0.51")
             or abs(result.profit_cr - Decimal(str(period.profit_cr))) > Decimal("0.51")):
-        raise EvidenceError("QUARTER_CHECK_VALUE_MISMATCH")
-    return {"symbol": member.symbol, "isin": member.isin,
+        error=EvidenceError("QUARTER_CHECK_VALUE_MISMATCH")
+        error.mismatch_sha256=result.digest
+        error.revision_sha256=revision
+        raise error
+    return {"revision_sha256": revision,
+            "symbol": member.symbol, "isin": member.isin,
             "period": period.end.isoformat(), "scope": evidence.scope,
             "filing_url": ref.url, "document_sha256": result.digest,
             "broadcast_at": ref.broadcast_at.isoformat(),

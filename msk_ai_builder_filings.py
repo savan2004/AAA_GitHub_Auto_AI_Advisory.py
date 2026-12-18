@@ -346,12 +346,14 @@ def extract_quarter(document, member, *, expected_end, now, scope="standalone"):
         # secondary vendor may report sales net of excise, but this adjustment
         # is allowed only if the audited financial table reconciles that exact
         # excise line to its other-expenses subtotal in BOTH source columns.
-        excise_rows=[row for row in rows if any(_label(c)=="excise duty"
+        excise_labels={"excise duty", "excise duty recovered"}
+        excise_rows=[row for row in rows if any(_label(c) in excise_labels
                                                   for c in row[:2])]
         if excise_rows:
             if len(excise_rows)!=1:
                 raise EvidenceError("EXCISE_AMBIGUOUS")
-            duties=_one(rows,"Excise Duty",columns=2)
+            label=next(c for c in excise_rows[0][:2] if _label(c) in excise_labels)
+            duties=_one(rows,label,columns=2)
             other=_one(rows,"Other Expenses",columns=2)
             subtotal=_one(rows,"Total other expenses",columns=2)
             columns=reconciliation_columns((duties,other,subtotal))
