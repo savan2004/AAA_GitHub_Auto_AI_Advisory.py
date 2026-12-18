@@ -439,7 +439,7 @@ def build_historical_recovery_queue(rows):
 def audit_quarter_history(companies, latest_checks, *, verify=None,
                           deadline_seconds=300, clock=None, checkpoint=None, legacy_discover=None, legacy_verify=None,
                           retry_limit=6, discovery_limit=6, environ=None,
-                          issuer_discover=None, ai_discover=None):
+                          issuer_discover=None, ai_discover=None, initial_report=None):
     """Exercise missing primary periods, newest first across all selected issuers.
 
     Keep the already matched latest quarter; never re-fetch it. Failures and
@@ -483,6 +483,52 @@ def audit_quarter_history(companies, latest_checks, *, verify=None,
                 "status":"NOT_ATTEMPTED","publication_status":"WITHHELD"} for d in quarters},
             "publication_status":"WITHHELD"}
         rows[c.member.symbol]["periods"][quarters[-1].isoformat()]=obs
+    if initial_report is not None:
+        if (not isinstance(initial_report,dict)
+                or initial_report.get("publication_status")!="WITHHELD"
+                or initial_report.get("requested")!=len(companies)*8
+                or not isinstance(initial_report.get("companies"),list)):
+            raise EvidenceError("HISTORY_CHECKPOINT_INVALID")
+        saved_rows={r.get("symbol"):r for r in initial_report["companies"] if isinstance(r,dict)}
+        if len(saved_rows)!=len(initial_report["companies"]) or set(saved_rows)!={c.member.symbol for c in companies}:
+            raise EvidenceError("HISTORY_CHECKPOINT_IDENTITY")
+        for c in companies:
+            saved=saved_rows[c.member.symbol]
+            quarters=tuple(p.end for p in c.evidence.quarterly)
+            periods=saved.get("periods")
+            if ((saved.get("isin"),saved.get("scope"),saved.get("publication_status"))
+                    !=(c.member.isin,c.evidence.scope,"WITHHELD")
+                    or not isinstance(periods,dict) or set(periods)!={p.isoformat() for p in quarters}):
+                raise EvidenceError("HISTORY_CHECKPOINT_IDENTITY")
+            latest_saved=periods[quarters[-1].isoformat()]
+            if (not matched(latest_saved,c,quarters[-1],"LATEST_QUARTER_MATCHED_ONLY")
+                    or latest_saved.get("document_sha256")!=latest[c.member.symbol].get("document_sha256")):
+                raise EvidenceError("HISTORY_CHECKPOINT_LATEST_REVISION")
+            for period in quarters[:-1]:
+                key=period.isoformat()
+                item=periods[key]
+                if not isinstance(item,dict):
+                    raise EvidenceError("HISTORY_CHECKPOINT_INVALID")
+                status=item.get("status")
+                if item.get("publication_status")!="WITHHELD" or not isinstance(status,str):
+                    raise EvidenceError("HISTORY_CHECKPOINT_INVALID")
+                if status=="HISTORICAL_QUARTER_MATCHED_ONLY":
+                    if not matched(item,c,period,status):
+                        raise EvidenceError("HISTORY_CHECKPOINT_RECEIPT")
+                    rows[c.member.symbol]["periods"][key]=item
+                elif status=="NOT_ATTEMPTED":
+                    rows[c.member.symbol]["periods"][key]={"status":status,"publication_status":"WITHHELD"}
+                elif status not in _HISTORY_MATCHES and re.fullmatch(r"[A-Z][A-Z0-9_]{1,119}",status):
+                    rows[c.member.symbol]["periods"][key]={"status":status,"publication_status":"WITHHELD"}
+                else:
+                    raise EvidenceError("HISTORY_CHECKPOINT_STATUS")
+        actual_matched=sum(p["status"] in _HISTORY_MATCHES for r in rows.values() for p in r["periods"].values())
+        if initial_report.get("matched")!=actual_matched:
+            raise EvidenceError("HISTORY_CHECKPOINT_COUNTS")
+        stopped=initial_report.get("source_stop_reason")
+        if isinstance(stopped,str) and re.fullmatch(
+                r"(?:FILING_METADATA_(?:SESSION_)?HTTP_|LEGACY_METADATA_(?:SESSION_)?HTTP_|FILING_HTTP_)(?:401|403|429)",stopped):
+            stop_reason=stopped
     def snapshot():
         result=list(rows.values())
         count=sum(p["status"] in ("LATEST_QUARTER_MATCHED_ONLY","HISTORICAL_QUARTER_MATCHED_ONLY")
@@ -499,6 +545,8 @@ def audit_quarter_history(companies, latest_checks, *, verify=None,
                     "corporate actions","completed-session price reconciliation","independent review and release approval"]}
     if checkpoint:
         checkpoint(snapshot())
+    if stop_reason is not None:
+        return snapshot()
     def observe(c,period):
         try:
             obs=verify(c.member,c.evidence,period_end=period)
@@ -553,6 +601,9 @@ def audit_quarter_history(companies, latest_checks, *, verify=None,
             if clock()-started>=deadline_seconds:
                 return snapshot()
             period=c.evidence.quarterly[-offset].end
+            prior=rows[c.member.symbol]["periods"][period.isoformat()]
+            if prior["status"] in _HISTORY_MATCHES:
+                continue
             obs=observe(c,period)
             rows[c.member.symbol]["periods"][period.isoformat()]=obs
             blocked=source_blocked(obs)
