@@ -244,7 +244,7 @@ class MagazineMonthlyTests(unittest.TestCase):
         master_path = repo / manifest["design_master"]
         master_bytes = master_path.read_bytes()
         git_blob_sha = hashlib.sha1(
-            b"blob " + str(len(master_bytes)).encode("ascii") + b"\\0" + master_bytes
+            b"blob " + str(len(master_bytes)).encode("ascii") + b"\0" + master_bytes
         ).hexdigest()
         self.assertEqual(manifest["design_master_sha"], git_blob_sha)
         master = load_master(master_path)
