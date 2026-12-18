@@ -50,14 +50,20 @@ def _stored_recovery_report(snapshot, stored):
             if item is None:
                 raise BankError("RECOVERY_CHECKPOINT_COVERAGE")
             status=item.get("status")
-            if status in _MATCHED:
+            if status=="LATEST_QUARTER_MATCHED_ONLY" and day==company["quarterly"][-1]["end"]:
                 digest=item.get("document_sha256")
                 if not isinstance(digest,str) or len(digest)!=64 or any(c not in "0123456789abcdef" for c in digest):
                     raise BankError("RECOVERY_CHECKPOINT_RECEIPT")
                 periods[day]={"symbol":symbol,"isin":isin,"scope":scope,"period":day,
                     "status":status,"document_sha256":digest,"publication_status":"WITHHELD"}
-            elif status=="NOT_ATTEMPTED" or (isinstance(status,str) and status.isupper()
-                    and all(c.isalnum() or c=="_" for c in status) and 2<=len(status)<=120):
+            elif status=="HISTORICAL_QUARTER_MATCHED_ONLY" and day!=company["quarterly"][-1]["end"]:
+                digest=item.get("document_sha256")
+                if not isinstance(digest,str) or len(digest)!=64 or any(c not in "0123456789abcdef" for c in digest):
+                    raise BankError("RECOVERY_CHECKPOINT_RECEIPT")
+                periods[day]={"symbol":symbol,"isin":isin,"scope":scope,"period":day,
+                    "status":status,"document_sha256":digest,"publication_status":"WITHHELD"}
+            elif status=="NOT_ATTEMPTED" or (isinstance(status,str) and status not in _MATCHED
+                    and status.isupper() and all(c.isalnum() or c=="_" for c in status) and 2<=len(status)<=120):
                 periods[day]={"status":status,"publication_status":"WITHHELD"}
             else:
                 raise BankError("RECOVERY_CHECKPOINT_STATUS")
