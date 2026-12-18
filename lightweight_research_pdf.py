@@ -130,17 +130,17 @@ def build_single_page_research_pdf(symbol: str, output_path: str, *, central_evi
         t, fv, rk, sc = R["t"], R["fv"], R["rk"], R["sc"]
         stm = R.get("stm") or {}
         styles = {
-            "title": ParagraphStyle("sp_title", fontName="Helvetica-Bold", fontSize=15, leading=17, textColor=colors.white),
-            "sub": ParagraphStyle("sp_sub", fontName="Helvetica", fontSize=7, leading=9, textColor=colors.HexColor("#DCE7F2")),
-            "h": ParagraphStyle("sp_h", fontName="Helvetica-Bold", fontSize=8, leading=9, textColor=NAVY),
-            "body": ParagraphStyle("sp_body", fontName="Helvetica", fontSize=6.5, leading=8, textColor=INK),
-            "small": ParagraphStyle("sp_small", fontName="Helvetica", fontSize=5.6, leading=6.7, textColor=MUTED),
-            "right": ParagraphStyle("sp_right", fontName="Helvetica-Bold", fontSize=8, leading=9, alignment=TA_RIGHT, textColor=colors.white),
-            "th": ParagraphStyle("sp_th", fontName="Helvetica-Bold", fontSize=6, leading=7, textColor=colors.white),
-            "cell": ParagraphStyle("sp_cell", fontName="Helvetica", fontSize=6, leading=7, textColor=INK),
-            "cellb": ParagraphStyle("sp_cellb", fontName="Helvetica-Bold", fontSize=6, leading=7, textColor=INK),
+            "title": ParagraphStyle("sp_title", fontName=rg.BOLD, fontSize=15, leading=17, textColor=colors.white),
+            "sub": ParagraphStyle("sp_sub", fontName=rg.FONT, fontSize=7, leading=9, textColor=colors.HexColor("#DCE7F2")),
+            "h": ParagraphStyle("sp_h", fontName=rg.BOLD, fontSize=8, leading=9, textColor=NAVY),
+            "body": ParagraphStyle("sp_body", fontName=rg.FONT, fontSize=6.5, leading=8, textColor=INK),
+            "small": ParagraphStyle("sp_small", fontName=rg.FONT, fontSize=5.6, leading=6.7, textColor=MUTED),
+            "right": ParagraphStyle("sp_right", fontName=rg.BOLD, fontSize=8, leading=9, alignment=TA_RIGHT, textColor=colors.white),
+            "th": ParagraphStyle("sp_th", fontName=rg.BOLD, fontSize=6, leading=7, textColor=colors.white),
+            "cell": ParagraphStyle("sp_cell", fontName=rg.FONT, fontSize=6, leading=7, textColor=INK),
+            "cellb": ParagraphStyle("sp_cellb", fontName=rg.BOLD, fontSize=6, leading=7, textColor=INK),
         }
-        P = lambda value, style="body": Paragraph(str(value), styles[style])
+        P = lambda value, style="body": Paragraph(rg._rs(str(value)), styles[style])
         story = []
 
         banner = Table([[
