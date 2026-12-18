@@ -1,11 +1,12 @@
 """Offline acceptance for the chart-free single-page MSK research PDF."""
 import tempfile
+import threading
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 from pypdf import PdfReader
 
-import report_generator as rg
 from lightweight_research_pdf import build_single_page_research_pdf
 
 
@@ -41,14 +42,40 @@ def sample_report():
     }
 
 
+def fake_modules(report=None, inputs=None):
+    rg = types.ModuleType("report_generator")
+    rg._REPORT_GENERATION_LOCK = threading.Lock()
+    rg._find_peers = lambda *_a, **_k: (None, [])
+    rg.collect_inputs = lambda *_a, **_k: inputs if inputs is not None else {
+        "df": list(range(200)), "stm": (report or sample_report())["stm"]}
+    rg.build_setup_charts = lambda *_a, **_k: "chart-should-be-skipped"
+    rg.render_quarterly_chart = lambda *_a, **_k: "chart-should-be-skipped"
+    rg.charts = types.SimpleNamespace(**{
+        name: (lambda *_a, **_k: "chart-should-be-skipped")
+        for name in ("chart_technical", "chart_relative_and_drawdown", "chart_scorecard",
+                     "chart_financials", "chart_shareholding")
+    })
+    def assemble(_inputs, use_ai=False):
+        assert use_ai is False
+        assert rg.build_setup_charts() is None
+        assert rg.charts.chart_technical() is None
+        return report or sample_report()
+    rg.assemble = assemble
+    sector = types.ModuleType("nifty500_collector")
+    sector.get_stock_sector = lambda _symbol: "Industrials"
+    return rg, sector
+
+
 class SinglePageResearchPDF(unittest.TestCase):
+    def run_with_fakes(self, report=None, inputs=None, output=None):
+        rg, sector = fake_modules(report, inputs)
+        with patch.dict("sys.modules", {"report_generator": rg, "nifty500_collector": sector}):
+            return build_single_page_research_pdf("TESTCO", output)
+
     def test_generates_exactly_one_chart_free_pdf_with_sources_and_digest(self):
-        report = sample_report()
         with tempfile.TemporaryDirectory() as tmp:
             output = str(Path(tmp) / "report.pdf")
-            with patch.object(rg, "collect_inputs", return_value={"df": list(range(200)), "stm": report["stm"]}), \
-                 patch.object(rg, "assemble", return_value=report):
-                meta = build_single_page_research_pdf("TESTCO", output)
+            meta = self.run_with_fakes(output=output)
             reader = PdfReader(output, strict=True)
             self.assertEqual(len(reader.pages), 1)
             text = reader.pages[0].extract_text()
@@ -63,22 +90,25 @@ class SinglePageResearchPDF(unittest.TestCase):
         report = sample_report()
         report["filing_evidence"] = {"status": "mismatch"}
         with tempfile.TemporaryDirectory() as tmp:
-            with patch.object(rg, "collect_inputs", return_value={"df": list(range(200)), "stm": report["stm"]}), \
-                 patch.object(rg, "assemble", return_value=report):
+            rg, sector = fake_modules(report)
+            with patch.dict("sys.modules", {"report_generator": rg, "nifty500_collector": sector}):
                 with self.assertRaisesRegex(ValueError, "quarter_filing_mismatch"):
                     build_single_page_research_pdf("TESTCO", str(Path(tmp) / "report.pdf"))
 
     def test_rejects_insufficient_price_and_statement_coverage_before_assembly(self):
-        for df, stm, reason in [
-            ([], sample_report()["stm"], "need_200_completed_price_sessions"),
-            (object(), {"years": [], "quarters": []}, "need_three_verified_annual_statements"),
+        for inputs, reason in [
+            ({"df": [], "stm": sample_report()["stm"]}, "need_200_completed_price_sessions"),
+            ({"df": list(range(200)), "stm": {"years": [], "quarters": []}},
+             "need_three_verified_annual_statements"),
         ]:
             with tempfile.TemporaryDirectory() as tmp:
-                with patch.object(rg, "collect_inputs", return_value={"df": df, "stm": stm}), \
-                     patch.object(rg, "assemble") as assemble:
+                rg, sector = fake_modules(inputs=inputs)
+                called = []
+                rg.assemble = lambda *_a, **_k: called.append(True)
+                with patch.dict("sys.modules", {"report_generator": rg, "nifty500_collector": sector}):
                     with self.assertRaisesRegex(ValueError, reason):
                         build_single_page_research_pdf("TESTCO", str(Path(tmp) / "report.pdf"))
-                    assemble.assert_not_called()
+                self.assertEqual(called, [])
 
 
 if __name__ == "__main__":
