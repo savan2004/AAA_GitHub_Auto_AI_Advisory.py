@@ -6,7 +6,7 @@
   "page_count": 16,
   "page_size": "A4 portrait",
   "financial_evidence_status": "WITHHELD",
-  "source_package_status": "NOT_FOUND_IN_LIBRARY",
+  "source_package_status": "PRESENT_RAW_BYTES_UNAVAILABLE",
   "source_handoff": {
     "status": "MISSING",
     "approved_source_message_id": null,
@@ -208,5 +208,12 @@
     "No market values, issuer figures, rankings, event dates or charts are asserted.",
     "Do not mark a page complete until its original dated primary-source evidence and page-specific content are reviewed.",
     "Do not overwrite this issue or any prior monthly issue."
-  ]
+  ],
+  "source_package": {
+    "path": "/AiAutoUpdate Channel/MSK_Magazine_Design3_MONTHLY_MASTER.zip",
+    "size_bytes": 1291882,
+    "raw_bytes_access": "DENIED",
+    "sha256": null,
+    "role": "DESIGN_TEMPLATE_ONLY"
+  }
 }
