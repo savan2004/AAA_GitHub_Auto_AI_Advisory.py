@@ -507,7 +507,9 @@ def audit_quarter_history(companies, latest_checks, *, verify=None,
             for period in quarters[:-1]:
                 key=period.isoformat()
                 item=periods[key]
-                status=item.get("status") if isinstance(item,dict) else None
+                if not isinstance(item,dict):
+                    raise EvidenceError("HISTORY_CHECKPOINT_INVALID")
+                status=item.get("status")
                 if item.get("publication_status")!="WITHHELD" or not isinstance(status,str):
                     raise EvidenceError("HISTORY_CHECKPOINT_INVALID")
                 if status=="HISTORICAL_QUARTER_MATCHED_ONLY":
@@ -516,7 +518,7 @@ def audit_quarter_history(companies, latest_checks, *, verify=None,
                     rows[c.member.symbol]["periods"][key]=item
                 elif status=="NOT_ATTEMPTED":
                     rows[c.member.symbol]["periods"][key]={"status":status,"publication_status":"WITHHELD"}
-                elif re.fullmatch(r"[A-Z][A-Z0-9_]{1,119}",status):
+                elif status not in _HISTORY_MATCHES and re.fullmatch(r"[A-Z][A-Z0-9_]{1,119}",status):
                     rows[c.member.symbol]["periods"][key]={"status":status,"publication_status":"WITHHELD"}
                 else:
                     raise EvidenceError("HISTORY_CHECKPOINT_STATUS")
