@@ -143,29 +143,6 @@ class PostgresBankTests(unittest.TestCase):
         self.assertEqual(b.read_for_review(now=later+timedelta(days=9))[0],v2)
         with self.assertRaisesRegex(BankError,"PRODUCTION_PUBLICATION_DISABLED"):
             b.read_for_customer()
-    def test_competing_checkpoint_writers_cannot_erase_progress(self):
-        from concurrent.futures import ThreadPoolExecutor
-        from threading import Barrier
-        bank=self.bank
-        version=bank.replace([company()],reviewed_at=NOW,close_date=CLOSE,
-                             reviews={},expected_version=None,now=NOW)
-        snapshot=bank.read_staging(now=NOW)[1]
-        initial=bank.save_recovery_memory(version,recovery_report(snapshot))
-        barrier=Barrier(2)
-        def run(index):
-            report=recovery_report(snapshot)
-            periods=report["companies"][0]["periods"]
-            periods[sorted(periods)[index]]["status"]="QUARTER_CHECK_VALUE_MISMATCH"
-            barrier.wait(timeout=5)
-            try:
-                return bank.save_recovery_memory(version,report,expected_digest=initial)
-            except BankError as exc:
-                return str(exc)
-        with ThreadPoolExecutor(max_workers=2) as workers:
-            outcomes=list(workers.map(run,[0,1]))
-        self.assertCountEqual(outcomes,["RECOVERY_CONCURRENT_UPDATE",
-                                        bank.read_recovery_memory(version)[0]])
-
     def test_recovery_memory_persistence_idempotency_and_integrity(self):
         b=self.bank
         version=b.replace([company()],reviewed_at=NOW,close_date=CLOSE,

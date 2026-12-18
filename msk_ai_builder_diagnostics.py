@@ -264,8 +264,6 @@ _TRANSIENT_RECOVERY = frozenset(("HISTORICAL_PROVIDER_UNAVAILABLE","FILING_METAD
 
 def history_recovery_route(reason):
     """Route by failed contract, not by a stock name or a guessed diagnosis."""
-    if reason == "REVALIDATION_PENDING":
-        return "REVALIDATE_ARCHIVE"
     if reason == "NOT_ATTEMPTED":
         return "PENDING_FIRST_ATTEMPT"
     if reason in _TRANSIENT_RECOVERY or re.fullmatch(r"(?:FILING_METADATA_HTTP_|FILING_HTTP_|LEGACY_METADATA_HTTP_)(?:500|502|503|504)",reason):
@@ -293,8 +291,6 @@ def _history_reason(obs):
         code=legacy.get("status") if isinstance(legacy,dict) else None
     if not isinstance(code,str) or code == "LEGACY_REFERENCES_DISCOVERED_ONLY":
         code=obs.get("status","UNRECOGNIZED_EVIDENCE_ERROR")
-    if code in ("REVALIDATION_PENDING","SOURCE_REVISION_REVIEW_REQUIRED"):
-        return code
     return classify_failure(code)["reason_code"]
 
 
@@ -441,10 +437,10 @@ def build_historical_recovery_queue(rows):
 
 
 def audit_quarter_history(companies, latest_checks, *, verify=None,
-                          deadline_seconds=300, clock=None, checkpoint=None, prior_records=None, legacy_discover=None, legacy_verify=None,
+                          deadline_seconds=300, clock=None, checkpoint=None, legacy_discover=None, legacy_verify=None,
                           retry_limit=6, discovery_limit=6, environ=None,
                           issuer_discover=None, ai_discover=None):
-    """Prioritize untouched periods, then failures, then fresh receipt checks.
+    """Exercise missing primary periods, newest first across all selected issuers.
 
     Keep the already matched latest quarter; never re-fetch it. Failures and
     unattempted periods are explicit. A full numerical match is still not
@@ -487,45 +483,6 @@ def audit_quarter_history(companies, latest_checks, *, verify=None,
                 "status":"NOT_ATTEMPTED","publication_status":"WITHHELD"} for d in quarters},
             "publication_status":"WITHHELD"}
         rows[c.member.symbol]["periods"][quarters[-1].isoformat()]=obs
-    # Memory orders work only. A stored match remains pending until the
-    # current exchange revision, archived bytes and numeric checks pass again.
-    work=[(c,c.evidence.quarterly[-offset].end)
-          for offset in range(2,9) for c in companies]
-    if prior_records is not None:
-        expected={(c.member.symbol,c.member.isin,c.evidence.scope,p.end.isoformat())
-                  for c in companies for p in c.evidence.quarterly}
-        for old in prior_records:
-            key=tuple(old.get(k) for k in ("symbol","isin","scope","period"))
-            if key not in expected or old.get("publication_status")!="WITHHELD":
-                raise EvidenceError("HISTORY_MEMORY_IDENTITY")
-            expected.remove(key)
-            symbol,_,_,day=key
-            periods=rows[symbol]["periods"]
-            if periods[day]["status"]=="LATEST_QUARTER_MATCHED_ONLY":
-                continue
-            status=old["status"]
-            item={"status":status,"publication_status":"WITHHELD"}
-            if status in _HISTORY_MATCHES or "pending_sha256" in old:
-                digest=old.get("document_sha256",old.get("pending_sha256"))
-                if not isinstance(digest,str) or not re.fullmatch("[0-9a-f]{64}",digest):
-                    raise EvidenceError("HISTORY_MEMORY_DIGEST")
-                item["pending_sha256"]=digest
-                if status in _HISTORY_MATCHES:
-                    item["status"]="REVALIDATION_PENDING"
-                if "revision_sha256" in old:
-                    item["revision_sha256"]=old["revision_sha256"]
-            elif "mismatch_sha256" in old:
-                item.update(mismatch_sha256=old["mismatch_sha256"],revision_sha256=old["revision_sha256"])
-            periods[day]=item
-        if expected:
-            raise EvidenceError("HISTORY_MEMORY_COVERAGE")
-        def priority(pair):
-            company,day=pair
-            item=rows[company.member.symbol]["periods"][day.isoformat()]
-            if item["status"]=="NOT_ATTEMPTED":
-                return 0
-            return 2 if "pending_sha256" in item else 1
-        work.sort(key=priority)
     def snapshot():
         result=list(rows.values())
         count=sum(p["status"] in ("LATEST_QUARTER_MATCHED_ONLY","HISTORICAL_QUARTER_MATCHED_ONLY")
@@ -540,7 +497,7 @@ def audit_quarter_history(companies, latest_checks, *, verify=None,
                 "recovery_queue":build_historical_recovery_queue(result),
                 "remaining_release_gates":["five annual primary periods","valuation and risk",
                     "corporate actions","completed-session price reconciliation","independent review and release approval"]}
-    if checkpoint and prior_records is None:
+    if checkpoint:
         checkpoint(snapshot())
     def observe(c,period):
         try:
@@ -551,8 +508,6 @@ def audit_quarter_history(companies, latest_checks, *, verify=None,
             diagnostic=classify_failure(exc)
             obs={"status":diagnostic["reason_code"],"stage":diagnostic["stage"],
                  "next_action":diagnostic["next_action"],"publication_status":"WITHHELD"}
-            if str(exc)=="QUARTER_CHECK_VALUE_MISMATCH" and hasattr(exc,"mismatch_sha256"):
-                obs.update(mismatch_sha256=exc.mismatch_sha256,revision_sha256=exc.revision_sha256)
             if legacy_discover and period<date(2025,3,31) and str(exc)=="FILING_METADATA_COVERAGE":
                 try:
                     discovery=legacy_discover(c.member,c.evidence,period_end=period)
@@ -592,34 +547,25 @@ def audit_quarter_history(companies, latest_checks, *, verify=None,
             stop_reason="CONSECUTIVE_SOURCE_FAILURES"
             return True
         return False
-    for c,period in work:
-        if clock()-started>=deadline_seconds:
-            return snapshot()
-        periods=rows[c.member.symbol]["periods"]
-        prior=periods[period.isoformat()]
-        obs=observe(c,period)
-        if "pending_sha256" in prior:
-            if obs["status"] in _HISTORY_MATCHES:
-                if (obs["document_sha256"]!=prior["pending_sha256"] or
-                    ("revision_sha256" in prior and prior["revision_sha256"]!=obs.get("revision_sha256"))):
-                    obs={"status":"SOURCE_REVISION_REVIEW_REQUIRED","publication_status":"WITHHELD"}
-            if obs["status"] not in _HISTORY_MATCHES:
-                obs.update({k:prior[k] for k in ("pending_sha256","revision_sha256") if k in prior})
-        elif "mismatch_sha256" in prior and "mismatch_sha256" not in obs and obs["status"] not in _HISTORY_MATCHES:
-            obs.update(mismatch_sha256=prior["mismatch_sha256"],revision_sha256=prior["revision_sha256"])
-        periods[period.isoformat()]=obs
-        blocked=source_blocked(obs)
-        if checkpoint:
-            checkpoint(snapshot())
-        if blocked:
-            return snapshot()
+    # Round robin by period avoids spending the whole budget on one issuer.
+    for offset in range(2,9):
+        for c in companies:
+            if clock()-started>=deadline_seconds:
+                return snapshot()
+            period=c.evidence.quarterly[-offset].end
+            obs=observe(c,period)
+            rows[c.member.symbol]["periods"][period.isoformat()]=obs
+            blocked=source_blocked(obs)
+            if checkpoint:
+                checkpoint(snapshot())
+            if blocked:
+                return snapshot()
     # A single bounded second pass, only for transient source failures.
     # No automatic alias, numerical override, rate-limit bypass or paid provider.
     # Verified work is never fetched again; unresolved errors remain in the queue.
     by_symbol={c.member.symbol:c for c in companies}
     for item in [q for q in build_historical_recovery_queue(list(rows.values()))["items"]
-                 if q["automatic_retry_eligible"] and "pending_sha256" not in
-                 rows[q["symbol"]]["periods"][q["period"]]][:retry_limit]:
+                 if q["automatic_retry_eligible"]][:retry_limit]:
         if clock()-started>=deadline_seconds:
             break
         c=by_symbol[item["symbol"]]
