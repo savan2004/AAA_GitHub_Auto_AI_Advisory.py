@@ -1,0 +1,346 @@
+{
+  "issue": "2026-12",
+  "created_at_ist": "2026-12-01T09:13:00+05:30",
+  "kickoff_first_monday_ist": "2026-12-07",
+  "status": "INITIALIZED_DATA_WITHHELD",
+  "design_reference": {
+    "master_json": "docs/msk_magazine/LOCKED_DESIGN3_INDEX_MASTER.json",
+    "master_blob_sha": "773bc3e05828a367ccd65b14542d81b76353925d",
+    "master_markdown": "docs/msk_magazine/FINAL_DESIGN3_MONTHLY_MASTER.md",
+    "master_markdown_blob_sha": "6141639c0220d53bf92ba7dc02476ea66182bbc7",
+    "reference_sha256": "b9150ad0666eaadda2ef1fa8a4415de14bf10b5eeb5a62f69ff5cd93b07e8dca",
+    "source_package_retrievable": false,
+    "original_logo_verified": false,
+    "logo_asset": {
+      "available": true,
+      "name": "MSK Monthly Outlook Growth Logo.png",
+      "library_file_id": "file_000000009c1c82118d504c63719a4436",
+      "sha256": "b0bbf2dcb84149d454445dc3cf2e486c88123c4fa98431f4f59fa40f70198152",
+      "size_bytes": 523491,
+      "dimensions_px": [
+        1448,
+        1086
+      ],
+      "visually_inspected": true,
+      "exact_package_parity_verified": false
+    },
+    "source_package_library_entry_found": true,
+    "source_package_file_id": "file_0000000026908211b5bb51da7c5c2ed1",
+    "source_package_version": 3,
+    "source_package_size_bytes": 1291882,
+    "source_package_raw_bytes_accessible": false,
+    "source_package_materialization_blocker": "This Project file does not have an authorized raw-byte materialization path.",
+    "reference_pdf_library_file_id": "file_000000009d7482118ef5167f43b52315",
+    "reference_pdf_page_count": 16,
+    "reference_pdf_cover_page_visually_inspected": true,
+    "reference_pdf_full_page_visual_review_completed": false
+  },
+  "handoff": {
+    "status": "BLOCKED_MSK5",
+    "source_project": "AiAutoUpdate",
+    "source_message_id": null,
+    "as_of": null,
+    "published_at": null,
+    "approval_timestamp": null,
+    "approved_by": null,
+    "source_bytes_sha256": [],
+    "coverage": null,
+    "data_failures": [
+      "2 Dec read-only audit produced audit-only NIFTY100 and Smallcap250 reports; official close source unavailable and issuer filings audited count is zero.",
+      "2 Dec official FII/DII workflow confirmed a signed Neon readback for session 2026-12-01 but produced no downloadable MSK data artifact.",
+      "No owner-approved edition-level source message receipt, original source bytes/SHA handoff, or independent reviewer receipt."
+    ],
+    "source_authenticity_verified": false,
+    "independent_reviewer_verified": false,
+    "editorial_approval": false,
+    "publication_allowed": false
+  },
+  "pages": [
+    {
+      "page": 1,
+      "title": "Monthly Market Outlook",
+      "layout": "cover-design-c",
+      "status": "PENDING_SOURCE_HANDOFF",
+      "source_ids": [],
+      "claims": [],
+      "pdf_sha256": null,
+      "visual_reviewed": false,
+      "financial_reviewed": false,
+      "editorial_reviewed": false,
+      "owner_approved": false
+    },
+    {
+      "page": 2,
+      "title": "Editor's Note & Index",
+      "layout": "index-designed",
+      "status": "PENDING_SOURCE_HANDOFF",
+      "source_ids": [],
+      "claims": [],
+      "pdf_sha256": null,
+      "visual_reviewed": false,
+      "financial_reviewed": false,
+      "editorial_reviewed": false,
+      "owner_approved": false
+    },
+    {
+      "page": 3,
+      "title": "Executive Market Outlook",
+      "layout": "bar-summary",
+      "status": "PENDING_SOURCE_HANDOFF",
+      "source_ids": [],
+      "claims": [],
+      "pdf_sha256": null,
+      "visual_reviewed": false,
+      "financial_reviewed": false,
+      "editorial_reviewed": false,
+      "owner_approved": false
+    },
+    {
+      "page": 4,
+      "title": "Global & Indian Economy",
+      "layout": "bar-macro",
+      "status": "CONTENT_DRAFT_WITHHELD",
+      "source_ids": [
+        "MOSPI_GDP_Q2_FY27_2026-11-30",
+        "MOSPI_CPI_OCT_2026_2026-11-12",
+        "MOSPI_IIP_OCT_2026_2026-11-30"
+      ],
+      "claims": [
+        "Real GDP Q2 FY27 +7.9% (MoSPI, 30 Nov 2026, pages 2-3)",
+        "Nominal GDP Q2 FY27 +12.5% (MoSPI, 30 Nov 2026, pages 2-3)",
+        "Real GVA Q2 FY27 +7.8% (MoSPI, 30 Nov 2026, pages 2-3)",
+        "Real GFCF Q2 FY27 +10.4% (MoSPI, 30 Nov 2026, page 2)",
+        "Real PFCE Q2 FY27 +7.1% (MoSPI, 30 Nov 2026, page 2)",
+        "October IIP +13.2%; manufacturing +14.3%; electricity/gas +21.0%; mining -0.6% (quick estimate; MoSPI, 30 Nov 2026, pages 1 and 4)",
+        "October headline CPI 6.09%; food CPI 8.94% (provisional; MoSPI, 12 Nov 2026, pages 1-2)"
+      ],
+      "pdf_sha256": "9fdbb0277a48b30b8068c36440d031b2ff8c3631c1b0fee340496196cb090b86",
+      "visual_reviewed": true,
+      "financial_reviewed": false,
+      "editorial_reviewed": false,
+      "owner_approved": false,
+      "content_draft_only": true,
+      "source_bytes_hashes_available": false,
+      "design3_parity_verified": false,
+      "withheld_from_assembly": true
+    },
+    {
+      "page": 5,
+      "title": "Nifty 50 Technical Outlook",
+      "layout": "line-benchmark",
+      "status": "PENDING_SOURCE_HANDOFF",
+      "source_ids": [],
+      "claims": [],
+      "pdf_sha256": null,
+      "visual_reviewed": false,
+      "financial_reviewed": false,
+      "editorial_reviewed": false,
+      "owner_approved": false
+    },
+    {
+      "page": 6,
+      "title": "Bank Nifty & Major Indices",
+      "layout": "comparison",
+      "status": "PENDING_SOURCE_HANDOFF",
+      "source_ids": [],
+      "claims": [],
+      "pdf_sha256": null,
+      "visual_reviewed": false,
+      "financial_reviewed": false,
+      "editorial_reviewed": false,
+      "owner_approved": false
+    },
+    {
+      "page": 7,
+      "title": "Market Breadth & Institutional Flows",
+      "layout": "flow-line",
+      "status": "PENDING_SOURCE_HANDOFF",
+      "source_ids": [],
+      "claims": [],
+      "pdf_sha256": null,
+      "visual_reviewed": false,
+      "financial_reviewed": false,
+      "editorial_reviewed": false,
+      "owner_approved": false
+    },
+    {
+      "page": 8,
+      "title": "Sector Performance & Rotation",
+      "layout": "sector-bars",
+      "status": "PENDING_SOURCE_HANDOFF",
+      "source_ids": [],
+      "claims": [],
+      "pdf_sha256": null,
+      "visual_reviewed": false,
+      "financial_reviewed": false,
+      "editorial_reviewed": false,
+      "owner_approved": false
+    },
+    {
+      "page": 9,
+      "title": "Large-Cap Research",
+      "layout": "donut-research",
+      "status": "PENDING_SOURCE_HANDOFF",
+      "source_ids": [],
+      "claims": [],
+      "pdf_sha256": null,
+      "visual_reviewed": false,
+      "financial_reviewed": false,
+      "editorial_reviewed": false,
+      "owner_approved": false
+    },
+    {
+      "page": 10,
+      "title": "Mid-Cap Research",
+      "layout": "cap-research",
+      "status": "PENDING_SOURCE_HANDOFF",
+      "source_ids": [],
+      "claims": [],
+      "pdf_sha256": null,
+      "visual_reviewed": false,
+      "financial_reviewed": false,
+      "editorial_reviewed": false,
+      "owner_approved": false
+    },
+    {
+      "page": 11,
+      "title": "Small-Cap Research",
+      "layout": "cap-research",
+      "status": "PENDING_SOURCE_HANDOFF",
+      "source_ids": [],
+      "claims": [],
+      "pdf_sha256": null,
+      "visual_reviewed": false,
+      "financial_reviewed": false,
+      "editorial_reviewed": false,
+      "owner_approved": false
+    },
+    {
+      "page": 12,
+      "title": "Fundamental Research Spotlight",
+      "layout": "fundamental-callouts",
+      "status": "PENDING_SOURCE_HANDOFF",
+      "source_ids": [],
+      "claims": [],
+      "pdf_sha256": null,
+      "visual_reviewed": false,
+      "financial_reviewed": false,
+      "editorial_reviewed": false,
+      "owner_approved": false
+    },
+    {
+      "page": 13,
+      "title": "Advanced Strategy Lab",
+      "layout": "strategy-diagram",
+      "status": "PENDING_SOURCE_HANDOFF",
+      "source_ids": [],
+      "claims": [],
+      "pdf_sha256": null,
+      "visual_reviewed": false,
+      "financial_reviewed": false,
+      "editorial_reviewed": false,
+      "owner_approved": false
+    },
+    {
+      "page": 14,
+      "title": "Events & Policy Calendar",
+      "layout": "event-timeline",
+      "status": "PENDING_SOURCE_HANDOFF",
+      "source_ids": [],
+      "claims": [],
+      "pdf_sha256": null,
+      "visual_reviewed": false,
+      "financial_reviewed": false,
+      "editorial_reviewed": false,
+      "owner_approved": false
+    },
+    {
+      "page": 15,
+      "title": "Next-Month Strategy & Risk",
+      "layout": "scenario-matrix",
+      "status": "PENDING_SOURCE_HANDOFF",
+      "source_ids": [],
+      "claims": [],
+      "pdf_sha256": null,
+      "visual_reviewed": false,
+      "financial_reviewed": false,
+      "editorial_reviewed": false,
+      "owner_approved": false
+    },
+    {
+      "page": 16,
+      "title": "Research Methodology & Disclosures",
+      "layout": "methodology-source-registry",
+      "status": "PENDING_SOURCE_HANDOFF",
+      "source_ids": [],
+      "claims": [],
+      "pdf_sha256": null,
+      "visual_reviewed": false,
+      "financial_reviewed": false,
+      "editorial_reviewed": false,
+      "owner_approved": false
+    }
+  ],
+  "pdf": {
+    "generated": false,
+    "sha256": null,
+    "page_count": null,
+    "visual_qa_completed": false,
+    "telegram_message_id": null,
+    "archive_verified": false,
+    "owner_approval": false
+  },
+  "notes": [
+    "New December issue initialized separately; no November figures or research copied.",
+    "Financial content remains withheld until MSK-5 approved handoff and independent source checks.",
+    "No PDF generated from placeholders or empty data.",
+    "Page 04 December macro content draft created from three official MoSPI web documents; original source bytes were not downloaded/hash-verified. Standalone PDF visual QA passed; exact Design 3 parity, MSK-5 handoff, independent review and owner approval remain false.",
+    "Page 04 PDF SHA-256 9fdbb0277a48b30b8068c36440d031b2ff8c3631c1b0fee340496196cb090b86; PDF artifact is attached to the conversation. Library upload failed due storage limit."
+  ],
+  "read_only_audit": {
+    "checked_at_ist": "2026-12-02T17:55:31+05:30",
+    "source_repository": "savan2004/AiAutoUpdate",
+    "source_main_sha": "def4ea3a3b1f129d798c8031b77a3d02b6d95ee6",
+    "nse_equity_v2": {
+      "run_id": 46867167630,
+      "conclusion": "success",
+      "artifacts": [
+        {
+          "index": "NIFTY_100",
+          "artifact_id": 15597515061,
+          "readiness": "AUDIT_ONLY",
+          "official_close_source_status": "source_unavailable",
+          "issuer_filings_audited": 0,
+          "shortlist_count": 0
+        },
+        {
+          "index": "NIFTY_SMALLCAP_250",
+          "artifact_id": 15596691693,
+          "readiness": "AUDIT_ONLY",
+          "official_close_source_status": "source_unavailable",
+          "issuer_filings_audited": 0,
+          "shortlist_count": 0
+        }
+      ],
+      "midcap150_artifact_present": false,
+      "accepted_as_handoff": false
+    },
+    "fii_dii": {
+      "run_id": 46868358730,
+      "conclusion": "success",
+      "session": "2026-12-01",
+      "source": "NSE_FIIDII_TRADE_REACT",
+      "signed_neon_readback": "VERIFIED",
+      "downloadable_artifact_for_msk": false,
+      "accepted_as_handoff": false
+    },
+    "missing_handoff_evidence": [
+      "Owner-approved edition-level source message ID and source-channel receipt",
+      "Original source documents delivered to MSK with independently checked SHA-256",
+      "Published/as-of/approval timestamps and named approver",
+      "Independent reviewer receipt",
+      "Complete reconciled coverage and failure manifest for the issue"
+    ],
+    "ai_auto_update_modified": false
+  }
+}
