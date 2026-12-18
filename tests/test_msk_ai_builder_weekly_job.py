@@ -109,11 +109,16 @@ class WeeklyJobTests(unittest.TestCase):
         result=SimpleNamespace(companies=("company",),primary_checks=("latest",))
         report={"matched":7,"requested":8,"publication_status":"WITHHELD",
                 "source_stop_reason":None}
-        with patch("msk_ai_builder_diagnostics.audit_quarter_history",return_value=report) as audit:
+        bank.read_for_review.return_value=("version",{})
+        def run_audit(*args,checkpoint=None,**kwargs):
+            checkpoint(report)
+            return report
+        with patch("msk_ai_builder_diagnostics.audit_quarter_history",side_effect=run_audit) as audit:
             summary=_audit_staged_history(bank,result,"version",budget=120)
         self.assertEqual(audit.call_args.args,(result.companies,result.primary_checks))
-        self.assertEqual(audit.call_args.kwargs["deadline_seconds"],120)
+        self.assertEqual(audit.call_args.kwargs["deadline_seconds"],90)
         self.assertEqual(audit.call_args.kwargs["environ"],{})
+        self.assertTrue(callable(audit.call_args.kwargs["checkpoint"]))
         bank.save_recovery_memory.assert_called_once_with("version",report)
         self.assertEqual(summary["status"],"INCOMPLETE")
         self.assertEqual(summary["publication_status"],"WITHHELD")
