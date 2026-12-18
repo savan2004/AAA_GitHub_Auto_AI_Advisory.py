@@ -71,7 +71,8 @@ def build_single_page_research_pdf(symbol: str, output_path: str, *, central_evi
         try:
             # Peers and their bulk price histories add network/memory cost but
             # are not required for this compact evidence snapshot.
-            rg._find_peers = lambda *_a, **_k: (None, [])
+            from nifty500_collector import get_stock_sector
+            rg._find_peers = lambda *_a, **_k: (get_stock_sector(symbol), [])
             inputs = rg.collect_inputs(symbol, central_evidence=central_evidence)
         finally:
             rg._find_peers = original_peer
