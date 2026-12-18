@@ -1,4 +1,5 @@
 name: MSK Full Research Bridge Validation
+# Includes the one-page chart-free producer contract and its offline layout gate.
 on:
   pull_request:
     branches: [main]
