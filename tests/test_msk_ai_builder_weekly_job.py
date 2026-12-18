@@ -55,6 +55,11 @@ class WeeklyJobTests(unittest.TestCase):
         self.assertEqual(report["companies"][0]["periods"]["2025-01-30"]["status"],"NOT_ATTEMPTED")
         with self.assertRaises(BankError):
             _stored_recovery_report(snapshot,{**stored,"records":records[:-1]})
+        mislabeled=[dict(row) for row in records]
+        mislabeled[0]["status"]="LATEST_QUARTER_MATCHED_ONLY"
+        mislabeled[0]["document_sha256"]="a"*64
+        with self.assertRaises(BankError):
+            _stored_recovery_report(snapshot,{**stored,"records":mislabeled})
 
     def test_default_disabled_without_database_or_provider(self):
         bank, refresh = Mock(), Mock()
