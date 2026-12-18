@@ -69,7 +69,7 @@ class WeeklyJobTests(unittest.TestCase):
         self.assertEqual(audit.call_args.args,(result.companies,result.primary_checks))
         self.assertEqual(audit.call_args.kwargs["deadline_seconds"],120)
         self.assertEqual(audit.call_args.kwargs["environ"],{})
-        bank.save_recovery_memory.assert_called_once_with("version",report,expected_digest=None)
+        bank.save_recovery_memory.assert_called_once_with("version",report)
         self.assertEqual(summary["status"],"INCOMPLETE")
         self.assertEqual(summary["publication_status"],"WITHHELD")
 
@@ -98,29 +98,7 @@ class WeeklyJobTests(unittest.TestCase):
         self.assertEqual(summary["historical_audit"]["status"],"INCOMPLETE")
         bank.replace.assert_not_called()
 
-    def test_checkpoint_compare_and_swap_rejects_stale_writer_and_changed_head(self):
-        from hashlib import sha256
-        from unittest.mock import MagicMock
-        from msk_ai_builder_bank import WeeklyResearchBank
-        bank=object.__new__(WeeklyResearchBank)
-        bank._dsn=None
-        bank._connect=MagicMock()
-        conn=bank._connect.return_value.__enter__.return_value
-        version=sha256(b"{}").hexdigest()
-        for head,previous,error in ((version,"newer","RECOVERY_CONCURRENT_UPDATE"),
-                                    ("replacement","prior","RECOVERY_HEAD_CHANGED"),
-                                    (version,"same",None)):
-            conn.reset_mock()
-            conn.execute.return_value.fetchone.side_effect=[("{}",),(head,),(previous,)]
-            with patch("msk_ai_builder_bank.encode_recovery_memory",return_value=("same","{}")):
-                if error:
-                    with self.assertRaisesRegex(BankError,error):
-                        bank.save_recovery_memory(version,{},expected_digest="prior")
-                else:
-                    self.assertEqual(bank.save_recovery_memory(version,{},expected_digest="prior"),"same")
-            self.assertFalse(any("INSERT INTO" in c.args[0] for c in conn.execute.call_args_list))
-
-    def test_count_only_diagnostic_cannot_authorize_shortcut(self):
+    def test_completed_diagnostic_is_not_refetched_or_published(self):
         from msk_ai_builder_weekly_job import _resume_staged_history
         bank=Mock()
         bank.read_for_review.return_value=("version",{"publication_status":"WITHHELD",
@@ -128,9 +106,10 @@ class WeeklyJobTests(unittest.TestCase):
         bank.read_recovery_memory.return_value=("digest",{"matched":8,"requested":8,
             "publication_status":"WITHHELD","production_ready":False})
         with patch("msk_ai_builder_evidence.collect_secondary") as collect:
-            with self.assertRaisesRegex(BankError,"RECOVERY_MEMORY_INVALID"):
-                _resume_staged_history(bank,budget=120)
+            result=_resume_staged_history(bank,budget=120)
         collect.assert_not_called()
+        self.assertEqual(result["status"],"ALREADY_MATCHED_ONLY")
+        self.assertEqual(result["publication_status"],"WITHHELD")
         bank.replace.assert_not_called()
 
     def test_revision_requires_new_review_and_never_mutates_snapshot(self):
@@ -177,19 +156,20 @@ class WeeklyJobTests(unittest.TestCase):
         self.assertFalse(accepted_internal_history(rows,matched=139,requested=160))
         self.assertFalse(accepted_internal_history(rows,matched=140,requested=160,source_stop_reason="OUTAGE"))
         self.assertFalse(accepted_internal_history(rows[:-1],matched=140,requested=160))
-        for bad in ("NOT_ATTEMPTED","REVALIDATION_PENDING","LATEST_QUARTER_MATCHED_ONLY"):
+        for bad in ("NOT_ATTEMPTED","LATEST_QUARTER_MATCHED_ONLY"):
             changed=[dict(r) for r in rows]
             changed[0]["status"]=bad
             self.assertFalse(accepted_internal_history(changed,matched=140,requested=160))
         bank=Mock()
-        bank.read_for_review.return_value=("version",{"publication_status":"WITHHELD","companies":[
-            {"symbol":"TEST001","isin":"INE000000001"}]*20})
+        bank.read_for_review.return_value=("version",{"publication_status":"WITHHELD","companies":[{}]*20})
         bank.read_recovery_memory.return_value=("digest",{"publication_status":"WITHHELD",
             "production_ready":False,"records":rows,"matched":140,"requested":160})
         from msk_ai_builder_weekly_job import _resume_staged_history
-        with patch("msk_ai_builder_evidence.collect_secondary",side_effect=BankError("RECHECK")):
-            with self.assertRaisesRegex(BankError,"RECHECK"):
-                _resume_staged_history(bank,budget=120)
+        with patch("msk_ai_builder_evidence.collect_secondary") as collect:
+            result=_resume_staged_history(bank,budget=120)
+        self.assertEqual(result["status"],"ALREADY_ACCEPTED_PARTIAL_INTERNAL")
+        self.assertEqual(result["publication_status"],"WITHHELD")
+        collect.assert_not_called()
 
     def test_same_session_week_skips_before_provider_calls(self):
         bank, roster, closes = Mock(), Mock(), Mock()

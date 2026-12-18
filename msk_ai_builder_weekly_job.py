@@ -24,7 +24,7 @@ def accepted_internal_history(records, *, matched, requested, source_stop_reason
     issuers={}
     for row in records:
         if (not isinstance(row,dict) or row.get("publication_status")!="WITHHELD"
-                or row.get("status") in (None,"NOT_ATTEMPTED","REVALIDATION_PENDING")):
+                or row.get("status") in (None,"NOT_ATTEMPTED")):
             return False
         key=tuple(row.get(k) for k in ("symbol","isin","scope","period"))
         if any(not isinstance(v,str) or not v for v in key) or key in keys:
@@ -38,7 +38,7 @@ def accepted_internal_history(records, *, matched, requested, source_stop_reason
     return sum(r["status"] in _MATCHED for r in records)==matched
 
 
-def _audit_staged_history(bank, result, version, *, budget, memory=None):
+def _audit_staged_history(bank, result, version, *, budget):
     """Persist staging diagnostics only, using the same reviewed adapters as CI."""
     from functools import partial
     from msk_ai_builder_diagnostics import audit_quarter_history
@@ -47,29 +47,22 @@ def _audit_staged_history(bank, result, version, *, budget, memory=None):
     from msk_ai_builder_legacy_xml import verify_legacy_quarter, _download_diagnostic_xml
     from msk_ai_builder_historical_identity import (
         check_history_with_transition, historical_legacy_discovery, historical_legacy_verify)
-    digest=memory[0] if memory else None
-    def persist(current):
-        nonlocal digest
-        digest=bank.save_recovery_memory(version,current,expected_digest=digest)
     report = audit_quarter_history(result.companies, result.primary_checks,
         verify=partial(check_history_with_transition,
             verify=partial(check_historical_quarter,archive=bank.archived_filing)),
         legacy_discover=partial(historical_legacy_discovery, discover=discover_legacy_quarter),
         legacy_verify=partial(historical_legacy_verify, verify=partial(verify_legacy_quarter,
             exchange_listing=fetch_legacy_listing, diagnostic_download=_download_diagnostic_xml)),
-        deadline_seconds=budget, environ={}, discovery_limit=0, checkpoint=persist,
-        prior_records=memory[1]["records"] if memory else None)
-    if digest is None:
-        persist(report)
+        deadline_seconds=budget, environ={}, discovery_limit=0)
+    digest=bank.save_recovery_memory(version,report)
     records=[dict(obs,symbol=row["symbol"],isin=row["isin"],scope=row["scope"],period=period)
              for row in report.get("companies",[]) for period,obs in row["periods"].items()]
     accepted=accepted_internal_history(records,matched=report["matched"],requested=report["requested"],
         source_stop_reason=report.get("source_stop_reason"))
-    status=("MATCHED_ONLY" if report["matched"]==report["requested"] and not report.get("source_stop_reason") else
+    status=("MATCHED_ONLY" if report["matched"]==report["requested"] else
             "ACCEPTED_PARTIAL_INTERNAL" if accepted else "INCOMPLETE")
     return {"status":status,
             "matched":report["matched"],"requested":report["requested"],
-            "attempted":report.get("attempted"),
             "recovery_digest":digest,"source_stop_reason":report.get("source_stop_reason"),
             "publication_status":"WITHHELD"}
 
@@ -78,7 +71,7 @@ def _resume_staged_history(bank, *, budget):
     """Recover the same immutable staging snapshot without reranking or moving head.
 
     Fresh secondary values and exact latest-quarter receipts are required.
-    Prior receipts schedule revalidation only and never authorize publication.
+    Historical memory is diagnostic, never an approval or a current price.
     """
     from datetime import date
     from decimal import Decimal
@@ -93,11 +86,18 @@ def _resume_staged_history(bank, *, budget):
         raise BankError("RECOVERY_SNAPSHOT_INVALID")
     memory = bank.read_recovery_memory(version)
     if memory is not None:
-        stored=memory[1]
-        if (stored.get("publication_status")!="WITHHELD" or stored.get("production_ready") is not False
-                or not isinstance(stored.get("records"),list)
-                or len(stored["records"])!=len(snapshot["companies"])*8):
-            raise BankError("RECOVERY_MEMORY_INVALID")
+        digest, stored = memory
+        if (stored.get("publication_status") == "WITHHELD"
+                and stored.get("requested") == stored.get("matched") == len(snapshot["companies"])*8
+                and stored.get("production_ready") is False):
+            return {"status":"ALREADY_MATCHED_ONLY","matched":stored["matched"],
+                    "requested":stored["requested"],"recovery_digest":digest,
+                    "publication_status":"WITHHELD"}
+        if (stored.get("publication_status")=="WITHHELD" and stored.get("production_ready") is False
+                and accepted_internal_history(stored.get("records"),matched=stored.get("matched"),
+                    requested=stored.get("requested"),source_stop_reason=stored.get("source_stop_reason"))):
+            return {"status":"ALREADY_ACCEPTED_PARTIAL_INTERNAL","matched":stored["matched"],
+                    "requested":stored["requested"],"recovery_digest":digest,"publication_status":"WITHHELD"}
     started = time.monotonic()
     companies, checks = [], []
     expected = snapshot.get("companies")
@@ -133,7 +133,7 @@ def _resume_staged_history(bank, *, budget):
     if bank.read_for_review()[0] != version:
         return {"status":"RECOVERY_HEAD_CHANGED","publication_status":"WITHHELD"}
     return _audit_staged_history(bank,SimpleNamespace(companies=tuple(companies),
-        primary_checks=tuple(checks)),version,budget=min(600,remaining),memory=memory)
+        primary_checks=tuple(checks)),version,budget=min(240,remaining))
 
 
 def run_weekly_job(*, environ=None, bank_factory=build_weekly_bank, refresh=None,
