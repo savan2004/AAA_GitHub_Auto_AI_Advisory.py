@@ -81,9 +81,10 @@ def _utc_aware(value):
 
 
 class DurableBotState:
-    def __init__(self, dsn, *, connector=None):
+    def __init__(self, dsn, *, connector=None, authority_host=None):
         self._dsn = _validate_dsn(dsn)
         self._connector = connector or _connect_postgres
+        self.authority_host = authority_host
         # If enabled but unavailable, fail startup; never silently turn off
         # durable deduplication or substitute the in-memory queue.
         with self._connector(self._dsn) as conn:
@@ -108,6 +109,9 @@ class DurableBotState:
         if user_id is not None:
             user_id = _id(user_id)
         with self._connector(self._dsn) as conn:
+            if self.authority_host is not None:
+                from msk_host_authority import require_host
+                require_host(conn, self.authority_host)
             if user_id is not None:
                 conn.execute(
                     """INSERT INTO msk_bot_state.subscribers(user_id)
@@ -325,4 +329,8 @@ def build_durable_bot_state(*, environ=None, connector=None):
     dsn = env.get("MSK_STATE_DATABASE_URL")
     if not dsn:
         raise DurableStateError("Durable updates enabled without MSK_STATE_DATABASE_URL")
-    return DurableBotState(dsn, connector=connector)
+    host = None
+    if env.get("MSK_FAILOVER_ENABLED") == "1":
+        from msk_host_authority import configured_host
+        host = configured_host(env)
+    return DurableBotState(dsn, connector=connector, authority_host=host)
