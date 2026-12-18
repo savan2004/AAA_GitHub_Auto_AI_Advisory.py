@@ -237,5 +237,44 @@ class MagazineMonthlyTests(unittest.TestCase):
         self.assertFalse(result["publication_allowed"])
 
 
+    def test_december_issue_ledger_matches_locked_design_and_fails_closed(self):
+        repo = Path(__file__).resolve().parents[1]
+        manifest_path = repo / "docs/msk_magazine/2026-12/issue_manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        master_path = repo / manifest["design_master"]
+        master_bytes = master_path.read_bytes()
+        git_blob_sha = hashlib.sha1(
+            b"blob " + str(len(master_bytes)).encode("ascii") + b"\\0" + master_bytes
+        ).hexdigest()
+        self.assertEqual(manifest["design_master_sha"], git_blob_sha)
+        master = load_master(master_path)
+        self.assertEqual(manifest["issue"], "2026-12")
+        self.assertEqual(manifest["page_count"], 16)
+        self.assertEqual(manifest["page_size"], "A4 portrait")
+        self.assertEqual(
+            [(p["page"], p["title"], p["layout"]) for p in manifest["pages"]],
+            [(p["page"], p["title"], p["layout"]) for p in master["locked_index"]],
+        )
+        self.assertEqual(manifest["issue_status"], "BLOCKED_ON_APPROVED_SOURCE_HANDOFF")
+        self.assertEqual(manifest["financial_evidence_status"], "WITHHELD")
+        self.assertEqual(manifest["source_handoff"]["status"], "MISSING")
+        self.assertIsNone(manifest["source_handoff"]["approved_source_message_id"])
+        self.assertEqual(manifest["source_handoff"]["original_source_files"], [])
+        self.assertEqual(manifest["source_handoff"]["independently_verified_sha256"], [])
+        self.assertTrue(all(p["status"] == "PENDING" for p in manifest["pages"]))
+        self.assertTrue(all(not p["source_ids"] and not p["content_reviewed"]
+                            and not p["visual_reviewed"] for p in manifest["pages"]))
+        self.assertTrue(all(p["content_sha256"] is None and p["pdf_page_sha256"] is None
+                            for p in manifest["pages"]))
+        release = manifest["release"]
+        self.assertFalse(release["editorial_draft_complete"])
+        self.assertFalse(release["archive_verified"])
+        self.assertFalse(release["independent_qa"])
+        self.assertFalse(release["owner_approval"])
+        self.assertFalse(release["publication_allowed"])
+        self.assertIsNone(release["pdf_sha256"])
+        self.assertIsNone(release["telegram_message_id"])
+
+
 if __name__ == "__main__":
     unittest.main()

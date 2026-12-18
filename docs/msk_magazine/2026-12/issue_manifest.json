@@ -1,0 +1,212 @@
+{
+  "issue": "2026-12",
+  "issue_status": "BLOCKED_ON_APPROVED_SOURCE_HANDOFF",
+  "design_master": "docs/msk_magazine/LOCKED_DESIGN3_INDEX_MASTER.json",
+  "design_master_sha": "773bc3e05828a367ccd65b14542d81b76353925d",
+  "page_count": 16,
+  "page_size": "A4 portrait",
+  "financial_evidence_status": "WITHHELD",
+  "source_package_status": "NOT_FOUND_IN_LIBRARY",
+  "source_handoff": {
+    "status": "MISSING",
+    "approved_source_message_id": null,
+    "original_source_files": [],
+    "independently_verified_sha256": [],
+    "coverage_reconciliation": null,
+    "independent_reviewer_receipt": null
+  },
+  "pages": [
+    {
+      "page": 1,
+      "title": "Monthly Market Outlook",
+      "layout": "cover-design-c",
+      "status": "PENDING",
+      "source_ids": [],
+      "content_sha256": null,
+      "pdf_page_sha256": null,
+      "content_reviewed": false,
+      "visual_reviewed": false
+    },
+    {
+      "page": 2,
+      "title": "Editor's Note & Index",
+      "layout": "index-designed",
+      "status": "PENDING",
+      "source_ids": [],
+      "content_sha256": null,
+      "pdf_page_sha256": null,
+      "content_reviewed": false,
+      "visual_reviewed": false
+    },
+    {
+      "page": 3,
+      "title": "Executive Market Outlook",
+      "layout": "bar-summary",
+      "status": "PENDING",
+      "source_ids": [],
+      "content_sha256": null,
+      "pdf_page_sha256": null,
+      "content_reviewed": false,
+      "visual_reviewed": false
+    },
+    {
+      "page": 4,
+      "title": "Global & Indian Economy",
+      "layout": "bar-macro",
+      "status": "PENDING",
+      "source_ids": [],
+      "content_sha256": null,
+      "pdf_page_sha256": null,
+      "content_reviewed": false,
+      "visual_reviewed": false
+    },
+    {
+      "page": 5,
+      "title": "Nifty 50 Technical Outlook",
+      "layout": "line-benchmark",
+      "status": "PENDING",
+      "source_ids": [],
+      "content_sha256": null,
+      "pdf_page_sha256": null,
+      "content_reviewed": false,
+      "visual_reviewed": false
+    },
+    {
+      "page": 6,
+      "title": "Bank Nifty & Major Indices",
+      "layout": "comparison",
+      "status": "PENDING",
+      "source_ids": [],
+      "content_sha256": null,
+      "pdf_page_sha256": null,
+      "content_reviewed": false,
+      "visual_reviewed": false
+    },
+    {
+      "page": 7,
+      "title": "Market Breadth & Institutional Flows",
+      "layout": "flow-line",
+      "status": "PENDING",
+      "source_ids": [],
+      "content_sha256": null,
+      "pdf_page_sha256": null,
+      "content_reviewed": false,
+      "visual_reviewed": false
+    },
+    {
+      "page": 8,
+      "title": "Sector Performance & Rotation",
+      "layout": "sector-bars",
+      "status": "PENDING",
+      "source_ids": [],
+      "content_sha256": null,
+      "pdf_page_sha256": null,
+      "content_reviewed": false,
+      "visual_reviewed": false
+    },
+    {
+      "page": 9,
+      "title": "Large-Cap Research",
+      "layout": "donut-research",
+      "status": "PENDING",
+      "source_ids": [],
+      "content_sha256": null,
+      "pdf_page_sha256": null,
+      "content_reviewed": false,
+      "visual_reviewed": false
+    },
+    {
+      "page": 10,
+      "title": "Mid-Cap Research",
+      "layout": "cap-research",
+      "status": "PENDING",
+      "source_ids": [],
+      "content_sha256": null,
+      "pdf_page_sha256": null,
+      "content_reviewed": false,
+      "visual_reviewed": false
+    },
+    {
+      "page": 11,
+      "title": "Small-Cap Research",
+      "layout": "cap-research",
+      "status": "PENDING",
+      "source_ids": [],
+      "content_sha256": null,
+      "pdf_page_sha256": null,
+      "content_reviewed": false,
+      "visual_reviewed": false
+    },
+    {
+      "page": 12,
+      "title": "Fundamental Research Spotlight",
+      "layout": "fundamental-callouts",
+      "status": "PENDING",
+      "source_ids": [],
+      "content_sha256": null,
+      "pdf_page_sha256": null,
+      "content_reviewed": false,
+      "visual_reviewed": false
+    },
+    {
+      "page": 13,
+      "title": "Advanced Strategy Lab",
+      "layout": "strategy-diagram",
+      "status": "PENDING",
+      "source_ids": [],
+      "content_sha256": null,
+      "pdf_page_sha256": null,
+      "content_reviewed": false,
+      "visual_reviewed": false
+    },
+    {
+      "page": 14,
+      "title": "Events & Policy Calendar",
+      "layout": "event-timeline",
+      "status": "PENDING",
+      "source_ids": [],
+      "content_sha256": null,
+      "pdf_page_sha256": null,
+      "content_reviewed": false,
+      "visual_reviewed": false
+    },
+    {
+      "page": 15,
+      "title": "Next-Month Strategy & Risk",
+      "layout": "scenario-matrix",
+      "status": "PENDING",
+      "source_ids": [],
+      "content_sha256": null,
+      "pdf_page_sha256": null,
+      "content_reviewed": false,
+      "visual_reviewed": false
+    },
+    {
+      "page": 16,
+      "title": "Research Methodology & Disclosures",
+      "layout": "methodology-source-registry",
+      "status": "PENDING",
+      "source_ids": [],
+      "content_sha256": null,
+      "pdf_page_sha256": null,
+      "content_reviewed": false,
+      "visual_reviewed": false
+    }
+  ],
+  "release": {
+    "editorial_draft_complete": false,
+    "pdf_sha256": null,
+    "telegram_message_id": null,
+    "archive_verified": false,
+    "independent_qa": false,
+    "owner_approval": false,
+    "publication_allowed": false
+  },
+  "last_updated": "2026-12-16",
+  "notes": [
+    "This is an editorial progress ledger, not a financial research magazine.",
+    "No market values, issuer figures, rankings, event dates or charts are asserted.",
+    "Do not mark a page complete until its original dated primary-source evidence and page-specific content are reviewed.",
+    "Do not overwrite this issue or any prior monthly issue."
+  ]
+}
