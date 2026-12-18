@@ -76,6 +76,20 @@ def build_single_page_research_pdf(symbol: str, output_path: str, *, central_evi
         finally:
             rg._find_peers = original_peer
 
+        # Enforce the same evidence floor as the established institutional bridge.
+        df = inputs.get("df")
+        stm_input = inputs.get("stm") or {}
+        years_input = [v for v in (stm_input.get("years") or []) if isinstance(v, dict) and isinstance(v.get("revenue"), (int, float)) and v["revenue"] > 0 and isinstance(v.get("net_profit"), (int, float))]
+        quarters_input = [v for v in (stm_input.get("quarters") or []) if isinstance(v, dict) and isinstance(v.get("revenue"), (int, float)) and v["revenue"] > 0 and isinstance(v.get("net_profit"), (int, float))]
+        if df is None or len(df) < 200:
+            raise ValueError("need_200_completed_price_sessions")
+        if len(years_input) < 3:
+            raise ValueError("need_three_verified_annual_statements")
+        if len(quarters_input) < 3:
+            raise ValueError("need_three_verified_quarterly_statements")
+        if (stm_input.get("freshness") or {}).get("status") in ("STALE", "MISSING"):
+            raise ValueError("financial_statements_stale")
+
         # Keep the shared calculations and filing reconciliations; replace all
         # chart entry points with no-ops for this single request only.
         originals = {
