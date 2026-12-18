@@ -46,7 +46,7 @@ class SinglePageResearchPDF(unittest.TestCase):
         report = sample_report()
         with tempfile.TemporaryDirectory() as tmp:
             output = str(Path(tmp) / "report.pdf")
-            with patch.object(rg, "collect_inputs", return_value={"df": object(), "stm": report["stm"]}), \
+            with patch.object(rg, "collect_inputs", return_value={"df": list(range(200)), "stm": report["stm"]}), \
                  patch.object(rg, "assemble", return_value=report):
                 meta = build_single_page_research_pdf("TESTCO", output)
             reader = PdfReader(output, strict=True)
@@ -63,7 +63,7 @@ class SinglePageResearchPDF(unittest.TestCase):
         report = sample_report()
         report["filing_evidence"] = {"status": "mismatch"}
         with tempfile.TemporaryDirectory() as tmp:
-            with patch.object(rg, "collect_inputs", return_value={"df": object(), "stm": report["stm"]}), \
+            with patch.object(rg, "collect_inputs", return_value={"df": list(range(200)), "stm": report["stm"]}), \
                  patch.object(rg, "assemble", return_value=report):
                 with self.assertRaisesRegex(ValueError, "quarter_filing_mismatch"):
                     build_single_page_research_pdf("TESTCO", str(Path(tmp) / "report.pdf"))
