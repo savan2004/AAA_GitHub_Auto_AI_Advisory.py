@@ -45,6 +45,8 @@ def sample_report():
 def fake_modules(report=None, inputs=None):
     rg = types.ModuleType("report_generator")
     rg._REPORT_GENERATION_LOCK = threading.Lock()
+    rg.FONT, rg.BOLD, rg.HAS_RUPEE = "Helvetica", "Helvetica-Bold", False
+    rg._rs = lambda value: str(value).replace("₹", "Rs ")
     rg._find_peers = lambda *_a, **_k: (None, [])
     rg.collect_inputs = lambda *_a, **_k: inputs if inputs is not None else {
         "df": list(range(200)), "stm": (report or sample_report())["stm"]}
