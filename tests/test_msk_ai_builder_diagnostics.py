@@ -18,6 +18,38 @@ from test_msk_ai_builder_filings import MEMBER, NOW, URL, fixture
 
 
 class ResearchFailureDiagnostics(unittest.TestCase):
+    def test_history_audit_resumes_checkpoint_and_skips_completed_periods(self):
+        from types import SimpleNamespace
+        from msk_ai_builder_diagnostics import audit_quarter_history
+        snap,listing,download=QuarterCheckTests().setup_inputs()
+        latest=diagnose_quarter(MEMBER,snap,listing=listing,download=download,clock=lambda:NOW)
+        company=SimpleNamespace(member=MEMBER,evidence=snap)
+        blocked=snap.quarterly[-2].end
+        def first_verify(member,evidence,*,period_end):
+            if period_end==blocked:
+                raise EvidenceError("FILING_METADATA_COVERAGE")
+            return dict(latest,period=period_end.isoformat(),status="HISTORICAL_QUARTER_MATCHED_ONLY")
+        first=audit_quarter_history([company],[latest],verify=first_verify,clock=lambda:0)
+        self.assertEqual(first["matched"],7)
+        resumed=Mock(side_effect=first_verify)
+        second=audit_quarter_history([company],[latest],verify=resumed,clock=lambda:0,
+                                     initial_report=first)
+        self.assertEqual(resumed.call_count,1)
+        self.assertEqual(second["matched"],7)
+        self.assertEqual(second["publication_status"],"WITHHELD")
+
+    def test_history_audit_rejects_checkpoint_from_different_latest_receipt(self):
+        from types import SimpleNamespace
+        from msk_ai_builder_diagnostics import audit_quarter_history
+        snap,listing,download=QuarterCheckTests().setup_inputs()
+        latest=diagnose_quarter(MEMBER,snap,listing=listing,download=download,clock=lambda:NOW)
+        company=SimpleNamespace(member=MEMBER,evidence=snap)
+        first=audit_quarter_history([company],[latest],verify=lambda m,e,period_end:
+            dict(latest,period=period_end.isoformat(),status="HISTORICAL_QUARTER_MATCHED_ONLY"),clock=lambda:0)
+        changed=dict(latest,document_sha256="f"*64)
+        with self.assertRaisesRegex(EvidenceError,"HISTORY_CHECKPOINT_LATEST_REVISION"):
+            audit_quarter_history([company],[changed],verify=Mock(),clock=lambda:0,initial_report=first)
+
     def test_matched_quarter_still_lists_release_evidence_for_every_issuer(self):
         rows = [{"symbol": "FIXTURE", "status": "LATEST_QUARTER_MATCHED_ONLY",
                  "period": "2026-09-30", "scope": "consolidated"},
