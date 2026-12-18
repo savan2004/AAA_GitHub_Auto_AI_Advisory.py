@@ -247,6 +247,14 @@ class MagazineMonthlyTests(unittest.TestCase):
             b"blob " + str(len(master_bytes)).encode("ascii") + b"\0" + master_bytes
         ).hexdigest()
         self.assertEqual(manifest["design_master_sha"], git_blob_sha)
+        self.assertEqual(manifest["source_package_status"], "PRESENT_RAW_BYTES_UNAVAILABLE")
+        package = manifest["source_package"]
+        self.assertEqual(package["path"], "/AiAutoUpdate Channel/MSK_Magazine_Design3_MONTHLY_MASTER.zip")
+        self.assertEqual(package["size_bytes"], 1291882)
+        self.assertEqual(package["raw_bytes_access"], "DENIED")
+        self.assertIsNone(package["sha256"])
+        self.assertEqual(package["role"], "DESIGN_TEMPLATE_ONLY")
+        self.assertEqual(manifest["source_handoff"]["status"], "MISSING")
         master = load_master(master_path)
         self.assertEqual(manifest["issue"], "2026-12")
         self.assertEqual(manifest["page_count"], 16)
