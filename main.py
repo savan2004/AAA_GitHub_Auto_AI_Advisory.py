@@ -1278,9 +1278,11 @@ def handle_analysis_callback(call):
             try:
                 ticker, cname = resolve_symbol(s)
                 safe_send(cid, build_technical_text(s, cname))
-            except Exception as e:
-                logger.error(f"tech cb err: {e}", exc_info=True)
-                safe_send(cid, f"❌ Error: {e}")
+            except Exception as exc:
+                logger.warning("MSK_RESEARCH_TECHNICAL_FAILED type=%s",
+                               type(exc).__name__, exc_info=True)
+                safe_send(cid, "⚠️ Technical analysis is temporarily unavailable. "
+                          "Verified inputs could not be processed; no unverified conclusion was issued.")
         executor.submit(_run)
 
     elif action == "fund":
@@ -1288,9 +1290,11 @@ def handle_analysis_callback(call):
             try:
                 ticker, cname = resolve_symbol(s)
                 safe_send(cid, build_fundamental_text(s, cname))
-            except Exception as e:
-                logger.error(f"fund cb err: {e}", exc_info=True)
-                safe_send(cid, f"❌ Error: {e}")
+            except Exception as exc:
+                logger.warning("MSK_RESEARCH_FUNDAMENTAL_FAILED type=%s",
+                               type(exc).__name__, exc_info=True)
+                safe_send(cid, "⚠️ Fundamental analysis is temporarily unavailable. "
+                          "Verified financial evidence could not be processed; no unverified conclusion was issued.")
         executor.submit(_run)
 
     elif action == "chart":
@@ -1308,9 +1312,11 @@ def handle_analysis_callback(call):
                 else:
                     safe_send(cid, "⚠️ Chart failed, sending text instead:")
                     safe_send(cid, build_technical_text(s, cname))
-            except Exception as e:
-                logger.error(f"chart cb err: {e}", exc_info=True)
-                safe_send(cid, f"❌ Error: {e}")
+            except Exception as exc:
+                logger.warning("MSK_RESEARCH_CHART_FAILED type=%s",
+                               type(exc).__name__, exc_info=True)
+                safe_send(cid, "⚠️ Chart generation is temporarily unavailable. "
+                          "Verified price history could not be processed.")
         executor.submit(_run)
 
     elif action == "pdf":
@@ -2532,7 +2538,8 @@ def run_sector_report(chat_id):
             targets = list(_sector_waiters)
             _sector_waiters.clear()
         for cid in targets:
-            safe_send(cid, f"❌ Sector report failed: {e}")
+            safe_send(cid, "⚠️ Sector report is temporarily unavailable. "
+                      "Verified index and constituent data could not be processed.")
     finally:
         with _sector_lock:
             _sector_running = False
