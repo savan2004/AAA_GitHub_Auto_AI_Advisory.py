@@ -18,6 +18,24 @@ CHART_OUTPUT_DIR = "output"
 CHART_CACHE_TTL  = 3600   # 1 hour per symbol
 
 
+def _safe_chart_failure_message(diagnostic: Optional[str]) -> str:
+    """Map internal chart diagnostics to a small, safe Telegram message set."""
+    value = str(diagnostic or "").strip().lower()
+    if "no confirmed smart chart" in value:
+        return (
+            "⚠️ <b>No confirmed Smart Chart available</b> for the current "
+            "completed session. A verified qualifying setup is required; "
+            "if none exists, no chart will be published. Try again after the EOD scan."
+        )
+    if "timed out" in value or "timeout" in value:
+        return "⚠️ Chart generation timed out. Please try again shortly."
+    if "identity, session or score" in value:
+        return "⚠️ Chart verification failed. No chart was published."
+    if "metadata" in value or "output" in value or "png" in value:
+        return "⚠️ Chart output could not be verified. No chart was published."
+    return "⚠️ Chart temporarily unavailable. Please try again shortly."
+
+
 class ChartGenerator:
 
     def __init__(self, script_path=CHART_SCRIPT, output_dir=CHART_OUTPUT_DIR):
@@ -102,16 +120,11 @@ class ChartGenerator:
             stderr = result.stderr.strip()
 
             if result.returncode != 0:
-                # Surface the real error from stderr/stdout
-                # Yahoo may print nonfatal "failed downloads" to stderr.
-                # Prefer our explicit [ERROR] diagnostic from stdout/stderr.
-                combined = stdout + "\n" + stderr
-                errors = [line.strip() for line in combined.splitlines()
-                          if line.strip().startswith("[ERROR]")]
-                err = errors[-1] if errors else next((line for line in (stderr or stdout).splitlines() if line.strip()), "Unknown chart subprocess error")
-
-                logger.error(f"[Chart] Failed (rc={result.returncode}): {err[:200]}")
-                return False, f"Chart failed: {err[:200]}", None
+                # Provider stdout/stderr may contain signed URLs or credentials.
+                # Do not include it in Telegram text or application logs.
+                logger.error("[Chart] Subprocess failed (return_code=%s)",
+                             result.returncode)
+                return False, "Chart subprocess failed.", None
 
             # ── Parse and validate one versioned, current-session result ──────
             from msk_chart_release import rounded_levels
@@ -169,12 +182,14 @@ class ChartGenerator:
         except subprocess.TimeoutExpired:
             logger.error("[Chart] Timeout >90s")
             return False, "Chart timed out (>90s). Try again or use /chart SYMBOL for a single stock.", None
-        except FileNotFoundError as e:
-            logger.error(f"[Chart] Script not found: {e}")
-            return False, f"Chart script not found: {self.script_path}", None
-        except Exception as e:
-            logger.error(f"[Chart] Unexpected: {e}", exc_info=True)
-            return False, f"Unexpected error: {e}", None
+        except FileNotFoundError as exc:
+            logger.error("[Chart] Script unavailable (error_type=%s)",
+                         type(exc).__name__)
+            return False, "Chart script unavailable.", None
+        except Exception as exc:
+            logger.error("[Chart] Unexpected failure (error_type=%s)",
+                         type(exc).__name__)
+            return False, "Chart generation failed.", None
 
     def send_to_telegram(
         self,
@@ -200,22 +215,13 @@ class ChartGenerator:
                         parse_mode="HTML",
                     )
             else:
-                # Fix 11: clean user-facing errors — no raw exception text
-                msg = meta_text or ""
-                if "403" in msg or "allowlist" in msg.lower() or "Host not in allowlist" in msg:
-                    msg = (
-                        "⚠️ <b>Chart temporarily unavailable</b>\n"
-                        "Market data connection issue on server.\n"
-                        "Try again in 1-2 minutes, or type the symbol for text analysis:\n"
-                        "<code>RELIANCE</code>  <code>TCS</code>  <code>INFY</code>"
-                    )
-                elif "timed out" in msg.lower() or "timeout" in msg.lower():
-                    msg = "Chart took too long to generate. Try again in a moment."
-                elif not msg:
-                    msg = "Chart unavailable right now. Try again in a moment."
+                # Treat every failure result as untrusted: generator diagnostics
+                # may contain provider URLs, tokens, filesystem paths or headers.
+                msg = _safe_chart_failure_message(meta_text)
                 bot.send_message(chat_id, msg, parse_mode="HTML")
-        except Exception as e:
-            logger.error(f"[Chart] Telegram send failed: {e}")
+        except Exception as exc:
+            logger.error("[Chart] Telegram delivery failed (error_type=%s)",
+                         type(exc).__name__)
             try:
                 bot.send_message(chat_id, "⚠️ Could not send chart. Please try again.")
             except Exception:
