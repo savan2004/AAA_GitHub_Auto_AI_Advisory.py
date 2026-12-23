@@ -2535,11 +2535,13 @@ def run_sector_report(chat_id):
                 if ok:
                     _deliver_sector(cid, result, summary)
                 else:
-                    safe_send(cid, f"❌ {result}")
+                    # Generator failures may contain provider URLs, credentials,
+                    # or local paths. Never forward the raw result to Telegram.
+                    safe_send(cid, "⚠️ Sector report is temporarily unavailable. Verified index and constituent data could not be processed.")
             except Exception as e:
-                logger.error(f"Sector deliver {cid}: {e}")
+                logger.error("Sector delivery failed type=%s", type(e).__name__)
     except Exception as e:
-        logger.error(f"Sector report err: {e}", exc_info=True)
+        logger.error("Sector report failed type=%s", type(e).__name__)
         with _sector_lock:
             targets = list(_sector_waiters)
             _sector_waiters.clear()
