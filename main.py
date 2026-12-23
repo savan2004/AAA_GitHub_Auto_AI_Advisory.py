@@ -1390,9 +1390,9 @@ def cmd_chart(m):
             else:
                 safe_send(chat_id, "⚠️ Chart failed, sending text:")
                 safe_send(chat_id, build_adv(sym))
-        except Exception as e:
-            logger.error(f"Chart err: {e}", exc_info=True)
-            safe_send(chat_id, f"❌ Error: {e}")
+        except Exception as exc:
+            logger.error("Chart request failed (error_type=%s)", type(exc).__name__)
+            safe_send(chat_id, "⚠️ Chart temporarily unavailable. Please try again shortly.")
 
     executor.submit(_run)
 
@@ -1414,9 +1414,10 @@ def chart_button(m):
         try:
             gen = get_chart_generator()
             gen.send_to_telegram(bot, chat_id)
-        except Exception as e:
-            logger.error(f"Auto chart err: {e}", exc_info=True)
-            safe_send(chat_id, f"❌ Error: {e}")
+        except Exception as exc:
+            logger.error("Automatic chart request failed (error_type=%s)",
+                         type(exc).__name__)
+            safe_send(chat_id, "⚠️ Chart temporarily unavailable. Please try again shortly.")
 
     executor.submit(_run)
 
