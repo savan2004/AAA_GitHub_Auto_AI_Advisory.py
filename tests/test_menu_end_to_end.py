@@ -151,7 +151,9 @@ def isolated_environment():
         "datetime": datetime,
         "threading": SimpleNamespace(Thread=NoStartThread),
         "time": SimpleNamespace(sleep=lambda seconds: None, monotonic=lambda: 1000.0),
-        "bot": SimpleNamespace(),
+        "bot": SimpleNamespace(answer_callback_query=Mock(), send_photo=Mock()),
+        "API_RATE_LIMITER": SimpleNamespace(is_allowed=lambda _uid: True),
+        "re": __import__("re"),
     }
     # Runtime delegation is real: port_btn -> cmd_portfolio, stat_btn -> cmd_status.
     names = {
@@ -160,6 +162,7 @@ def isolated_environment():
         "deliver_daily_reports", "plain_daily_report",
         "buzz_btn", "sector_btn", "portfolio_doctor_start", "portfolio_builder_button",
         "stock_research_menu", "top_five_menu", "mutual_fund_doctor_status", "back_menu",
+        "handle_analysis_callback",
     }
     for node in TREE.body:
         if isinstance(node, ast.FunctionDef) and node.name in names:
@@ -257,6 +260,27 @@ class MainMenuAcceptanceTests(unittest.TestCase):
                 )
                 self.assertIn("Mock full-index prepared research: " + profile,
                               "\n".join(msg for _, msg in output))
+
+
+    def test_research_callback_errors_never_leak_provider_details(self):
+        secret_error = "https://provider.invalid/private?token=DO_NOT_DISCLOSE"
+        for action in ("tech", "fund", "chart"):
+            with self.subTest(action=action):
+                env, output, _ = isolated_environment()
+                env["resolve_symbol"] = Mock(side_effect=RuntimeError(secret_error))
+                call = SimpleNamespace(
+                    data=action + "|SBIN",
+                    id="callback-test",
+                    message=SimpleNamespace(
+                        chat=SimpleNamespace(id=CHAT, type="private")),
+                    from_user=SimpleNamespace(id=SENDER),
+                )
+                env["handle_analysis_callback"](call)
+                customer_text = "\\n".join(message for _, message in output)
+                self.assertIn("temporarily unavailable", customer_text)
+                self.assertNotIn("provider.invalid", customer_text)
+                self.assertNotIn("DO_NOT_DISCLOSE", customer_text)
+                self.assertNotIn("Traceback", customer_text)
 
     def test_sell_is_throttled_before_any_storage_mutation(self):
         handler = function("cmd_sell")
