@@ -147,11 +147,15 @@ def isolated_environment():
         "test_ai_providers": lambda: {"_status": "MOCK/OFFLINE"},
         "run_buzz": lambda cid: send(cid, "Mock Stocks Buzz"),
         "run_sector_report": lambda cid: send(cid, "Mock sector PDF acknowledgement"),
+        "_sector_lock": threading.Lock(),
+        "_sector_waiters": set(),
+        "_sector_running": False,
+        "sector_report": SimpleNamespace(generate_sector_report_pdf=lambda progress: (True, "/tmp/fixture.pdf", [])),
         "logger": logging.getLogger("msk-button-test"),
         "parse_daily_report_request": parse_daily_report_request,
         "datetime": datetime,
         "threading": SimpleNamespace(Thread=NoStartThread),
-        "time": SimpleNamespace(sleep=lambda seconds: None, monotonic=lambda: 1000.0),
+        "time": SimpleNamespace(sleep=lambda seconds: None, monotonic=lambda: 1000.0, time=lambda: 1000.0),
         "bot": SimpleNamespace(answer_callback_query=Mock(), send_photo=Mock()),
         "API_RATE_LIMITER": SimpleNamespace(is_allowed=lambda _uid: True),
         "re": __import__("re"),
@@ -163,7 +167,7 @@ def isolated_environment():
         "deliver_daily_reports", "plain_daily_report",
         "buzz_btn", "sector_btn", "portfolio_doctor_start", "portfolio_builder_button",
         "stock_research_menu", "top_five_menu", "mutual_fund_doctor_status", "back_menu",
-        "handle_analysis_callback",
+        "handle_analysis_callback", "run_sector_report",
     }
     for node in TREE.body:
         if isinstance(node, ast.FunctionDef) and node.name in names:
@@ -172,6 +176,32 @@ def isolated_environment():
             module = ast.fix_missing_locations(ast.Module(body=[fresh], type_ignores=[]))
             exec(compile(module, "<isolated-main>", "exec"), namespace)
     return namespace, output, state
+
+
+class SectorReportFailureSafetyTests(unittest.TestCase):
+    SECRET = "https://provider.invalid/private?token=DO_NOT_DISCLOSE"
+
+    def _run_failure(self, generator):
+        env, output, _ = isolated_environment()
+        env["sector_report"] = SimpleNamespace(generate_sector_report_pdf=generator)
+        env["run_sector_report"](CHAT)
+        return "\\n".join(message for _, message in output)
+
+    def test_sector_generator_returned_error_is_not_forwarded(self):
+        customer_text = self._run_failure(
+            lambda progress: (False, "Provider failed: " + self.SECRET, [])
+        )
+        self.assertIn("temporarily unavailable", customer_text)
+        self.assertNotIn("provider.invalid", customer_text)
+        self.assertNotIn("DO_NOT_DISCLOSE", customer_text)
+
+    def test_sector_generator_exception_is_not_forwarded(self):
+        def fail(progress):
+            raise RuntimeError(self.SECRET)
+        customer_text = self._run_failure(fail)
+        self.assertIn("temporarily unavailable", customer_text)
+        self.assertNotIn("provider.invalid", customer_text)
+        self.assertNotIn("DO_NOT_DISCLOSE", customer_text)
 
 
 class MainMenuAcceptanceTests(unittest.TestCase):
