@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 from msk_daily_reports import parse_request as parse_daily_report_request
+from chart_integration import ChartGenerator, _safe_chart_failure_message
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / "main.py").read_text(encoding="utf-8")
@@ -302,6 +303,41 @@ class MainMenuAcceptanceTests(unittest.TestCase):
         self.assertNotIn("provider.invalid", customer_text)
         self.assertNotIn("DO_NOT_DISCLOSE", customer_text)
         self.assertNotIn("Traceback", customer_text)
+
+    def test_chart_generator_failure_never_returns_provider_diagnostics(self):
+        secret = "https://provider.invalid/private?token=DO_NOT_DISCLOSE"
+        with patch("chart_integration.subprocess.run", return_value=SimpleNamespace(
+                returncode=1, stdout="[ERROR] " + secret, stderr=secret)), \
+             patch("market_breadth.expected_completed_session", return_value="2026-12-22"):
+            with __import__("tempfile").TemporaryDirectory() as directory:
+                generator = ChartGenerator(
+                    script_path=str(Path(directory) / "chart.py"),
+                    output_dir=directory)
+                success, message, path = generator.generate("SBIN")
+        self.assertFalse(success)
+        self.assertIsNone(path)
+        self.assertIn("temporarily unavailable", _safe_chart_failure_message(message))
+        self.assertNotIn("provider.invalid", message)
+        self.assertNotIn("DO_NOT_DISCLOSE", message)
+
+    def test_chart_telegram_failure_response_is_sanitized(self):
+        secret = "Unexpected error: https://provider.invalid/?token=DO_NOT_DISCLOSE"
+        with __import__("tempfile").TemporaryDirectory() as directory:
+            generator = ChartGenerator(output_dir=directory)
+            bot = SimpleNamespace(send_message=Mock(), send_photo=Mock())
+            with patch.object(generator, "generate",
+                              return_value=(False, secret, None)):
+                generator.send_to_telegram(bot, CHAT)
+        sent = bot.send_message.call_args.args[1]
+        self.assertIn("temporarily unavailable", sent)
+        self.assertNotIn("provider.invalid", sent)
+        self.assertNotIn("DO_NOT_DISCLOSE", sent)
+
+    def test_chart_failure_message_whitelist_keeps_safe_no_chart_explanation(self):
+        msg = _safe_chart_failure_message(
+            "No confirmed Smart Chart available for current completed session")
+        self.assertIn("No confirmed Smart Chart available", msg)
+        self.assertNotIn("provider.invalid", msg)
 
     def test_sell_is_throttled_before_any_storage_mutation(self):
         handler = function("cmd_sell")
