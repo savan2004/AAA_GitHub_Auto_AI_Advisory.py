@@ -12,7 +12,7 @@ from pathlib import Path
 import threading
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from msk_daily_reports import parse_request as parse_daily_report_request
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -275,7 +275,9 @@ class MainMenuAcceptanceTests(unittest.TestCase):
                         chat=SimpleNamespace(id=CHAT, type="private")),
                     from_user=SimpleNamespace(id=SENDER),
                 )
-                env["handle_analysis_callback"](call)
+                fake_quality = SimpleNamespace(BEES_ETFS={}, format_etf_profile=Mock())
+                with patch.dict("sys.modules", {"analysis_quality": fake_quality}):
+                    env["handle_analysis_callback"](call)
                 customer_text = "\\n".join(message for _, message in output)
                 self.assertIn("temporarily unavailable", customer_text)
                 self.assertNotIn("provider.invalid", customer_text)
