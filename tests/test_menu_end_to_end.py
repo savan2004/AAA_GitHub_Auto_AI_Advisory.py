@@ -284,6 +284,25 @@ class MainMenuAcceptanceTests(unittest.TestCase):
                 self.assertNotIn("DO_NOT_DISCLOSE", customer_text)
                 self.assertNotIn("Traceback", customer_text)
 
+    def test_technical_history_provider_errors_are_sanitized(self):
+        node = function("build_technical_text")
+        isolated = copy.deepcopy(node)
+        isolated.decorator_list = []
+        output = "https://provider.invalid/private?token=DO_NOT_DISCLOSE"
+        namespace = {
+            "get_hist": Mock(side_effect=RuntimeError(output)),
+            "logger": logging.getLogger("msk-technical-error-test"),
+        }
+        exec(compile(ast.fix_missing_locations(
+            ast.Module(body=[isolated], type_ignores=[])),
+            "<isolated-technical-builder>", "exec"), namespace)
+        customer_text = namespace["build_technical_text"]("SBIN")
+        self.assertIn("temporarily unavailable", customer_text)
+        self.assertIn("Verified market data", customer_text)
+        self.assertNotIn("provider.invalid", customer_text)
+        self.assertNotIn("DO_NOT_DISCLOSE", customer_text)
+        self.assertNotIn("Traceback", customer_text)
+
     def test_sell_is_throttled_before_any_storage_mutation(self):
         handler = function("cmd_sell")
         first = handler.body[0]
