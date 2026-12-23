@@ -540,8 +540,13 @@ def build_technical_text(sym, cname=None):
     sym = str(sym).upper().replace(".NS", "").replace(".BO", "")
     try:
         df = get_hist(sym, "6mo")
-    except Exception as e:
-        return f"❌ Error fetching history for {sym}: {e}"
+    except Exception as exc:
+        # Provider diagnostics can contain URLs, query strings or credentials.
+        # Keep the customer response generic; log only the exception class.
+        logger.warning("Technical history unavailable for %s (error_type=%s)",
+                       sym, type(exc).__name__)
+        return ("⚠️ Technical analysis temporarily unavailable. "
+                "Verified market data could not be retrieved.")
     if df is None or df.empty or len(df) < 2:
         return f"❌ <b>{sym}</b> not found or insufficient data."
 
@@ -1278,9 +1283,11 @@ def handle_analysis_callback(call):
             try:
                 ticker, cname = resolve_symbol(s)
                 safe_send(cid, build_technical_text(s, cname))
-            except Exception as e:
-                logger.error(f"tech cb err: {e}", exc_info=True)
-                safe_send(cid, f"❌ Error: {e}")
+            except Exception as exc:
+                logger.warning("MSK_RESEARCH_TECHNICAL_FAILED type=%s",
+                               type(exc).__name__, exc_info=True)
+                safe_send(cid, "⚠️ Technical analysis is temporarily unavailable. "
+                          "Verified inputs could not be processed; no unverified conclusion was issued.")
         executor.submit(_run)
 
     elif action == "fund":
@@ -1288,9 +1295,11 @@ def handle_analysis_callback(call):
             try:
                 ticker, cname = resolve_symbol(s)
                 safe_send(cid, build_fundamental_text(s, cname))
-            except Exception as e:
-                logger.error(f"fund cb err: {e}", exc_info=True)
-                safe_send(cid, f"❌ Error: {e}")
+            except Exception as exc:
+                logger.warning("MSK_RESEARCH_FUNDAMENTAL_FAILED type=%s",
+                               type(exc).__name__, exc_info=True)
+                safe_send(cid, "⚠️ Fundamental analysis is temporarily unavailable. "
+                          "Verified financial evidence could not be processed; no unverified conclusion was issued.")
         executor.submit(_run)
 
     elif action == "chart":
@@ -1308,9 +1317,11 @@ def handle_analysis_callback(call):
                 else:
                     safe_send(cid, "⚠️ Chart failed, sending text instead:")
                     safe_send(cid, build_technical_text(s, cname))
-            except Exception as e:
-                logger.error(f"chart cb err: {e}", exc_info=True)
-                safe_send(cid, f"❌ Error: {e}")
+            except Exception as exc:
+                logger.warning("MSK_RESEARCH_CHART_FAILED type=%s",
+                               type(exc).__name__, exc_info=True)
+                safe_send(cid, "⚠️ Chart generation is temporarily unavailable. "
+                          "Verified price history could not be processed.")
         executor.submit(_run)
 
     elif action == "pdf":
@@ -1379,9 +1390,9 @@ def cmd_chart(m):
             else:
                 safe_send(chat_id, "⚠️ Chart failed, sending text:")
                 safe_send(chat_id, build_adv(sym))
-        except Exception as e:
-            logger.error(f"Chart err: {e}", exc_info=True)
-            safe_send(chat_id, f"❌ Error: {e}")
+        except Exception as exc:
+            logger.error("Chart request failed (error_type=%s)", type(exc).__name__)
+            safe_send(chat_id, "⚠️ Chart temporarily unavailable. Please try again shortly.")
 
     executor.submit(_run)
 
@@ -1403,9 +1414,10 @@ def chart_button(m):
         try:
             gen = get_chart_generator()
             gen.send_to_telegram(bot, chat_id)
-        except Exception as e:
-            logger.error(f"Auto chart err: {e}", exc_info=True)
-            safe_send(chat_id, f"❌ Error: {e}")
+        except Exception as exc:
+            logger.error("Automatic chart request failed (error_type=%s)",
+                         type(exc).__name__)
+            safe_send(chat_id, "⚠️ Chart temporarily unavailable. Please try again shortly.")
 
     executor.submit(_run)
 
@@ -2523,16 +2535,19 @@ def run_sector_report(chat_id):
                 if ok:
                     _deliver_sector(cid, result, summary)
                 else:
-                    safe_send(cid, f"❌ {result}")
+                    # Generator failures may contain provider URLs, credentials,
+                    # or local paths. Never forward the raw result to Telegram.
+                    safe_send(cid, "⚠️ Sector report is temporarily unavailable. Verified index and constituent data could not be processed.")
             except Exception as e:
-                logger.error(f"Sector deliver {cid}: {e}")
+                logger.error("Sector delivery failed type=%s", type(e).__name__)
     except Exception as e:
-        logger.error(f"Sector report err: {e}", exc_info=True)
+        logger.error("Sector report failed type=%s", type(e).__name__)
         with _sector_lock:
             targets = list(_sector_waiters)
             _sector_waiters.clear()
         for cid in targets:
-            safe_send(cid, f"❌ Sector report failed: {e}")
+            safe_send(cid, "⚠️ Sector report is temporarily unavailable. "
+                      "Verified index and constituent data could not be processed.")
     finally:
         with _sector_lock:
             _sector_running = False

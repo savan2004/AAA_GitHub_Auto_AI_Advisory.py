@@ -12,8 +12,9 @@ from pathlib import Path
 import threading
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from msk_daily_reports import parse_request as parse_daily_report_request
+from chart_integration import ChartGenerator, _safe_chart_failure_message
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / "main.py").read_text(encoding="utf-8")
@@ -146,12 +147,18 @@ def isolated_environment():
         "test_ai_providers": lambda: {"_status": "MOCK/OFFLINE"},
         "run_buzz": lambda cid: send(cid, "Mock Stocks Buzz"),
         "run_sector_report": lambda cid: send(cid, "Mock sector PDF acknowledgement"),
+        "_sector_lock": threading.Lock(),
+        "_sector_waiters": set(),
+        "_sector_running": False,
+        "sector_report": SimpleNamespace(generate_sector_report_pdf=lambda progress: (True, "/tmp/fixture.pdf", [])),
         "logger": logging.getLogger("msk-button-test"),
         "parse_daily_report_request": parse_daily_report_request,
         "datetime": datetime,
         "threading": SimpleNamespace(Thread=NoStartThread),
-        "time": SimpleNamespace(sleep=lambda seconds: None, monotonic=lambda: 1000.0),
-        "bot": SimpleNamespace(),
+        "time": SimpleNamespace(sleep=lambda seconds: None, monotonic=lambda: 1000.0, time=lambda: 1000.0),
+        "bot": SimpleNamespace(answer_callback_query=Mock(), send_photo=Mock()),
+        "API_RATE_LIMITER": SimpleNamespace(is_allowed=lambda _uid: True),
+        "re": __import__("re"),
     }
     # Runtime delegation is real: port_btn -> cmd_portfolio, stat_btn -> cmd_status.
     names = {
@@ -160,6 +167,7 @@ def isolated_environment():
         "deliver_daily_reports", "plain_daily_report",
         "buzz_btn", "sector_btn", "portfolio_doctor_start", "portfolio_builder_button",
         "stock_research_menu", "top_five_menu", "mutual_fund_doctor_status", "back_menu",
+        "handle_analysis_callback", "run_sector_report",
     }
     for node in TREE.body:
         if isinstance(node, ast.FunctionDef) and node.name in names:
@@ -168,6 +176,32 @@ def isolated_environment():
             module = ast.fix_missing_locations(ast.Module(body=[fresh], type_ignores=[]))
             exec(compile(module, "<isolated-main>", "exec"), namespace)
     return namespace, output, state
+
+
+class SectorReportFailureSafetyTests(unittest.TestCase):
+    SECRET = "https://provider.invalid/private?token=DO_NOT_DISCLOSE"
+
+    def _run_failure(self, generator):
+        env, output, _ = isolated_environment()
+        env["sector_report"] = SimpleNamespace(generate_sector_report_pdf=generator)
+        env["run_sector_report"](CHAT)
+        return "\\n".join(message for _, message in output)
+
+    def test_sector_generator_returned_error_is_not_forwarded(self):
+        customer_text = self._run_failure(
+            lambda progress: (False, "Provider failed: " + self.SECRET, [])
+        )
+        self.assertIn("temporarily unavailable", customer_text)
+        self.assertNotIn("provider.invalid", customer_text)
+        self.assertNotIn("DO_NOT_DISCLOSE", customer_text)
+
+    def test_sector_generator_exception_is_not_forwarded(self):
+        def fail(progress):
+            raise RuntimeError(self.SECRET)
+        customer_text = self._run_failure(fail)
+        self.assertIn("temporarily unavailable", customer_text)
+        self.assertNotIn("provider.invalid", customer_text)
+        self.assertNotIn("DO_NOT_DISCLOSE", customer_text)
 
 
 class MainMenuAcceptanceTests(unittest.TestCase):
@@ -257,6 +291,83 @@ class MainMenuAcceptanceTests(unittest.TestCase):
                 )
                 self.assertIn("Mock full-index prepared research: " + profile,
                               "\n".join(msg for _, msg in output))
+
+
+    def test_research_callback_errors_never_leak_provider_details(self):
+        secret_error = "https://provider.invalid/private?token=DO_NOT_DISCLOSE"
+        for action in ("tech", "fund", "chart"):
+            with self.subTest(action=action):
+                env, output, _ = isolated_environment()
+                env["resolve_symbol"] = Mock(side_effect=RuntimeError(secret_error))
+                call = SimpleNamespace(
+                    data=action + "|SBIN",
+                    id="callback-test",
+                    message=SimpleNamespace(
+                        chat=SimpleNamespace(id=CHAT, type="private")),
+                    from_user=SimpleNamespace(id=SENDER),
+                )
+                fake_quality = SimpleNamespace(BEES_ETFS={}, format_etf_profile=Mock())
+                with patch.dict("sys.modules", {"analysis_quality": fake_quality}):
+                    env["handle_analysis_callback"](call)
+                customer_text = "\\n".join(message for _, message in output)
+                self.assertIn("temporarily unavailable", customer_text)
+                self.assertNotIn("provider.invalid", customer_text)
+                self.assertNotIn("DO_NOT_DISCLOSE", customer_text)
+                self.assertNotIn("Traceback", customer_text)
+
+    def test_technical_history_provider_errors_are_sanitized(self):
+        node = function("build_technical_text")
+        isolated = copy.deepcopy(node)
+        isolated.decorator_list = []
+        output = "https://provider.invalid/private?token=DO_NOT_DISCLOSE"
+        namespace = {
+            "get_hist": Mock(side_effect=RuntimeError(output)),
+            "logger": logging.getLogger("msk-technical-error-test"),
+        }
+        exec(compile(ast.fix_missing_locations(
+            ast.Module(body=[isolated], type_ignores=[])),
+            "<isolated-technical-builder>", "exec"), namespace)
+        customer_text = namespace["build_technical_text"]("SBIN")
+        self.assertIn("temporarily unavailable", customer_text)
+        self.assertIn("Verified market data", customer_text)
+        self.assertNotIn("provider.invalid", customer_text)
+        self.assertNotIn("DO_NOT_DISCLOSE", customer_text)
+        self.assertNotIn("Traceback", customer_text)
+
+    def test_chart_generator_failure_never_returns_provider_diagnostics(self):
+        secret = "https://provider.invalid/private?token=DO_NOT_DISCLOSE"
+        with patch("chart_integration.subprocess.run", return_value=SimpleNamespace(
+                returncode=1, stdout="[ERROR] " + secret, stderr=secret)), \
+             patch("market_breadth.expected_completed_session", return_value="2026-12-22"):
+            with __import__("tempfile").TemporaryDirectory() as directory:
+                generator = ChartGenerator(
+                    script_path=str(Path(directory) / "chart.py"),
+                    output_dir=directory)
+                success, message, path = generator.generate("SBIN")
+        self.assertFalse(success)
+        self.assertIsNone(path)
+        self.assertIn("temporarily unavailable", _safe_chart_failure_message(message))
+        self.assertNotIn("provider.invalid", message)
+        self.assertNotIn("DO_NOT_DISCLOSE", message)
+
+    def test_chart_telegram_failure_response_is_sanitized(self):
+        secret = "Unexpected error: https://provider.invalid/?token=DO_NOT_DISCLOSE"
+        with __import__("tempfile").TemporaryDirectory() as directory:
+            generator = ChartGenerator(output_dir=directory)
+            bot = SimpleNamespace(send_message=Mock(), send_photo=Mock())
+            with patch.object(generator, "generate",
+                              return_value=(False, secret, None)):
+                generator.send_to_telegram(bot, CHAT)
+        sent = bot.send_message.call_args.args[1]
+        self.assertIn("temporarily unavailable", sent)
+        self.assertNotIn("provider.invalid", sent)
+        self.assertNotIn("DO_NOT_DISCLOSE", sent)
+
+    def test_chart_failure_message_whitelist_keeps_safe_no_chart_explanation(self):
+        msg = _safe_chart_failure_message(
+            "No confirmed Smart Chart available for current completed session")
+        self.assertIn("No confirmed Smart Chart available", msg)
+        self.assertNotIn("provider.invalid", msg)
 
     def test_sell_is_throttled_before_any_storage_mutation(self):
         handler = function("cmd_sell")
