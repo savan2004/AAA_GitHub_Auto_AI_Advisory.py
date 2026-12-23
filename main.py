@@ -540,8 +540,13 @@ def build_technical_text(sym, cname=None):
     sym = str(sym).upper().replace(".NS", "").replace(".BO", "")
     try:
         df = get_hist(sym, "6mo")
-    except Exception as e:
-        return f"❌ Error fetching history for {sym}: {e}"
+    except Exception as exc:
+        # Provider diagnostics can contain URLs, query strings or credentials.
+        # Keep the customer response generic; log only the exception class.
+        logger.warning("Technical history unavailable for %s (error_type=%s)",
+                       sym, type(exc).__name__)
+        return ("⚠️ Technical analysis temporarily unavailable. "
+                "Verified market data could not be retrieved.")
     if df is None or df.empty or len(df) < 2:
         return f"❌ <b>{sym}</b> not found or insufficient data."
 
