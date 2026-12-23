@@ -987,7 +987,10 @@ def generate_sector_report_pdf(progress_cb=None) -> Tuple[bool, str, List[str]]:
             _cache.update(ts=time.time(),path=out,summary=summ,session=observed_session,sha256=digest)
             return True, out, summ
         except ValueError as e:
-            return False, str(e), []
+            logger.warning("[SectorReport] rejected result type=%s", type(e).__name__)
+            return False, "Sector report is temporarily unavailable. Verified index and constituent data could not be processed.", []
         except Exception as e:
-            logger.error(f"[SectorReport] failed: {e}", exc_info=True)
-            return False, f"Sector report failed: {e}", []
+            # Provider and filesystem diagnostics are untrusted; keep them out
+            # of both the returned customer result and application logs.
+            logger.error("[SectorReport] failed type=%s", type(e).__name__)
+            return False, "Sector report is temporarily unavailable. Verified index and constituent data could not be processed.", []
