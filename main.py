@@ -1285,7 +1285,7 @@ def handle_analysis_callback(call):
                 safe_send(cid, build_technical_text(s, cname))
             except Exception as exc:
                 logger.warning("MSK_RESEARCH_TECHNICAL_FAILED type=%s",
-                               type(exc).__name__, exc_info=True)
+                               type(exc).__name__)
                 safe_send(cid, "⚠️ Technical analysis is temporarily unavailable. "
                           "Verified inputs could not be processed; no unverified conclusion was issued.")
         executor.submit(_run)
@@ -1297,7 +1297,7 @@ def handle_analysis_callback(call):
                 safe_send(cid, build_fundamental_text(s, cname))
             except Exception as exc:
                 logger.warning("MSK_RESEARCH_FUNDAMENTAL_FAILED type=%s",
-                               type(exc).__name__, exc_info=True)
+                               type(exc).__name__)
                 safe_send(cid, "⚠️ Fundamental analysis is temporarily unavailable. "
                           "Verified financial evidence could not be processed; no unverified conclusion was issued.")
         executor.submit(_run)
@@ -1319,7 +1319,7 @@ def handle_analysis_callback(call):
                     safe_send(cid, build_technical_text(s, cname))
             except Exception as exc:
                 logger.warning("MSK_RESEARCH_CHART_FAILED type=%s",
-                               type(exc).__name__, exc_info=True)
+                               type(exc).__name__)
                 safe_send(cid, "⚠️ Chart generation is temporarily unavailable. "
                           "Verified price history could not be processed.")
         executor.submit(_run)
