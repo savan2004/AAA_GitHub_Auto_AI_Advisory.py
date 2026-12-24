@@ -339,6 +339,30 @@ class MainMenuAcceptanceTests(unittest.TestCase):
                     self.assertNotIn("provider.invalid", str(logged))
                     self.assertNotIn("DO_NOT_DISCLOSE", str(logged))
 
+    def test_callback_failures_do_not_log_tracebacks(self):
+        secret_error = "https://provider.invalid/private?token=DO_NOT_DISCLOSE"
+        for action in ("tech", "fund", "chart"):
+            with self.subTest(action=action):
+                env, output, _ = isolated_environment()
+                logger = Mock()
+                env["logger"] = logger
+                env["resolve_symbol"] = Mock(side_effect=RuntimeError(secret_error))
+                call = SimpleNamespace(
+                    data=action + "|SBIN",
+                    id="callback-log-test",
+                    message=SimpleNamespace(
+                        chat=SimpleNamespace(id=CHAT, type="private")),
+                    from_user=SimpleNamespace(id=SENDER),
+                )
+                fake_quality = SimpleNamespace(BEES_ETFS={}, format_etf_profile=Mock())
+                with patch.dict("sys.modules", {"analysis_quality": fake_quality}):
+                    env["handle_analysis_callback"](call)
+                self.assertTrue(logger.warning.called)
+                for logged in logger.warning.call_args_list:
+                    self.assertIsNot(logged.kwargs.get("exc_info"), True)
+                    self.assertNotIn("provider.invalid", str(logged))
+                    self.assertNotIn("DO_NOT_DISCLOSE", str(logged))
+
     def test_technical_history_provider_errors_are_sanitized(self):
         node = function("build_technical_text")
         isolated = copy.deepcopy(node)
