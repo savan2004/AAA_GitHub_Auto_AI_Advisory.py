@@ -140,7 +140,9 @@ class DirectSectorGenerationSafety(unittest.TestCase):
         from pathlib import Path
         ok, error, summary = self.ns["generate_sector_report_pdf"]()
         self.assertFalse(ok)
-        self.assertIn(expected_error, error)
+        self.assertIn("temporarily unavailable", error)
+        self.assertNotIn("http", error.lower())
+        self.assertNotIn("token=", error.lower())
         self.assertEqual(summary, [])
         self.build.assert_not_called()
         self.summary.assert_not_called()
